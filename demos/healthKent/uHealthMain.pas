@@ -208,7 +208,7 @@ const
   liDistricts = 0; liLsoas = 1; liTowns = 2; liMotorways = 3; liTrunk = 4;
   liPrimary = 5; liRail = 6; liBary = 7; liGeo = 8; liCvdBary = 9;
   liIsochrones = 10; liHospitals = 11; liMedians = 12;
-  liRivers = 13; liSmallTowns = 14; liQuarters = 15;
+  liRivers = 13; liSmallTowns = 14; liQuarters = 15; liSussex = 16;
 
 // what the chosen event kind counts, for the memo
 function EventsPhrase: string;
@@ -315,7 +315,8 @@ begin
   FMap.AmbulanceChanged;
   for d := 0 to cgLayers.Items.Count - 1 do
     cgLayers.Checked[d] := d in [liDistricts, liTowns, liMotorways, liTrunk, liRail, liBary, liGeo, liCvdBary,
-      liIsochrones, liHospitals];
+      liIsochrones, liHospitals, liSussex];
+  cgLayers.Checked[liSussex] := not Application.HasOption('nosussex');
   cgLayers.Checked[liMedians] := Application.HasOption('medians');
   cgLayers.Checked[liQuarters] := Application.HasOption('quarters');
   if rgColour.ItemIndex = ciPhysical then ShowPhysicalLayers;
@@ -488,6 +489,7 @@ begin
   FMap.ShowHospitals := cgLayers.Checked[liHospitals];
   FMap.ShowMedianLines := cgLayers.Checked[liMedians];
   FMap.ShowQuarters := cgLayers.Checked[liQuarters];
+  FMap.ShowSussex := cgLayers.Checked[liSussex];
   UpdateQuarters;
   pbLegend.Invalidate;
 end;

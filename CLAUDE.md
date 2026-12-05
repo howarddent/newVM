@@ -3152,11 +3152,37 @@ packages. Compiled binaries and each demo's own `lib/` output are
       Northfleet, a few hundred metres from Gravesend, still crowds it at
       full view.
     - **Memo**: the towns table lists them after the larger towns.
+  - **East Sussex as context** (2026-12-04, layer "East Sussex", on by
+    default, `--nosussex` hides it): the ceremonial county (East Sussex's
+    five districts plus Brighton and Hove) drawn plain grey beside Kent, its
+    district outlines lighter than Kent's, and its 11 built-up areas over
+    10,000 as filled outlines with names. Over 50,000 (Brighton and Hove,
+    Eastbourne, Hastings) they follow the "Towns 50,000+" layer, the rest
+    "Towns 10-50,000". A caption says it is not in the figures.
+    - **It is in no statistic**: its arrays (`Sussex*`, from
+      `sussexdata.inc`) are read only by the map, there are no Sussex LSOAs,
+      and a click there selects nothing. Checked: the snapshot memo is
+      byte-identical with and without it (apart from the image paths).
+    - **Data**: `make_sussex_data.py <dir>` (its header has the queries; the
+      downloads are in `~/data/eastsussex-src/` on the P620): LAD December
+      2024 BFC, BUA 2022 boundaries (`BUA_2022_GB`), and town populations
+      summed from the mid-2024 LSOA estimates as for Kent. Nomis's `latest`
+      is now mid-2025, so the query asks for `date=latestMINUS1`. A label
+      goes at ONS's BUA label point.
+    - **Drawing**: stencil bit `$40`, even-odd as Kent's districts, for the
+      county and then for the towns. Roads stay clipped to Kent (bit `$80`),
+      and the relief stops at Kent's box. Each town label goes beside its
+      outline (right, left, above or below), on the side that overlaps the
+      labels already placed, the other outlines and the window edge least.
+    - **View**: while the layer is on, the whole-area view (all areas, or
+      none) fits Kent and East Sussex together, so Kent draws smaller. A
+      choice of areas still fits only its districts. Ticking or unticking
+      the layer resets the view.
   - `--snapshot=<prefix>` saves density/IMD/health/admissions (per km2 and
     ratio)/zoomed maps and the window, prints the memo and exits;
     `--colour=<0..5>`, `--domain=<0..7>`, `--cvd=<0|1>`, `--areas=<list>`,
     `--drive=<0..11>`, `--speeds=<0..2>`, `--weighting=<0..2>`, `--medians`, `--quarters`,
-    `--ambulance`.
+    `--ambulance`, `--nosussex`.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),
   shown on two `TVMPlot2D` components stacked in one form, the fit above

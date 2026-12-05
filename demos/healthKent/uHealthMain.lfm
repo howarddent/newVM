@@ -218,6 +218,7 @@ object Form1: TForm1
             'Rivers'
             'Towns 10-50,000'
             'Pop. quarters'
+            'East Sussex'
           )
           TabOrder = 2
           OnItemClick = cgLayersItemClick

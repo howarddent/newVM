@@ -111,6 +111,7 @@ type
     FMode: TKentColourMode;
     FDomain: Integer;
     FShowDistricts, FShowLsoaLines, FShowTowns, FShowSmallTowns: Boolean;
+    FShowSussex: Boolean;           // East Sussex, map context only
     FShowMotorways, FShowTrunk, FShowPrimary, FShowRail, FShowRivers: Boolean;
     FReliefTex: GLuint;             // the shaded relief, built on first use
     FReliefBuilt: Boolean;
@@ -140,6 +141,8 @@ type
     // labels
     FTownTex: array[0..TownCount - 1] of TKentTextTexture;
     FSmallTownTex: array[0..SmallTownCount - 1] of TKentTextTexture;
+    FSussexTownTex: array[0..SussexTownCount - 1] of TKentTextTexture;
+    FSussexTex: TKentTextTexture;
     FBaryTex, FGeoTex, FCvdTex: TKentTextTexture;
     FAreaTex: array[0..AreaCount - 1] of TKentTextTexture;
     FHospTex: array[0..HospitalCount - 1] of TKentTextTexture;
@@ -173,6 +176,8 @@ type
     procedure SetShowLsoaLines(V: Boolean);
     procedure SetShowTowns(V: Boolean);
     procedure SetShowSmallTowns(V: Boolean);
+    procedure SetShowSussex(V: Boolean);
+    procedure DrawSussexLabels;
     procedure SetShowMotorways(V: Boolean);
     procedure SetShowTrunk(V: Boolean);
     procedure SetShowPrimary(V: Boolean);
@@ -223,6 +228,10 @@ type
     property ShowTowns: Boolean read FShowTowns write SetShowTowns;
     // built-up areas of 10,000 to 50,000: a smaller dot and label
     property ShowSmallTowns: Boolean read FShowSmallTowns write SetShowSmallTowns;
+    // East Sussex (with Brighton and Hove): its districts and its towns of over
+    // 10,000 in outline, as context; none of it is in any figure. The towns follow
+    // the two town layers. While shown, the whole-area view takes it in.
+    property ShowSussex: Boolean read FShowSussex write SetShowSussex;
     property ShowMotorways: Boolean read FShowMotorways write SetShowMotorways;
     property ShowTrunk: Boolean read FShowTrunk write SetShowTrunk;
     property ShowPrimary: Boolean read FShowPrimary write SetShowPrimary;
@@ -259,6 +268,9 @@ const
   clBary = TColor($1C1CD8);         // RGB(216, 28, 28)
   clCvdBary = TColor($A01E8C);      // RGB(140, 30, 160)
   clOutside = TColor($CFCFCF);      // LSOAs outside the chosen areas
+  clSussexLand = TColor($DCE2E5);   // RGB(229, 226, 220): East Sussex, not in the figures
+  clSussexTown = TColor($A0B4C8);   // RGB(200, 180, 160): its built-up areas
+  clSussexLine = TColor($3C5A78);   // RGB(120, 90, 60): their outlines
   clHospital = TColor($2020C8);     // RGB(200, 32, 32)
   clBestSite = TColor($3C8C14);     // RGB(20, 140, 60)
   clMedian = TColor($A05000);       // RGB(0, 80, 160)
@@ -409,6 +421,7 @@ begin
   FMode := kcmDensity;
   FShowDistricts := True;
   FShowTowns := True;
+  FShowSussex := True;
   FShowMotorways := True;
   FShowTrunk := True;
   FShowRail := True;
@@ -456,6 +469,12 @@ begin
         FNMin := Min(FNMin, DistrictPtN[k]); FNMax := Max(FNMax, DistrictPtN[k]);
       end;
   end;
+  // the whole area's view takes in East Sussex while it is shown
+  if FShowSussex and ((S = AllAreas) or (S = [])) then
+    for k := 0 to High(SussexDistrictPtE) do begin
+      FEMin := Min(FEMin, SussexDistrictPtE[k]); FEMax := Max(FEMax, SussexDistrictPtE[k]);
+      FNMin := Min(FNMin, SussexDistrictPtN[k]); FNMax := Max(FNMax, SussexDistrictPtN[k]);
+    end;
   ResetView;
 end;
 
@@ -624,6 +643,13 @@ procedure TKentMapView.SetShowDistricts(V: Boolean); begin SetBool(FShowDistrict
 procedure TKentMapView.SetShowLsoaLines(V: Boolean); begin SetBool(FShowLsoaLines, V); end;
 procedure TKentMapView.SetShowTowns(V: Boolean); begin SetBool(FShowTowns, V); end;
 procedure TKentMapView.SetShowSmallTowns(V: Boolean); begin SetBool(FShowSmallTowns, V); end;
+
+procedure TKentMapView.SetShowSussex(V: Boolean);
+begin
+  if V = FShowSussex then Exit;
+  FShowSussex := V;
+  SetAreas(FAreas);              // refits the whole-area view
+end;
 procedure TKentMapView.SetShowMotorways(V: Boolean); begin SetBool(FShowMotorways, V); end;
 procedure TKentMapView.SetShowTrunk(V: Boolean); begin SetBool(FShowTrunk, V); end;
 procedure TKentMapView.SetShowPrimary(V: Boolean); begin SetBool(FShowPrimary, V); end;
@@ -703,6 +729,10 @@ begin
       FSmallTownTex[i] := CreateTextTexture(Copy(SmallTownName[i], 1, Pos(',', SmallTownName[i]) - 1), 8, False)
     else
       FSmallTownTex[i] := CreateTextTexture(SmallTownName[i], 8, False);
+  for i := 0 to SussexTownCount - 1 do
+    FSussexTownTex[i] := CreateTextTexture(SussexTownName[i], IfThen(SussexTownPop[i] > TownMinPopulation, 9, 8),
+                                           SussexTownPop[i] > TownMinPopulation);
+  FSussexTex := CreateTextTexture('EAST SUSSEX - shown for context, not in the figures', 9, True);
   FBaryTex := CreateTextTexture('population barycentre', 9, True);
   FGeoTex := CreateTextTexture('geographic centre', 9, True);
   FCvdTex := CreateTextTexture(CvdEventText + ' barycentre', 9, True);
@@ -735,6 +765,8 @@ var
 begin
   for i := 0 to TownCount - 1 do Del(FTownTex[i]);
   for i := 0 to SmallTownCount - 1 do Del(FSmallTownTex[i]);
+  for i := 0 to SussexTownCount - 1 do Del(FSussexTownTex[i]);
+  Del(FSussexTex);
   Del(FBaryTex);
   Del(FGeoTex);
   Del(FCvdTex);
@@ -1102,6 +1134,72 @@ begin
   end;
 end;
 
+// East Sussex's town names, beside each outline on whichever side (right, left,
+// above, below) clashes least with the labels placed so far, the other outlines
+// and the window edge, largest town first; then the county's own caption in the
+// north of Wealden
+procedure TKentMapView.DrawSussexLabels;
+var
+  i, j, k, r, nb, best: Integer;
+  x, y, px, py, cost, bestCost: Double;
+  Out: array[0..SussexTownCount - 1] of TBox;   // each outline's box, pixels
+  Boxes: array of TBox;
+  Cand: array[0..3] of TBox;
+  Shown: array[0..SussexTownCount - 1] of Boolean;
+
+  function Area(const A, B: TBox): Double;
+  begin
+    result := Max(0, Min(A.Right, B.Right) - Max(A.Left, B.Left))
+            * Max(0, Min(A.Bottom, B.Bottom) - Max(A.Top, B.Top));
+  end;
+
+  function Box(L, B, W, H: Double): TBox;     // left, bottom, size
+  begin
+    result.Left := L; result.Right := L + W;
+    result.Top := B; result.Bottom := B + H;
+  end;
+
+begin
+  for i := 0 to SussexTownCount - 1 do begin
+    if SussexTownPop[i] > TownMinPopulation then Shown[i] := FShowTowns
+    else Shown[i] := FShowSmallTowns;
+    Out[i] := Box(1e9, 1e9, -2e9, -2e9);
+    for r := SussexTownRingFirst[i] to SussexTownRingFirst[i + 1] - 1 do
+      for k := SussexTownRingStart[r] to SussexTownRingStart[r + 1] - 1 do begin
+        ToPixel(SussexTownPtE[k], SussexTownPtN[k], px, py);
+        Out[i].Left := Min(Out[i].Left, px); Out[i].Right := Max(Out[i].Right, px);
+        Out[i].Top := Min(Out[i].Top, py); Out[i].Bottom := Max(Out[i].Bottom, py);
+      end;
+  end;
+  SetLength(Boxes, SussexTownCount);
+  nb := 0;
+  for i := 0 to SussexTownCount - 1 do begin
+    if not Shown[i] then Continue;
+    with FSussexTownTex[i] do begin
+      ToPixel(SussexTownE[i], SussexTownN[i], x, y);
+      Cand[0] := Box(Out[i].Right + 3, y - H / 2, W, H);
+      Cand[1] := Box(Out[i].Left - 3 - W, y - H / 2, W, H);
+      Cand[2] := Box(x - W / 2, Out[i].Bottom + 2, W, H);
+      Cand[3] := Box(x - W / 2, Out[i].Top - 2 - H, W, H);
+    end;
+    best := 0;
+    bestCost := Infinity;
+    for k := 0 to 3 do begin
+      cost := k;                                 // ties: right, left, above, below
+      if (Cand[k].Left < 0) or (Cand[k].Right > Width) or (Cand[k].Top < 0) or (Cand[k].Bottom > Height) then
+        cost := cost + 1e6;
+      for j := 0 to nb - 1 do cost := cost + 4 * Area(Cand[k], Boxes[j]);
+      for j := 0 to SussexTownCount - 1 do
+        if Shown[j] then cost := cost + Area(Cand[k], Out[j]);
+      if cost < bestCost then begin bestCost := cost; best := k; end;
+    end;
+    Boxes[nb] := Cand[best]; Inc(nb);
+    DrawLabel(FSussexTownTex[i], Cand[best].Left, (Cand[best].Top + Cand[best].Bottom) / 2, True);
+  end;
+  ToPixel(556000, 126500, x, y);
+  DrawLabel(FSussexTex, x - FSussexTex.W / 2, y, True);
+end;
+
 procedure TKentMapView.DrawMarkers;
 
   procedure Disc(x, y, r: Double; AColour: TColor);
@@ -1294,6 +1392,13 @@ var
     glEnd;
   end;
 
+  // East Sussex's towns follow the two town layers
+  function SussexTownShown(t: Integer): Boolean;
+  begin
+    if SussexTownPop[t] > TownMinPopulation then result := FShowTowns
+    else result := FShowSmallTowns;
+  end;
+
 begin
   result := False;
   if (Width = 0) or (Height = 0) then Exit;
@@ -1328,6 +1433,41 @@ begin
     glVertex2d(0, 0); glVertex2d(Width, 0); glVertex2d(Width, Height); glVertex2d(0, Height);
   glEnd;
   if FMode = kcmPhysical then DrawRelief;
+
+  // ---- East Sussex (bit $40), plain: no data, so no fill colour or relief ----
+  if FShowSussex then begin
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glStencilMask($40);
+    glStencilFunc(GL_ALWAYS, 0, $FF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+    for r := 0 to SussexDistrictRingCount - 1 do
+      FanRing(SussexDistrictRingStart[r], SussexDistrictRingStart[r + 1] - 1, SussexDistrictPtE, SussexDistrictPtN);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilFunc(GL_EQUAL, $40, $40);
+    glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);        // write mask $40: clears it again
+    GLColour(clSussexLand);
+    glBegin(GL_QUADS);
+      glVertex2d(0, 0); glVertex2d(Width, 0); glVertex2d(Width, Height); glVertex2d(0, Height);
+    glEnd;
+    // its towns' built-up areas, filled lightly (each ring even-odd, so holes stay open)
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glStencilFunc(GL_ALWAYS, 0, $FF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+    for i := 0 to SussexTownCount - 1 do
+      if SussexTownShown(i) then
+        for r := SussexTownRingFirst[i] to SussexTownRingFirst[i + 1] - 1 do
+          FanRing(SussexTownRingStart[r], SussexTownRingStart[r + 1] - 1, SussexTownPtE, SussexTownPtN);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilFunc(GL_EQUAL, $40, $40);
+    glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
+    GLColour(clSussexTown);
+    glBegin(GL_QUADS);
+      glVertex2d(0, 0); glVertex2d(Width, 0); glVertex2d(Width, Height); glVertex2d(0, Height);
+    glEnd;
+    glStencilMask($FF);
+    glStencilFunc(GL_EQUAL, $80, $80);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+  end;
 
   // ---- LSOA fills (bit $01), on land only; outside the chosen areas grey ----
   if (FMode <> kcmNone) or (FAreas <> AllAreas) then begin
@@ -1384,6 +1524,18 @@ begin
     for r := 0 to DistrictRingCount - 1 do
       LoopRing(DistrictRingStart[r], DistrictRingStart[r + 1] - 1, DistrictPtE, DistrictPtN);
   end;
+  if FShowSussex then begin
+    GLColour(clSussexLine);                    // its towns' outlines
+    glLineWidth(1.2);
+    for i := 0 to SussexTownCount - 1 do
+      if SussexTownShown(i) then
+        for r := SussexTownRingFirst[i] to SussexTownRingFirst[i + 1] - 1 do
+          LoopRing(SussexTownRingStart[r], SussexTownRingStart[r + 1] - 1, SussexTownPtE, SussexTownPtN);
+    glColor4f(0.35, 0.35, 0.4, 0.9);           // its districts, lighter than Kent's
+    glLineWidth(1.0);
+    for r := 0 to SussexDistrictRingCount - 1 do
+      LoopRing(SussexDistrictRingStart[r], SussexDistrictRingStart[r + 1] - 1, SussexDistrictPtE, SussexDistrictPtN);
+  end;
   if (FAreas <> AllAreas) and (FAreas <> []) then begin
     glColor4f(0.1, 0.1, 0.15, 1);              // the chosen districts, heavier
     glLineWidth(2.2);
@@ -1406,6 +1558,7 @@ begin
   if FShowIsochrones then DrawIsoLabels;
   if FShowMedians then DrawMedianLines;
   if FShowQuarters then DrawQuarters;
+  if FShowSussex then DrawSussexLabels;
   DrawMarkers;
   if FShowHospitals then begin
     DrawHospitals;
