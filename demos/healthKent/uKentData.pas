@@ -140,6 +140,7 @@ uses
   Classes, SysUtils, Math, newVM;
 
 {$I kentdata.inc}
+{$I sussexdata.inc}     // East Sussex: map context only, in no figure
 {$I cvddata.inc}
 {$I drivedata.inc}
 {$I catchmentdata.inc}
@@ -187,7 +188,7 @@ type
   end;
 
 const
-  Sources: array[0..23] of TSourceEntry = (
+  Sources: array[0..24] of TSourceEntry = (
     (Title: 'Lower layer Super Output Area population estimates (small area, 2021-based), mid-2024';
      Publisher: 'Office for National Statistics (via Nomis, dataset NM_2014_1)';
      Edition: 'mid-2024 estimates, released 7 November 2025 - the latest published';
@@ -345,7 +346,15 @@ const
      Licence: 'Open Government Licence v3.0';
      URL: 'https://www.gov.uk/government/statistics/nhs-acute-hospital-trust-catchment-populations-april-2026';
      Use: 'East Kent Hospitals'' catchment (663,004) by MSOA, shared between LSOAs by population '
-       + '(make_catchment_data.py): the memo''s East Kent with two or three A&Es section.')
+       + '(make_catchment_data.py): the memo''s East Kent with two or three A&Es section.'),
+    (Title: 'East Sussex: Local Authority Districts (December 2024) BFC and Built Up Areas (December 2022) boundaries';
+     Publisher: 'Office for National Statistics, Open Geography Portal';
+     Edition: 'LAD December 2024; BUA 2022 (service BUA_2022_GB); towns'' mid-2024 populations as for Kent';
+     Licence: 'Open Government Licence v3.0; contains OS data (c) Crown copyright and database right';
+     URL: 'https://geoportal.statistics.gov.uk';
+     Use: 'Map context only (make_sussex_data.py, the East Sussex layer): the county''s five districts and Brighton and '
+       + 'Hove, and its 11 built-up areas over 10,000 people in outline. None of it is in any total, rate, barycentre, '
+       + 'drive time or table.')
   );
 
   Glossary: array[0..21] of TGlossaryEntry = (

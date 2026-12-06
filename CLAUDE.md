@@ -1466,6 +1466,31 @@ Five things that cost real debugging time, in the order they bite:
   Accelerate's `SparseMatrixStructure`, which is why `TPardisoFactor`
   holds its `TAccelCSC` as a field rather than a local.
 
+**`TPardisoFactor.Refactor` reuses the symbolic factorisation** (fixed
+2026-11-25; first built and run on a Mac the same day, which `d4cc513`'s
+message said was still outstanding). It was written releasing both
+factorisations and re-running all of `Create`'s steps, so it was correct
+but saved nothing over constructing a new `TPardisoFactor` — while the
+MKL body it mirrors has always done phase 22 alone. The ordering, the
+symbolic factorisation and the factor storage all depend on the pattern
+only (`factorSize_Double` comes from `Sym`), so all three are kept and
+only `_SparseDestroyOpaqueNumeric_Double` + `AccelNumeric` (phase 22,
+split out of `AccelFactor` for this) run per call. **The CSC must be
+refilled in place**, by `ToCSCValues` in `newVMsparse.pas` rather than a
+fresh `ToCSC`: `FSym` and the `SparseMatrixStructure` refer to those very
+arrays, so reassigning `FCSC` would leave both pointing at arrays the
+refcount had freed — the same "referenced, not copied" fact as the bullet
+above, one step further on. `ToCSCValues` repeats the counting sort
+(which reproduces the same `ColStart`/`RowIdx` for an unchanged pattern)
+and asserts the pattern matches as it goes. A failed numeric
+factorisation leaves `FStore` nil, the state a failed `Create` leaves, so
+`Destroy` can't double-release. Measured on `lvrun --beats=1 --profile`
+(M4 Max, 644 nodes, 429 steps, 3.23 Newton iterations a step): the solver
+went from **25.9 s to 2.4 s** and the beat from 29.5 s to 7.7 s, with
+every reported figure identical. Nothing else moves — `hfjvcheck` builds
+a `TPardisoFactor` per frequency and never calls `Refactor`, and came out
+at 52.5 s against 52.8 s before.
+
 **`FGMRESSolve` is hand-written here, and the direct solve is not.**
 Accelerate does ship `_SparseCGSolve`/`_SparseGMRESSolve`, but they are
 unusable from this unit for two independent reasons: their preconditioner
@@ -1541,7 +1566,9 @@ https://github.com/howarddent/anaesthesia-sims (checked out at
 `Anaesthetics/PK-PD` and `PK-PD_FPC`; `demos/JetVent`, `JetFlow`,
 `O2Entrainment`, `BioSpectra` and `GlassSpine`; and the FEM4 examples
 `HFJV`, `Defibrillation`, `ThermEx1` and `ThermSlab` (with ThermEx1's
-`thermex1.*` files from `Examples/Data`). Their notes are in that
+`thermex1.*` files from `Examples/Data`). On 2026-11-24 the FEM4 examples
+`LeftVentricle` and `Aorta`, first committed here that day (d02cff7),
+followed them. Their notes are in that
 repository's `CLAUDE.md`. Mentions of them below and in code comments
 here are history. A change to newVM that they use (the plot components,
 `newVMsparse.pas`, FEM4's `TThermalEngine`) should be rebuilt there too: bump the submodule, and build.
@@ -3216,11 +3243,37 @@ packages. Compiled binaries and each demo's own `lib/` output are
       Northfleet, a few hundred metres from Gravesend, still crowds it at
       full view.
     - **Memo**: the towns table lists them after the larger towns.
+  - **East Sussex as context** (2026-12-04, layer "East Sussex", on by
+    default, `--nosussex` hides it): the ceremonial county (East Sussex's
+    five districts plus Brighton and Hove) drawn plain grey beside Kent, its
+    district outlines lighter than Kent's, and its 11 built-up areas over
+    10,000 as filled outlines with names. Over 50,000 (Brighton and Hove,
+    Eastbourne, Hastings) they follow the "Towns 50,000+" layer, the rest
+    "Towns 10-50,000". A caption says it is not in the figures.
+    - **It is in no statistic**: its arrays (`Sussex*`, from
+      `sussexdata.inc`) are read only by the map, there are no Sussex LSOAs,
+      and a click there selects nothing. Checked: the snapshot memo is
+      byte-identical with and without it (apart from the image paths).
+    - **Data**: `make_sussex_data.py <dir>` (its header has the queries; the
+      downloads are in `~/data/eastsussex-src/` on the P620): LAD December
+      2024 BFC, BUA 2022 boundaries (`BUA_2022_GB`), and town populations
+      summed from the mid-2024 LSOA estimates as for Kent. Nomis's `latest`
+      is now mid-2025, so the query asks for `date=latestMINUS1`. A label
+      goes at ONS's BUA label point.
+    - **Drawing**: stencil bit `$40`, even-odd as Kent's districts, for the
+      county and then for the towns. Roads stay clipped to Kent (bit `$80`),
+      and the relief stops at Kent's box. Each town label goes beside its
+      outline (right, left, above or below), on the side that overlaps the
+      labels already placed, the other outlines and the window edge least.
+    - **View**: while the layer is on, the whole-area view (all areas, or
+      none) fits Kent and East Sussex together, so Kent draws smaller. A
+      choice of areas still fits only its districts. Ticking or unticking
+      the layer resets the view.
   - `--snapshot=<prefix>` saves density/IMD/health/admissions (per km2 and
     ratio)/zoomed maps and the window, prints the memo and exits;
     `--colour=<0..5>`, `--domain=<0..7>`, `--cvd=<0|1>`, `--areas=<list>`,
     `--drive=<0..11>`, `--speeds=<0..2>`, `--weighting=<0..2>`, `--medians`, `--quarters`,
-    `--ambulance`.
+    `--ambulance`, `--nosussex`.
 - **`AandE`** (added 2026-12-06) — `newVMData`/`newVMstats`/
   `uVMStatPlots` on a table of 4,002 A&E patients: a logistic regression
   and a GAM of death on sex, conscious level, respiratory rate, heart

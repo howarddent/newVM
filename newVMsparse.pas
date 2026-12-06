@@ -180,6 +180,12 @@ type
     destructor Destroy; override;
     { B (N,1) or (1,N); the result is (N,1). B is not changed. }
     function Solve(const B: TVMobj): TVMobj;
+    { New values on the same sparsity pattern (same Rows and stored
+      entries as the matrix given to Create): numerical factorisation
+      only (phase 22), reusing the analysis - for Newton iterations,
+      where the pattern is fixed and the reordering would otherwise be
+      repeated every time. }
+    procedure Refactor(const A: TVMSparseMtx);
     property N: Integer read FN;
   end;
 
@@ -518,6 +524,40 @@ begin
     end;
 end;
 
+{ Refills an existing TAccelCSC from A's values, in the very arrays an
+  Accelerate SparseMatrixStructure already points at - so a kept symbolic
+  factorisation stays valid across it. A must have the pattern C was built
+  from (TPardisoFactor.Refactor's own contract); the counting sort of
+  ToCSC is repeated rather than cached, which for an unchanged pattern
+  reproduces exactly the same ColStart/RowIdx, and the asserts check that
+  as it goes rather than trusting the caller. O(NonZeros), negligible
+  against the factorisation it feeds. }
+procedure ToCSCValues(const A: TVMSparseMtx; LowerOnly: Boolean; var C: TAccelCSC);
+const
+  s = 'ToCSCValues : ';
+var
+  i, r, col, k, nnz: Integer;
+  cursor: array of Integer;
+begin
+  assert(Length(C.ColStart) = A.Cols + 1, s+'A must have the pattern C was built from');
+  SetLength(cursor, A.Cols);
+  for i := 0 to A.Cols - 1 do cursor[i] := C.ColStart[i];
+
+  nnz := 0;
+  for r := 0 to A.Rows - 1 do
+    for k := A.FRowPtr[r] to A.FRowPtr[r+1] - 1 do
+    begin
+      col := A.FColInd[k];
+      if LowerOnly and (r < col) then Continue;   //keep the lower triangle
+      assert((cursor[col] < C.ColStart[col+1]) and (C.RowIdx[cursor[col]] = r),
+        s+'A must have the pattern C was built from');
+      C.Values[cursor[col]] := A.FValues[k];
+      Inc(cursor[col]);
+      Inc(nnz);
+    end;
+  assert(nnz = Length(C.RowIdx), s+'A must have the pattern C was built from');
+end;
+
 { Fills an Accelerate SparseMatrix_Double view onto an already-built
   TAccelCSC. The CSC arrays are referenced, not copied, so C must outlive
   every call that uses the returned record. }
@@ -799,6 +839,32 @@ begin
   Call(33, Bcopy.DataPtr, result.DataPtr, 1, err);
   if err <> 0 then
     raise Exception.Create(s + 'PARDISO reported error code ' + IntToStr(err));
+end;
+
+procedure TPardisoFactor.Refactor(const A: TVMSparseMtx);
+const
+  s = 'TPardisoFactor.Refactor : ';
+var
+  err: Integer;
+  dummy: Double;
+  U: TVMSparseMtx;
+begin
+  assert(A.Rows = FN, s+'A must have the size of the matrix given to Create');
+  if FMType = 11 then
+  begin
+    assert(Length(A.FValues) = Length(FA.FValues), s+'A must have the same sparsity pattern');
+    Move(A.FValues[0], FA.FValues[0], Length(A.FValues) * SizeOf(Double));
+  end
+  else
+  begin
+    U := ExtractUpperCSR(A);
+    assert(Length(U.FValues) = Length(FA.FValues), s+'A must have the same sparsity pattern');
+    Move(U.FValues[0], FA.FValues[0], Length(U.FValues) * SizeOf(Double));
+  end;
+  dummy := 0;
+  Call(22, @dummy, @dummy, 1, err);
+  if err <> 0 then
+    raise Exception.Create(s + 'PARDISO factorisation failed, error code ' + IntToStr(err));
 end;
 
 destructor TPardisoFactor.Destroy;
