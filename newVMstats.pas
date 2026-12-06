@@ -1,0 +1,2773 @@
+{
+  This file is part of newVM.
+  Copyright (C) 2026 Howard Dent
+  SPDX-License-Identifier: GPL-3.0-or-later
+
+  newVM is free software: you can redistribute it and/or modify it under
+  the terms of the GNU General Public License as published by the Free
+  Software Foundation, either version 3 of the License, or (at your
+  option) any later version. It is distributed WITHOUT ANY WARRANTY; see
+  the file LICENSE at the top of the repository for details.
+}
+
+unit newVMstats;
+
+{*******************************************************************************
+
+     newVMstats - statistical models over newVM's double-precision
+     TVMobj and newVMData's TVMDataTable.
+
+     MODELS
+       FitLM     linear model (least squares, optional weights)
+       FitGLM    generalised linear model: Gaussian, binomial, Poisson
+                 or gamma family, identity/log/logit/inverse link, by
+                 iteratively reweighted least squares
+       FitGAM    generalised additive model: any mix of linear terms,
+                 factors and penalised smooths s(x), smoothness chosen
+                 automatically
+       FitLoess  local regression smoother (one predictor), degree 0-2,
+                 tricube weights, optional robustness iterations
+
+     FitLM/FitGLM/FitGAM take a table and a formula,
+         'y ~ x1 + group + s(x2) + s(x3, k=15)'
+     where a categorical column becomes treatment-coded indicators
+     (first level the reference), s() is a smooth (FitGAM only), '.'
+     means every other column, and '- 1' or '+ 0' drops the intercept.
+     Interactions (':' '*') are not supported. Rows with a missing
+     value in any variable used are dropped (TVMModel.NDropped). Each
+     also has a matrix overload taking X (N,P) and Y (N,1).
+
+     All three return a TVMModel: coefficients with standard errors
+     and tests, fitted values, leverage, deviance, AIC and so on, plus
+     Summary (an R-style printout), Residuals, CooksDistance and
+     Predict. A GAM's smooths are read with SmoothCurve.
+
+     HOW THE FITS ARE DONE
+       One engine does all three. Each IRLS step is a Householder QR
+       of sqrt(W) X - not the normal equations, so the conditioning is
+       that of X rather than X'X - written here in plain Pascal, so it
+       runs the same on every newVM backend (newVM's LAPACKE bindings
+       have no QR that returns R).
+       A smooth s(x) is a cubic B-spline basis on K equally spaced
+       knots with a second-difference penalty on the coefficients (a
+       P-spline, Eilers & Marx 1996), constrained to sum to zero over
+       the data so it is identifiable beside the intercept. The
+       penalty enters as extra rows of the QR. The smoothing
+       parameters are found by the generalised Fellner-Schall
+       iteration (Wood & Fasiolo 2017), which maximises the restricted
+       marginal likelihood, one update per IRLS step. Standard errors
+       of a GAM are from the Bayesian covariance matrix. The tests of
+       smooth terms are approximate (a Wald statistic on a
+       rank-truncated inverse) and should be read as a guide.
+       A smooth is held constant outside the range of the data it was
+       fitted to.
+
+     DIAGNOSTICS - the numbers behind the usual modelling plots:
+     QQNormal/QQLine, Histogram, Residuals (response, Pearson,
+     deviance, working, standardised), TVMModel.Leverage and
+     CooksDistance. Drawing them is Graphs/uVMStatPlots.pas, kept
+     apart so that this unit needs no LCL or OpenGL and can be used
+     from a console program.
+
+     ALSO: sample statistics (SampleMean .. SampleCor, NaN skipped) and
+     the normal, t, chi-squared and F distributions.
+
+     ERRORS: shape errors assert, as everywhere in newVM. Anything that
+     depends on the data (a rank-deficient design, a response outside
+     the family's range, a malformed formula) raises EVMStats.
+
+*******************************************************************************}
+
+{$mode Delphi}{$H+}
+{$POINTERMATH ON}
+
+interface
+
+uses
+  Classes, SysUtils, Math, newVM, newVMI, newVMData;
+
+type
+  EVMStats = class(Exception);
+
+  TVMFamily = (famGaussian, famBinomial, famPoisson, famGamma);
+  { lnkDefault is identity, logit, log and log for the four families }
+  TVMLink = (lnkDefault, lnkIdentity, lnkLog, lnkLogit, lnkInverse);
+  TVMModelKind = (mkLM, mkGLM, mkGAM);
+  TVMResidualType = (rtResponse, rtPearson, rtDeviance, rtWorking, rtStandardized);
+  TVMTermKind = (tkIntercept, tkLinear, tkFactor, tkSmooth);
+
+  { One term of a fitted model: which coefficients are its own, and what
+    is needed to rebuild its design columns for new data }
+  TVMTerm = record
+    Kind: TVMTermKind;
+    Name: string;              //the variable; '(Intercept)' for the intercept
+    FirstCol, NCols: Integer;  //its coefficients are FirstCol .. FirstCol+NCols-1
+    Levels: TVMStringArray;    //factor: every level seen, reference included
+    FirstLevel: Integer;       //factor: the first level that has a column (1 = treatment coding)
+    K: Integer;                //smooth: basis size before the constraint (NCols = K-1)
+    XMin, XMax: Double;        //smooth: range of the data
+    HouseV: TVector;           //smooth: Householder vector of the sum-to-zero constraint
+    XData: TVMobj;             //smooth: the covariate, (N,1)
+    Lambda: Double;            //smooth: smoothing parameter (on the scaled penalty)
+    EDF: Double;               //smooth: effective degrees of freedom
+    RefDF: Double;             //smooth: rank used for its test
+    Stat, PValue: Double;      //smooth: chi-squared or F statistic and its p-value
+  end;
+
+  { TVMModel - a fitted LM, GLM or GAM }
+
+  TVMModel = record
+    Kind: TVMModelKind;
+    Family: TVMFamily;
+    Link: TVMLink;
+    Formula, Response: string;
+    N, P: Integer;             //observations used, coefficients
+    NDropped: Integer;         //rows left out for a missing value
+    HasIntercept: Boolean;
+    Terms: array of TVMTerm;
+    CoefNames: TVMStringArray;
+    Coef, StdErr, Stat, PValue: TVMobj;   //(P,1); Stat is t or z
+    Cov: TVMobj;               //(P,P) covariance of the coefficients
+    Y, Weights: TVMobj;        //(N,1) response and prior weights
+    Fitted, LinPred: TVMobj;   //(N,1) mean and linear predictor
+    Leverage: TVMobj;          //(N,1) diagonal of the hat matrix
+    EDF: Double;               //effective number of parameters (= P unless a GAM)
+    DFResidual: Double;        //N - EDF
+    Scale: Double;             //dispersion; the residual variance for Gaussian
+    ScaleKnown: Boolean;       //binomial and Poisson: fixed at 1
+    Deviance, NullDeviance: Double;
+    RSquared, AdjRSquared: Double;  //Gaussian: R^2; otherwise deviance explained
+    FStat, FPValue: Double;    //LM only: overall F test
+    LogLik, AIC, BIC, GCV: Double;
+    Iterations: Integer;
+    Converged: Boolean;
+  end;
+
+  { TVMLoess - a fitted local regression }
+
+  TVMLoess = record
+    Span: Double;
+    Degree, RobustIters, N: Integer;
+    X, Y, Fitted, Residuals: TVMobj;  //(N,1), in the order given
+    StdErr: TVMobj;            //(N,1) standard error of each fitted value
+    RobustWeights: TVMobj;     //(N,1), all 1 without robustness iterations
+    ENP: Double;               //equivalent number of parameters, trace of the smoother
+    DFResidual: Double;        //N - 2 tr(L) + tr(L L')
+    Sigma: Double;             //residual standard error
+    SX, SY, SW: TVector;       //the data sorted by X, for Predict
+  end;
+
+{ ---- Models --------------------------------------------------------------- }
+
+function FitLM(const T: TVMDataTable; const Formula: string;
+  const WeightsCol: string = ''): TVMModel; overload;
+function FitLM(const X, Y: TVMobj; Intercept: Boolean = True): TVMModel; overload;
+
+function FitGLM(const T: TVMDataTable; const Formula: string; Family: TVMFamily;
+  Link: TVMLink = lnkDefault; const WeightsCol: string = ''): TVMModel; overload;
+function FitGLM(const X, Y: TVMobj; Family: TVMFamily; Link: TVMLink = lnkDefault;
+  Intercept: Boolean = True): TVMModel; overload;
+
+function FitGAM(const T: TVMDataTable; const Formula: string;
+  Family: TVMFamily = famGaussian; Link: TVMLink = lnkDefault;
+  const WeightsCol: string = ''): TVMModel; overload;
+{ Every column of X as a smooth with K basis functions }
+function FitGAM(const X, Y: TVMobj; K: Integer = 10; Family: TVMFamily = famGaussian;
+  Link: TVMLink = lnkDefault): TVMModel; overload;
+
+function FitLoess(const X, Y: TVMobj; Span: Double = 0.75; Degree: Integer = 2;
+  RobustIters: Integer = 0): TVMLoess; overload;
+function FitLoess(const T: TVMDataTable; const YName, XName: string;
+  Span: Double = 0.75; Degree: Integer = 2; RobustIters: Integer = 0): TVMLoess; overload;
+
+{ ---- Using a fitted model ------------------------------------------------- }
+
+{ An R-style printout. The caller frees it. }
+function Summary(const M: TVMModel): TStringList; overload;
+function Summary(const L: TVMLoess): TStringList; overload;
+
+{ (N,1). Standardised = deviance residual / sqrt(Scale (1 - leverage)). }
+function Residuals(const M: TVMModel; Kind: TVMResidualType = rtResponse): TVMobj;
+function CooksDistance(const M: TVMModel): TVMobj;
+
+{ Predictions for the rows of T, (RowCount,1), on the response scale or
+  that of the linear predictor. A row with a missing value, or a factor
+  level the model never saw, gives NaN. SE is the standard error. }
+function Predict(const M: TVMModel; const T: TVMDataTable;
+  OnResponseScale: Boolean = True): TVMobj; overload;
+function Predict(const M: TVMModel; const T: TVMDataTable; out SE: TVMobj;
+  OnResponseScale: Boolean = True): TVMobj; overload;
+{ For a model fitted with a matrix overload: X has the same columns }
+function Predict(const M: TVMModel; const X: TVMobj;
+  OnResponseScale: Boolean = True): TVMobj; overload;
+
+function Predict(const L: TVMLoess; const X0: TVMobj): TVMobj; overload;
+function Predict(const L: TVMLoess; const X0: TVMobj; out SE: TVMobj): TVMobj; overload;
+
+{ Smooth terms of a GAM, numbered from 0 in formula order }
+function SmoothCount(const M: TVMModel): Integer;
+function SmoothName(const M: TVMModel; Index: Integer): string;
+function SmoothTerm(const M: TVMModel; Index: Integer): TVMTerm;
+{ The smooth's estimated effect (centred on zero, on the scale of the
+  linear predictor) at NPoints evenly spaced values across its data,
+  with its standard error; all (NPoints,1) }
+procedure SmoothCurve(const M: TVMModel; Index: Integer; NPoints: Integer;
+  out X, Fit, SE: TVMobj);
+{ The smooth's effect at each observation plus the working residual,
+  against the covariate - the points drawn on a partial-effect plot }
+procedure SmoothPartialResiduals(const M: TVMModel; Index: Integer;
+  out X, PartialResid: TVMobj);
+
+{ ---- Diagnostic plot data ------------------------------------------------- }
+
+{ Normal Q-Q: the sorted sample against standard normal quantiles at R's
+  ppoints plotting positions; both (n,1), NaN skipped }
+procedure QQNormal(const V: TVMobj; out Theoretical, Sample: TVMobj);
+{ The line through the first and third quartiles of a Q-Q plot (R's qqline) }
+procedure QQLine(const Theoretical, Sample: TVMobj; out Intercept, Slope: Double);
+{ Counts in Bins equal bins over the range of V; Bins = 0 picks the
+  number by the Freedman-Diaconis rule. Centres and Counts are (Bins,1). }
+procedure Histogram(const V: TVMobj; Bins: Integer; out Centres, Counts: TVMobj;
+  out BinWidth: Double);
+
+{ Receiver operating characteristic of a score against a 0/1 outcome:
+  the false and true positive rates as the threshold falls through
+  every distinct score, from (0,0) to (1,1), and the area under the
+  curve as the result. For a binomial model, ROCCurve(M, ...) uses its
+  fitted probabilities. }
+function ROCCurve(const Score, Outcome: TVMobj; out FPR, TPR: TVMobj): Double; overload;
+function ROCCurve(const M: TVMModel; out FPR, TPR: TVMobj): Double; overload;
+
+{ ---- Sample statistics (V any shape; NaN skipped) ------------------------- }
+
+function SampleMean(const V: TVMobj): Double;
+function SampleVariance(const V: TVMobj): Double;   //divisor n-1
+function SampleStdDev(const V: TVMobj): Double;
+function SampleMedian(const V: TVMobj): Double;
+function SampleQuantile(const V: TVMobj; Prob: Double): Double;  //R's type 7
+function SortValues(const V: TVMobj): TVMobj;       //(n,1) ascending, NaN dropped
+{ Covariance and correlation matrices of the columns of A (N,P) -> (P,P) }
+function SampleCov(const A: TVMobj): TVMobj;
+function SampleCor(const A: TVMobj): TVMobj;
+
+{ ---- Distributions -------------------------------------------------------- }
+
+function LnGamma(X: Double): Double;
+function GammaP(A, X: Double): Double;       //regularised lower incomplete gamma
+function BetaInc(A, B, X: Double): Double;   //regularised incomplete beta I_x(a,b)
+function NormalPDF(X: Double): Double;
+function NormalCDF(X: Double): Double;
+function NormalQuantile(Prob: Double): Double;
+function StudentTCDF(T, DF: Double): Double;
+function StudentTQuantile(Prob, DF: Double): Double;
+function ChiSqCDF(X, DF: Double): Double;
+function FDistCDF(F, DF1, DF2: Double): Double;
+{ Upper tails, computed directly so small p-values keep their accuracy }
+function StudentTTwoSidedP(T, DF: Double): Double;
+function NormalTwoSidedP(Z: Double): Double;
+function ChiSqUpperP(X, DF: Double): Double;
+function FDistUpperP(F, DF1, DF2: Double): Double;
+
+function FamilyName(Family: TVMFamily): string;
+function LinkName(Link: TVMLink): string;
+
+implementation
+
+const
+  UnitName_ = 'newVMstats : ';
+  LambdaMin = 1e-8;
+  LambdaMax = 1e8;
+
+type
+  TFormulaTerm = record
+    IsSmooth: Boolean;
+    Name: string;
+    K: Integer;
+  end;
+  TFormulaTerms = array of TFormulaTerm;
+
+  TPenBlock = record
+    TermIdx: Integer;
+    First, NCols, NRows, Rank: Integer;
+    D: TVector;          //NRows x NCols, row-major: the penalty is |D beta|^2
+    Lambda: Double;
+  end;
+  TPenBlocks = array of TPenBlock;
+
+  TBoolArray = array of Boolean;
+
+{ ---- small helpers -------------------------------------------------------- }
+
+function VecLen(const V: TVMobj): Integer;
+begin
+  Result := V.Rows * V.Cols;
+end;
+
+function ToArray(const V: TVMobj): TVector;
+var
+  i, n: Integer;
+  P: PDouble;
+begin
+  n := VecLen(V);
+  SetLength(Result, n);
+  if n = 0 then Exit;
+  P := V.DataPtr;
+  for i := 0 to n - 1 do Result[i] := P[i];
+end;
+
+function ToColumn(const A: TVector): TVMobj;
+var
+  i: Integer;
+  P: PDouble;
+begin
+  Result := TVMobj.Create(Length(A), 1);
+  P := Result.DataPtr;
+  for i := 0 to High(A) do P[i] := A[i];
+end;
+
+{ The values of V without NaN, ascending }
+function SortedClean(const V: TVMobj): TVector;
+var
+  Src: TVector;
+  i, n: Integer;
+
+  procedure QSort(L, R: Integer);
+  var
+    a, b: Integer;
+    Piv, Tmp: Double;
+  begin
+    while L < R do begin
+      a := L; b := R;
+      Piv := Result[(L + R) div 2];
+      repeat
+        while Result[a] < Piv do Inc(a);
+        while Result[b] > Piv do Dec(b);
+        if a <= b then begin
+          Tmp := Result[a]; Result[a] := Result[b]; Result[b] := Tmp;
+          Inc(a); Dec(b);
+        end;
+      until a > b;
+      if b - L < R - a then begin
+        QSort(L, b);
+        L := a;
+      end else begin
+        QSort(a, R);
+        R := b;
+      end;
+    end;
+  end;
+
+begin
+  Src := ToArray(V);
+  SetLength(Result, Length(Src));
+  n := 0;
+  for i := 0 to High(Src) do
+    if not IsNan(Src[i]) then begin
+      Result[n] := Src[i];
+      Inc(n);
+    end;
+  SetLength(Result, n);
+  if n > 1 then QSort(0, n - 1);
+end;
+
+function QuantileSorted(const S: TVector; Prob: Double): Double;
+var
+  H: Double;
+  Lo: Integer;
+begin
+  if Length(S) = 0 then Exit(NaN);
+  H := (Length(S) - 1) * Prob;
+  Lo := Trunc(H);
+  if Lo >= High(S) then Exit(S[High(S)]);
+  Result := S[Lo] + (H - Lo) * (S[Lo + 1] - S[Lo]);
+end;
+
+{ ---- distributions -------------------------------------------------------- }
+
+function LnGamma(X: Double): Double;
+const
+  G = 7.0;
+  C: array[0..8] of Double = (
+    0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+    771.32342877765313, -176.61502916214059, 12.507343278686905,
+    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7);
+var
+  i: Integer;
+  A, T: Double;
+begin
+  if X < 0.5 then
+    //reflection
+    Exit(Ln(Pi / Abs(System.Sin(Pi * X))) - LnGamma(1 - X));
+  X := X - 1;
+  A := C[0];
+  T := X + G + 0.5;
+  for i := 1 to 8 do A := A + C[i] / (X + i);
+  Result := 0.5 * Ln(2 * Pi) + (X + 0.5) * Ln(T) - T + Ln(A);
+end;
+
+function GammaQ(A, X: Double): Double; forward;
+
+function GammaP(A, X: Double): Double;
+var
+  Sum, Del, AP: Double;
+  n: Integer;
+begin
+  if (X <= 0) or (A <= 0) then Exit(0);
+  if X >= A + 1 then Exit(1 - GammaQ(A, X));
+  AP := A;
+  Del := 1 / A;
+  Sum := Del;
+  for n := 1 to 2000 do begin
+    AP := AP + 1;
+    Del := Del * X / AP;
+    Sum := Sum + Del;
+    if Abs(Del) < Abs(Sum) * 1e-16 then Break;
+  end;
+  Result := Sum * System.Exp(-X + A * Ln(X) - LnGamma(A));
+end;
+
+function GammaQ(A, X: Double): Double;
+const
+  FPMin = 1e-300;
+var
+  B, C, D, H, An, Del: Double;
+  i: Integer;
+begin
+  if (X <= 0) or (A <= 0) then Exit(1);
+  if X < A + 1 then Exit(1 - GammaP(A, X));
+  //modified Lentz continued fraction
+  B := X + 1 - A;
+  C := 1 / FPMin;
+  D := 1 / B;
+  H := D;
+  for i := 1 to 2000 do begin
+    An := -i * (i - A);
+    B := B + 2;
+    D := An * D + B;
+    if Abs(D) < FPMin then D := FPMin;
+    C := B + An / C;
+    if Abs(C) < FPMin then C := FPMin;
+    D := 1 / D;
+    Del := D * C;
+    H := H * Del;
+    if Abs(Del - 1) < 1e-16 then Break;
+  end;
+  Result := System.Exp(-X + A * Ln(X) - LnGamma(A)) * H;
+end;
+
+function BetaCF(A, B, X: Double): Double;
+const
+  FPMin = 1e-300;
+var
+  m: Integer;
+  AA, C, D, Del, H, QAB, QAM, QAP: Double;
+begin
+  QAB := A + B;
+  QAP := A + 1;
+  QAM := A - 1;
+  C := 1;
+  D := 1 - QAB * X / QAP;
+  if Abs(D) < FPMin then D := FPMin;
+  D := 1 / D;
+  H := D;
+  for m := 1 to 5000 do begin
+    AA := m * (B - m) * X / ((QAM + 2 * m) * (A + 2 * m));
+    D := 1 + AA * D;
+    if Abs(D) < FPMin then D := FPMin;
+    C := 1 + AA / C;
+    if Abs(C) < FPMin then C := FPMin;
+    D := 1 / D;
+    H := H * D * C;
+    AA := -(A + m) * (QAB + m) * X / ((A + 2 * m) * (QAP + 2 * m));
+    D := 1 + AA * D;
+    if Abs(D) < FPMin then D := FPMin;
+    C := 1 + AA / C;
+    if Abs(C) < FPMin then C := FPMin;
+    D := 1 / D;
+    Del := D * C;
+    H := H * Del;
+    if Abs(Del - 1) < 1e-16 then Break;
+  end;
+  Result := H;
+end;
+
+function BetaInc(A, B, X: Double): Double;
+var
+  BT: Double;
+begin
+  if X <= 0 then Exit(0);
+  if X >= 1 then Exit(1);
+  BT := System.Exp(LnGamma(A + B) - LnGamma(A) - LnGamma(B) + A * Ln(X) + B * Ln(1 - X));
+  if X < (A + 1) / (A + B + 2) then
+    Result := BT * BetaCF(A, B, X) / A
+  else
+    Result := 1 - BT * BetaCF(B, A, 1 - X) / B;
+end;
+
+function NormalPDF(X: Double): Double;
+begin
+  Result := System.Exp(-0.5 * X * X) / System.Sqrt(2 * Pi);
+end;
+
+function NormalCDF(X: Double): Double;
+begin
+  if X < 0 then Result := 0.5 * GammaQ(0.5, 0.5 * X * X)
+  else Result := 1 - 0.5 * GammaQ(0.5, 0.5 * X * X);
+end;
+
+function NormalTwoSidedP(Z: Double): Double;
+begin
+  if IsNan(Z) then Exit(NaN);
+  Result := GammaQ(0.5, 0.5 * Z * Z);
+end;
+
+function NormalQuantile(Prob: Double): Double;
+const
+  A: array[0..5] of Double = (-3.969683028665376e+01, 2.209460984245205e+02,
+    -2.759285104469687e+02, 1.383577518672690e+02, -3.066479806614716e+01,
+    2.506628277459239e+00);
+  B: array[0..4] of Double = (-5.447609879822406e+01, 1.615858368580409e+02,
+    -1.556989798598866e+02, 6.680131188771972e+01, -1.328068155288572e+01);
+  C: array[0..5] of Double = (-7.784894002430293e-03, -3.223964580411365e-01,
+    -2.400758277161838e+00, -2.549732539343734e+00, 4.374664141464968e+00,
+    2.938163982698783e+00);
+  D: array[0..3] of Double = (7.784695709041462e-03, 3.224671290700398e-01,
+    2.445134137142996e+00, 3.754408661907416e+00);
+  PLow = 0.02425;
+var
+  Q, R, X, E, U: Double;
+begin
+  if IsNan(Prob) or (Prob < 0) or (Prob > 1) then Exit(NaN);
+  if Prob = 0 then Exit(NegInfinity);
+  if Prob = 1 then Exit(Infinity);
+  //Acklam's rational approximation ...
+  if Prob < PLow then begin
+    Q := System.Sqrt(-2 * Ln(Prob));
+    X := (((((C[0] * Q + C[1]) * Q + C[2]) * Q + C[3]) * Q + C[4]) * Q + C[5]) /
+         ((((D[0] * Q + D[1]) * Q + D[2]) * Q + D[3]) * Q + 1);
+  end else if Prob <= 1 - PLow then begin
+    Q := Prob - 0.5;
+    R := Q * Q;
+    X := (((((A[0] * R + A[1]) * R + A[2]) * R + A[3]) * R + A[4]) * R + A[5]) * Q /
+         (((((B[0] * R + B[1]) * R + B[2]) * R + B[3]) * R + B[4]) * R + 1);
+  end else begin
+    Q := System.Sqrt(-2 * Ln(1 - Prob));
+    X := -(((((C[0] * Q + C[1]) * Q + C[2]) * Q + C[3]) * Q + C[4]) * Q + C[5]) /
+          ((((D[0] * Q + D[1]) * Q + D[2]) * Q + D[3]) * Q + 1);
+  end;
+  //... then one Halley step against the exact CDF
+  E := NormalCDF(X) - Prob;
+  U := E * System.Sqrt(2 * Pi) * System.Exp(0.5 * X * X);
+  Result := X - U / (1 + 0.5 * X * U);
+end;
+
+function StudentTTwoSidedP(T, DF: Double): Double;
+begin
+  if IsNan(T) or (DF <= 0) then Exit(NaN);
+  Result := BetaInc(0.5 * DF, 0.5, DF / (DF + T * T));
+end;
+
+function StudentTCDF(T, DF: Double): Double;
+var
+  P2: Double;
+begin
+  P2 := 0.5 * StudentTTwoSidedP(T, DF);
+  if T > 0 then Result := 1 - P2 else Result := P2;
+end;
+
+function StudentTQuantile(Prob, DF: Double): Double;
+var
+  Lo, Hi, Mid: Double;
+  i: Integer;
+begin
+  if IsNan(Prob) or (Prob <= 0) or (Prob >= 1) or (DF <= 0) then Exit(NaN);
+  if Prob = 0.5 then Exit(0);
+  //bracket, then bisect; the CDF is monotonic
+  Lo := -1; Hi := 1;
+  while StudentTCDF(Lo, DF) > Prob do Lo := Lo * 2;
+  while StudentTCDF(Hi, DF) < Prob do Hi := Hi * 2;
+  for i := 1 to 200 do begin
+    Mid := 0.5 * (Lo + Hi);
+    if StudentTCDF(Mid, DF) < Prob then Lo := Mid else Hi := Mid;
+    if Hi - Lo < 1e-14 * Max(1, Abs(Mid)) then Break;
+  end;
+  Result := 0.5 * (Lo + Hi);
+end;
+
+function ChiSqCDF(X, DF: Double): Double;
+begin
+  Result := GammaP(0.5 * DF, 0.5 * X);
+end;
+
+function ChiSqUpperP(X, DF: Double): Double;
+begin
+  if IsNan(X) or (DF <= 0) then Exit(NaN);
+  Result := GammaQ(0.5 * DF, 0.5 * X);
+end;
+
+function FDistUpperP(F, DF1, DF2: Double): Double;
+begin
+  if IsNan(F) or (DF1 <= 0) or (DF2 <= 0) then Exit(NaN);
+  if F <= 0 then Exit(1);
+  Result := BetaInc(0.5 * DF2, 0.5 * DF1, DF2 / (DF2 + DF1 * F));
+end;
+
+function FDistCDF(F, DF1, DF2: Double): Double;
+begin
+  Result := 1 - FDistUpperP(F, DF1, DF2);
+end;
+
+{ ---- sample statistics ---------------------------------------------------- }
+
+function SampleMean(const V: TVMobj): Double;
+var
+  A: TVector;
+  i, n: Integer;
+  S: Double;
+begin
+  A := ToArray(V);
+  S := 0; n := 0;
+  for i := 0 to High(A) do
+    if not IsNan(A[i]) then begin
+      S := S + A[i];
+      Inc(n);
+    end;
+  if n = 0 then Result := NaN else Result := S / n;
+end;
+
+function SampleVariance(const V: TVMobj): Double;
+var
+  A: TVector;
+  i, n: Integer;
+  Mu, S: Double;
+begin
+  A := ToArray(V);
+  Mu := SampleMean(V);
+  S := 0; n := 0;
+  for i := 0 to High(A) do
+    if not IsNan(A[i]) then begin
+      S := S + System.Sqr(A[i] - Mu);
+      Inc(n);
+    end;
+  if n < 2 then Result := NaN else Result := S / (n - 1);
+end;
+
+function SampleStdDev(const V: TVMobj): Double;
+begin
+  Result := System.Sqrt(SampleVariance(V));
+end;
+
+function SampleQuantile(const V: TVMobj; Prob: Double): Double;
+begin
+  assert((Prob >= 0) and (Prob <= 1), UnitName_ + 'SampleQuantile : Prob must be in [0, 1]');
+  Result := QuantileSorted(SortedClean(V), Prob);
+end;
+
+function SampleMedian(const V: TVMobj): Double;
+begin
+  Result := SampleQuantile(V, 0.5);
+end;
+
+function SortValues(const V: TVMobj): TVMobj;
+var
+  S: TVector;
+begin
+  S := SortedClean(V);
+  if Length(S) = 0 then
+    raise EVMStats.Create(UnitName_ + 'SortValues : no values that are not NaN');
+  Result := ToColumn(S);
+end;
+
+function SampleCov(const A: TVMobj): TVMobj;
+var
+  n, p, i, j, k: Integer;
+  Mu: TVector;
+  AP, RP: PDouble;
+  S: Double;
+begin
+  n := A.Rows; p := A.Cols;
+  assert(n >= 2, UnitName_ + 'SampleCov : at least two rows are needed');
+  AP := A.DataPtr;
+  SetLength(Mu, p);
+  for j := 0 to p - 1 do begin
+    S := 0;
+    for i := 0 to n - 1 do S := S + AP[i * p + j];
+    Mu[j] := S / n;
+  end;
+  Result := TVMobj.Create(p, p);
+  RP := Result.DataPtr;
+  for j := 0 to p - 1 do
+    for k := j to p - 1 do begin
+      S := 0;
+      for i := 0 to n - 1 do
+        S := S + (AP[i * p + j] - Mu[j]) * (AP[i * p + k] - Mu[k]);
+      RP[j * p + k] := S / (n - 1);
+      RP[k * p + j] := S / (n - 1);
+    end;
+end;
+
+function SampleCor(const A: TVMobj): TVMobj;
+var
+  p, j, k: Integer;
+  RP: PDouble;
+  SD: TVector;
+begin
+  Result := SampleCov(A);
+  p := A.Cols;
+  RP := Result.DataPtr;
+  SetLength(SD, p);
+  for j := 0 to p - 1 do SD[j] := System.Sqrt(RP[j * p + j]);
+  for j := 0 to p - 1 do
+    for k := 0 to p - 1 do
+      RP[j * p + k] := RP[j * p + k] / (SD[j] * SD[k]);
+end;
+
+{ ---- diagnostic plot data ------------------------------------------------- }
+
+procedure QQNormal(const V: TVMobj; out Theoretical, Sample: TVMobj);
+var
+  S: TVector;
+  n, i: Integer;
+  A: Double;
+begin
+  S := SortedClean(V);
+  n := Length(S);
+  if n = 0 then
+    raise EVMStats.Create(UnitName_ + 'QQNormal : no values that are not NaN');
+  if n <= 10 then A := 3 / 8 else A := 0.5;
+  Theoretical := TVMobj.Create(n, 1);
+  Sample := TVMobj.Create(n, 1);
+  for i := 0 to n - 1 do begin
+    Theoretical[i, 0] := NormalQuantile((i + 1 - A) / (n + 1 - 2 * A));
+    Sample[i, 0] := S[i];
+  end;
+end;
+
+procedure QQLine(const Theoretical, Sample: TVMobj; out Intercept, Slope: Double);
+var
+  Y1, Y3, X1, X3: Double;
+begin
+  Y1 := SampleQuantile(Sample, 0.25);
+  Y3 := SampleQuantile(Sample, 0.75);
+  X1 := NormalQuantile(0.25);
+  X3 := NormalQuantile(0.75);
+  Slope := (Y3 - Y1) / (X3 - X1);
+  Intercept := Y1 - Slope * X1;
+end;
+
+procedure Histogram(const V: TVMobj; Bins: Integer; out Centres, Counts: TVMobj;
+  out BinWidth: Double);
+var
+  S: TVector;
+  n, i, b: Integer;
+  Lo, Hi, IQR, H: Double;
+begin
+  S := SortedClean(V);
+  n := Length(S);
+  if n = 0 then
+    raise EVMStats.Create(UnitName_ + 'Histogram : no values that are not NaN');
+  Lo := S[0]; Hi := S[n - 1];
+  if Hi <= Lo then begin
+    Lo := Lo - 0.5;
+    Hi := Hi + 0.5;
+  end;
+  if Bins <= 0 then begin
+    IQR := QuantileSorted(S, 0.75) - QuantileSorted(S, 0.25);
+    H := 2 * IQR / Power(n, 1 / 3);
+    if H > 0 then Bins := Ceil((Hi - Lo) / H)
+    else Bins := Ceil(Log2(n)) + 1;
+    Bins := EnsureRange(Bins, 5, 100);
+  end;
+  BinWidth := (Hi - Lo) / Bins;
+  Centres := TVMobj.Create(Bins, 1);
+  Counts := TVMobj.Create(Bins, 1);
+  for b := 0 to Bins - 1 do Centres[b, 0] := Lo + (b + 0.5) * BinWidth;
+  for i := 0 to n - 1 do begin
+    b := Trunc((S[i] - Lo) / BinWidth);
+    if b >= Bins then b := Bins - 1;
+    Counts[b, 0] := Counts[b, 0] + 1;
+  end;
+end;
+
+function ROCCurve(const Score, Outcome: TVMobj; out FPR, TPR: TVMobj): Double;
+var
+  Sc, Oc, FX, TY: TVector;
+  Idx: TVMIntArray;
+  n, i, k, NPos, NNeg, TP, FP, NPts, Tmp: Integer;
+
+  procedure SortDesc(L, R: Integer);
+  var
+    a, b: Integer;
+    Piv: Double;
+  begin
+    while L < R do begin
+      a := L; b := R;
+      Piv := Sc[Idx[(L + R) div 2]];
+      repeat
+        while Sc[Idx[a]] > Piv do Inc(a);
+        while Sc[Idx[b]] < Piv do Dec(b);
+        if a <= b then begin
+          Tmp := Idx[a]; Idx[a] := Idx[b]; Idx[b] := Tmp;
+          Inc(a); Dec(b);
+        end;
+      until a > b;
+      if b - L < R - a then begin
+        SortDesc(L, b);
+        L := a;
+      end else begin
+        SortDesc(a, R);
+        R := b;
+      end;
+    end;
+  end;
+
+begin
+  assert(VecLen(Score) = VecLen(Outcome), UnitName_ + 'ROCCurve : Score and Outcome must be the same length');
+  Sc := ToArray(Score);
+  Oc := ToArray(Outcome);
+  n := Length(Sc);
+  SetLength(Idx, n);
+  NPos := 0;
+  for i := 0 to n - 1 do begin
+    if IsNan(Sc[i]) or IsNan(Oc[i]) then
+      raise EVMStats.Create(UnitName_ + 'ROCCurve : the data have a missing value');
+    Idx[i] := i;
+    if Oc[i] > 0.5 then Inc(NPos);
+  end;
+  NNeg := n - NPos;
+  if (NPos = 0) or (NNeg = 0) then
+    raise EVMStats.Create(UnitName_ + 'ROCCurve : the outcome needs both 0s and 1s');
+  SortDesc(0, n - 1);
+  SetLength(FX, n + 1);
+  SetLength(TY, n + 1);
+  FX[0] := 0; TY[0] := 0;
+  NPts := 1;
+  TP := 0; FP := 0;
+  Result := 0;
+  k := 0;
+  while k < n do begin
+    //every observation tied at this score crosses the threshold together
+    i := k;
+    while (i < n) and (Sc[Idx[i]] = Sc[Idx[k]]) do begin
+      if Oc[Idx[i]] > 0.5 then Inc(TP) else Inc(FP);
+      Inc(i);
+    end;
+    k := i;
+    FX[NPts] := FP / NNeg;
+    TY[NPts] := TP / NPos;
+    Result := Result + 0.5 * (FX[NPts] - FX[NPts - 1]) * (TY[NPts] + TY[NPts - 1]);
+    Inc(NPts);
+  end;
+  SetLength(FX, NPts);
+  SetLength(TY, NPts);
+  FPR := ToColumn(FX);
+  TPR := ToColumn(TY);
+end;
+
+function ROCCurve(const M: TVMModel; out FPR, TPR: TVMobj): Double;
+begin
+  if M.Family <> famBinomial then
+    raise EVMStats.Create(UnitName_ + 'ROCCurve : the model is not binomial');
+  Result := ROCCurve(M.Fitted, M.Y, FPR, TPR);
+end;
+
+{ ---- families and links --------------------------------------------------- }
+
+function FamilyName(Family: TVMFamily): string;
+begin
+  case Family of
+    famGaussian: Result := 'gaussian';
+    famBinomial: Result := 'binomial';
+    famPoisson: Result := 'poisson';
+  else
+    Result := 'Gamma';
+  end;
+end;
+
+function LinkName(Link: TVMLink): string;
+begin
+  case Link of
+    lnkIdentity: Result := 'identity';
+    lnkLog: Result := 'log';
+    lnkLogit: Result := 'logit';
+    lnkInverse: Result := 'inverse';
+  else
+    Result := 'default';
+  end;
+end;
+
+function ResolveLink(Family: TVMFamily; Link: TVMLink): TVMLink;
+begin
+  if Link <> lnkDefault then Exit(Link);
+  case Family of
+    famGaussian: Result := lnkIdentity;
+    famBinomial: Result := lnkLogit;
+  else
+    Result := lnkLog;
+  end;
+end;
+
+function LinkFun(Link: TVMLink; Mu: Double): Double; inline;
+begin
+  case Link of
+    lnkLog: Result := Ln(Mu);
+    lnkLogit: Result := Ln(Mu / (1 - Mu));
+    lnkInverse: Result := 1 / Mu;
+  else
+    Result := Mu;
+  end;
+end;
+
+function LinkInv(Link: TVMLink; Eta: Double): Double; inline;
+const
+  Eps = 2.220446049250313e-16;
+begin
+  case Link of
+    lnkLog: Result := Max(System.Exp(Eta), Eps);
+    lnkLogit:
+      begin
+        if Eta > 0 then Result := 1 / (1 + System.Exp(-Eta))
+        else Result := System.Exp(Eta) / (1 + System.Exp(Eta));
+        Result := EnsureRange(Result, Eps, 1 - Eps);
+      end;
+    lnkInverse: Result := 1 / Eta;
+  else
+    Result := Eta;
+  end;
+end;
+
+{ d mu / d eta }
+function MuEta(Link: TVMLink; Eta, Mu: Double): Double; inline;
+const
+  Eps = 2.220446049250313e-16;
+begin
+  case Link of
+    lnkLog: Result := Max(Mu, Eps);
+    lnkLogit: Result := Max(Mu * (1 - Mu), Eps);
+    lnkInverse: Result := -1 / (Eta * Eta);
+  else
+    Result := 1;
+  end;
+end;
+
+function VarFun(Family: TVMFamily; Mu: Double): Double; inline;
+begin
+  case Family of
+    famBinomial: Result := Mu * (1 - Mu);
+    famPoisson: Result := Mu;
+    famGamma: Result := Mu * Mu;
+  else
+    Result := 1;
+  end;
+end;
+
+function MuValid(Family: TVMFamily; Mu: Double): Boolean; inline;
+begin
+  if IsNan(Mu) or IsInfinite(Mu) then Exit(False);
+  case Family of
+    famBinomial: Result := (Mu > 0) and (Mu < 1);
+    famPoisson, famGamma: Result := Mu > 0;
+  else
+    Result := True;
+  end;
+end;
+
+{ One observation's contribution to the deviance }
+function DevUnit(Family: TVMFamily; Y, Mu, W: Double): Double; inline;
+var
+  T: Double;
+begin
+  case Family of
+    famBinomial:
+      begin
+        T := 0;
+        if Y > 0 then T := T + Y * Ln(Y / Mu);
+        if Y < 1 then T := T + (1 - Y) * Ln((1 - Y) / (1 - Mu));
+        Result := 2 * W * T;
+      end;
+    famPoisson:
+      begin
+        T := -(Y - Mu);
+        if Y > 0 then T := T + Y * Ln(Y / Mu);
+        Result := 2 * W * T;
+      end;
+    famGamma:
+      Result := 2 * W * (-Ln(Y / Mu) + (Y - Mu) / Mu);
+  else
+    Result := W * System.Sqr(Y - Mu);
+  end;
+  if Result < 0 then Result := 0;   //rounding
+end;
+
+{ ---- dense kernels -------------------------------------------------------- }
+
+{ Householder QR of the M x P row-major matrix A, in place: on return its
+  upper triangle is R and the rest is zero; B (M values) becomes Q'B. }
+procedure HouseQR(A: PDouble; M, P: Integer; B: PDouble);
+var
+  k, i, j, KMax: Integer;
+  Nrm, Alpha, VV, S: Double;
+  V, SJ: TVector;
+  Row: PDouble;
+begin
+  SetLength(V, M);
+  SetLength(SJ, P);
+  KMax := Min(M - 1, P) - 1;
+  for k := 0 to KMax do begin
+    Nrm := 0;
+    for i := k to M - 1 do Nrm := Nrm + System.Sqr(A[i * P + k]);
+    Nrm := System.Sqrt(Nrm);
+    if Nrm = 0 then Continue;
+    if A[k * P + k] > 0 then Alpha := -Nrm else Alpha := Nrm;
+    for i := k to M - 1 do V[i] := A[i * P + k];
+    V[k] := V[k] - Alpha;
+    VV := 0;
+    for i := k to M - 1 do VV := VV + V[i] * V[i];
+    for j := k + 1 to P - 1 do SJ[j] := 0;
+    S := 0;
+    for i := k to M - 1 do begin
+      if V[i] = 0 then Continue;
+      Row := A + i * P;
+      for j := k + 1 to P - 1 do SJ[j] := SJ[j] + V[i] * Row[j];
+      S := S + V[i] * B[i];
+    end;
+    for j := k + 1 to P - 1 do SJ[j] := 2 * SJ[j] / VV;
+    S := 2 * S / VV;
+    for i := k to M - 1 do begin
+      if V[i] = 0 then Continue;
+      Row := A + i * P;
+      for j := k + 1 to P - 1 do Row[j] := Row[j] - SJ[j] * V[i];
+      B[i] := B[i] - S * V[i];
+    end;
+    A[k * P + k] := Alpha;
+    for i := k + 1 to M - 1 do A[i * P + k] := 0;
+  end;
+end;
+
+{ Inverse of the upper triangular P x P matrix R }
+procedure UpperInverse(const R: TVector; P: Integer; out RInv: TVector);
+var
+  i, j, k: Integer;
+  S: Double;
+begin
+  SetLength(RInv, P * P);
+  for i := 0 to P * P - 1 do RInv[i] := 0;
+  for j := 0 to P - 1 do begin
+    RInv[j * P + j] := 1 / R[j * P + j];
+    for i := j - 1 downto 0 do begin
+      S := 0;
+      for k := i + 1 to j do S := S + R[i * P + k] * RInv[k * P + j];
+      RInv[i * P + j] := -S / R[i * P + i];
+    end;
+  end;
+end;
+
+{ Eigenvalues and vectors of the symmetric N x N matrix S (destroyed), by
+  cyclic Jacobi rotations. Column j of EVec goes with EVal[j]. }
+procedure JacobiEig(var S: TVector; N: Integer; out EVal, EVec: TVector);
+var
+  Sweep, p, q, k: Integer;
+  Off, Theta, T, C, Sn, Tau, A, B: Double;
+begin
+  SetLength(EVec, N * N);
+  for k := 0 to N * N - 1 do EVec[k] := 0;
+  for k := 0 to N - 1 do EVec[k * N + k] := 1;
+  for Sweep := 1 to 60 do begin
+    Off := 0;
+    for p := 0 to N - 2 do
+      for q := p + 1 to N - 1 do Off := Off + System.Sqr(S[p * N + q]);
+    Tau := 0;
+    for k := 0 to N - 1 do Tau := Tau + System.Sqr(S[k * N + k]);
+    if Off <= 1e-30 * Tau then Break;
+    for p := 0 to N - 2 do
+      for q := p + 1 to N - 1 do begin
+        if Abs(S[p * N + q]) < 1e-300 then Continue;
+        Theta := (S[q * N + q] - S[p * N + p]) / (2 * S[p * N + q]);
+        if Abs(Theta) > 1e100 then T := 0.5 / Theta     //Theta^2 would overflow
+        else if Theta >= 0 then T := 1 / (Theta + System.Sqrt(1 + Theta * Theta))
+        else T := -1 / (-Theta + System.Sqrt(1 + Theta * Theta));
+        C := 1 / System.Sqrt(1 + T * T);
+        Sn := T * C;
+        Tau := Sn / (1 + C);
+        A := S[p * N + q];
+        S[p * N + p] := S[p * N + p] - T * A;
+        S[q * N + q] := S[q * N + q] + T * A;
+        S[p * N + q] := 0;
+        S[q * N + p] := 0;
+        for k := 0 to N - 1 do
+          if (k <> p) and (k <> q) then begin
+            A := S[k * N + p];
+            B := S[k * N + q];
+            S[k * N + p] := A - Sn * (B + Tau * A);
+            S[p * N + k] := S[k * N + p];
+            S[k * N + q] := B + Sn * (A - Tau * B);
+            S[q * N + k] := S[k * N + q];
+          end;
+        for k := 0 to N - 1 do begin
+          A := EVec[k * N + p];
+          B := EVec[k * N + q];
+          EVec[k * N + p] := A - Sn * (B + Tau * A);
+          EVec[k * N + q] := B + Sn * (A - Tau * B);
+        end;
+      end;
+  end;
+  SetLength(EVal, N);
+  for k := 0 to N - 1 do EVal[k] := S[k * N + k];
+end;
+
+{ ---- B-spline basis ------------------------------------------------------- }
+
+{ The K cubic B-splines on equally spaced knots over [XMin, XMax] at X,
+  which is held to that range }
+procedure BSplineRow(X, XMin, XMax: Double; K: Integer; var B: TVector);
+var
+  H, U, T: Double;
+  j, i: Integer;
+begin
+  for i := 0 to K - 1 do B[i] := 0;
+  H := (XMax - XMin) / (K - 3);
+  U := (EnsureRange(X, XMin, XMax) - XMin) / H;
+  j := Trunc(U);
+  if j > K - 4 then j := K - 4;
+  if j < 0 then j := 0;
+  T := U - j;
+  B[j] := (1 - T) * (1 - T) * (1 - T) / 6;
+  B[j + 1] := (3 * T * T * T - 6 * T * T + 4) / 6;
+  B[j + 2] := (-3 * T * T * T + 3 * T * T + 3 * T + 1) / 6;
+  B[j + 3] := T * T * T / 6;
+end;
+
+{ Applies the sum-to-zero constraint to one basis row: B (K values)
+  times the Householder reflector of V, first column dropped, into
+  Out (K-1 values) }
+procedure ConstrainRow(const B, V: TVector; K: Integer; OutP: PDouble);
+var
+  j: Integer;
+  S, VV: Double;
+begin
+  S := 0; VV := 0;
+  for j := 0 to K - 1 do begin
+    S := S + B[j] * V[j];
+    VV := VV + V[j] * V[j];
+  end;
+  S := 2 * S / VV;
+  for j := 1 to K - 1 do OutP[j - 1] := B[j] - S * V[j];
+end;
+
+{ ---- formula -------------------------------------------------------------- }
+
+procedure ParseFormula(const Formula: string; out Response: string;
+  out Terms: TFormulaTerms; out Intercept, AllOthers: Boolean);
+var
+  RHS, Tok, Inner, Arg: string;
+  i, Depth, Start, PTilde, PC, NT: Integer;
+  Sign: Char;
+
+  procedure Bad(const Why: string);
+  begin
+    raise EVMStats.CreateFmt(UnitName_ + 'formula "%s" : %s', [Formula, Why]);
+  end;
+
+  procedure AddTerm(const Raw: string; Neg: Boolean);
+  var
+    S: string;
+    j: Integer;
+  begin
+    S := Trim(Raw);
+    if S = '' then Bad('empty term');
+    if (S = '1') or (S = '0') then begin
+      if (S = '1') = Neg then Intercept := False else Intercept := True;
+      Exit;
+    end;
+    if Neg then Bad('only the intercept can be removed with "-"');
+    if S = '.' then begin
+      AllOthers := True;
+      Exit;
+    end;
+    if (Pos(':', S) > 0) or (Pos('*', S) > 0) or (Pos('^', S) > 0) then
+      Bad('interactions are not supported');
+    SetLength(Terms, NT + 1);
+    Terms[NT].K := 10;
+    if (LowerCase(Copy(S, 1, 2)) = 's(') and (S[Length(S)] = ')') then begin
+      Terms[NT].IsSmooth := True;
+      Inner := Copy(S, 3, Length(S) - 3);
+      PC := Pos(',', Inner);
+      if PC > 0 then begin
+        Arg := Trim(Copy(Inner, PC + 1, MaxInt));
+        Inner := Copy(Inner, 1, PC - 1);
+        j := Pos('=', Arg);
+        if j > 0 then begin
+          if LowerCase(Trim(Copy(Arg, 1, j - 1))) <> 'k' then
+            Bad('the only option of s() is k');
+          Arg := Trim(Copy(Arg, j + 1, MaxInt));
+        end;
+        if not TryStrToInt(Arg, Terms[NT].K) then Bad('k must be a whole number');
+      end;
+      Terms[NT].Name := Trim(Inner);
+    end else begin
+      if (Pos('(', S) > 0) or (Pos(')', S) > 0) then
+        Bad('"' + S + '" is not a column name or s(name)');
+      Terms[NT].IsSmooth := False;
+      Terms[NT].Name := S;
+    end;
+    if Terms[NT].Name = '' then Bad('empty term');
+    for j := 0 to NT - 1 do
+      if Terms[j].Name = Terms[NT].Name then
+        Bad('"' + Terms[NT].Name + '" appears twice');
+    Inc(NT);
+  end;
+
+begin
+  Terms := nil;
+  NT := 0;
+  Intercept := True;
+  AllOthers := False;
+  PTilde := Pos('~', Formula);
+  if PTilde = 0 then Bad('no "~"');
+  Response := Trim(Copy(Formula, 1, PTilde - 1));
+  if Response = '' then Bad('no response before "~"');
+  RHS := Copy(Formula, PTilde + 1, MaxInt);
+  if Trim(RHS) = '' then Bad('nothing after "~"');
+  Depth := 0;
+  Start := 1;
+  Sign := '+';
+  for i := 1 to Length(RHS) + 1 do begin
+    if (i <= Length(RHS)) then begin
+      if RHS[i] = '(' then Inc(Depth)
+      else if RHS[i] = ')' then Dec(Depth);
+      if Depth < 0 then Bad('unbalanced brackets');
+    end;
+    if (i > Length(RHS)) or ((Depth = 0) and ((RHS[i] = '+') or (RHS[i] = '-'))) then begin
+      Tok := Copy(RHS, Start, i - Start);
+      //a leading sign has nothing before it
+      if not ((Trim(Tok) = '') and (Start = 1) and (i <= Length(RHS))) then
+        AddTerm(Tok, Sign = '-');
+      if i <= Length(RHS) then Sign := RHS[i];
+      Start := i + 1;
+    end;
+  end;
+  if Depth <> 0 then Bad('unbalanced brackets');
+end;
+
+{ ---- the fitting engine --------------------------------------------------- }
+
+procedure CheckResponse(Family: TVMFamily; const Yv, Wv: TVector);
+var
+  i: Integer;
+begin
+  for i := 0 to High(Yv) do begin
+    if IsNan(Yv[i]) or IsInfinite(Yv[i]) then
+      raise EVMStats.Create(UnitName_ + 'the response has a value that is not finite');
+    if IsNan(Wv[i]) or (Wv[i] < 0) then
+      raise EVMStats.Create(UnitName_ + 'weights must not be negative');
+    case Family of
+      famBinomial:
+        if (Yv[i] < 0) or (Yv[i] > 1) then
+          raise EVMStats.Create(UnitName_ + 'a binomial response must lie in [0, 1]');
+      famPoisson:
+        if Yv[i] < 0 then
+          raise EVMStats.Create(UnitName_ + 'a Poisson response must not be negative');
+      famGamma:
+        if Yv[i] <= 0 then
+          raise EVMStats.Create(UnitName_ + 'a gamma response must be positive');
+    end;
+  end;
+end;
+
+function LogLikelihood(Family: TVMFamily; const Yv, Mu, Wv: TVector; Dev: Double): Double;
+var
+  i, n, NPos: Integer;
+  S, A, M: Double;
+begin
+  n := Length(Yv);
+  S := 0;
+  case Family of
+    famGaussian:
+      begin
+        NPos := 0;
+        for i := 0 to n - 1 do
+          if Wv[i] > 0 then begin
+            S := S + Ln(Wv[i]);
+            Inc(NPos);
+          end;
+        Result := 0.5 * S - 0.5 * NPos * (Ln(2 * Pi * Dev / NPos) + 1);
+      end;
+    famBinomial:
+      begin
+        for i := 0 to n - 1 do begin
+          M := Wv[i];
+          if M <= 0 then Continue;
+          S := S + LnGamma(M + 1) - LnGamma(M * Yv[i] + 1) - LnGamma(M * (1 - Yv[i]) + 1)
+                 + M * Yv[i] * Ln(Mu[i]) + M * (1 - Yv[i]) * Ln(1 - Mu[i]);
+        end;
+        Result := S;
+      end;
+    famPoisson:
+      begin
+        for i := 0 to n - 1 do
+          S := S + Wv[i] * (Yv[i] * Ln(Mu[i]) - Mu[i] - LnGamma(Yv[i] + 1));
+        Result := S;
+      end;
+  else
+    begin
+      //gamma with shape 1/dispersion, dispersion = deviance / n as R has it
+      A := n / Dev;
+      for i := 0 to n - 1 do
+        S := S + Wv[i] * (A * Ln(A / Mu[i]) + (A - 1) * Ln(Yv[i]) - A * Yv[i] / Mu[i] - LnGamma(A));
+      Result := S;
+    end;
+  end;
+end;
+
+{ Fits the model whose design matrix is X, filling in M (whose Kind,
+  Family, Link, Terms and CoefNames the caller has set). Pen holds the
+  smooths' penalties; their Lambda is chosen here. }
+procedure FitEngine(const X: TVMobj; const Yv, Wv: TVector; var Pen: TPenBlocks;
+  var M: TVMModel);
+var
+  n, p, i, j, k, a, b, Iter, MaxIter, NPenRows, RowAt, Halve, t, ri, nc, RankUse: Integer;
+  XP, CP: PDouble;
+  Fam: TVMFamily;
+  Lnk: TVMLink;
+  GaussId, HaveR0, Valid, Done: Boolean;
+  Eta, Mu, WA, Zb, R0, F0, Aug, BAug, R, RInv, Beta, BetaOld, WorkW, T0, G, GtG,
+    EdfDiag, LamNew, BSb, TrVS, Blk, EVal, EVec, Hat, Ch, Bf, Tmp: TVector;
+  Gp, Vr, Wt, Sw, Dev, DevNull, PenSum, PDev, PDevOld, EdfTot, EdfOld, Pearson, Phi,
+    S, RMax, MaxDL, Num, Mu0, SumW, SumWY, RSS, TSS, LL, NPar, Proj, Tst: Double;
+
+  { The weighted least-squares problem at the current Eta and Mu, reduced
+    by QR to the P x P triangle R0 and the vector F0 }
+  procedure ReduceToR0;
+  var
+    i, j: Integer;
+  begin
+    for i := 0 to n - 1 do begin
+      Gp := MuEta(Lnk, Eta[i], Mu[i]);
+      Vr := VarFun(Fam, Mu[i]);
+      Wt := Wv[i] * Gp * Gp / Vr;
+      WorkW[i] := Wt;
+      Sw := System.Sqrt(Wt);
+      for j := 0 to p - 1 do WA[i * p + j] := Sw * XP[i * p + j];
+      Zb[i] := Sw * (Eta[i] + (Yv[i] - Mu[i]) / Gp);
+    end;
+    HouseQR(@WA[0], n, p, @Zb[0]);
+    for i := 0 to p - 1 do begin
+      for j := 0 to p - 1 do R0[i * p + j] := WA[i * p + j];
+      F0[i] := Zb[i];
+    end;
+    HaveR0 := True;
+  end;
+
+  { R of the penalised problem: R0 with the penalties underneath as extra
+    rows, at the current smoothing parameters; BAug becomes Q'[F0; 0] }
+  procedure PenalisedR;
+  var
+    i, j, ri, t, RowAt: Integer;
+    Sw: Double;
+  begin
+    for i := 0 to p * p - 1 do Aug[i] := R0[i];
+    for i := p * p to High(Aug) do Aug[i] := 0;
+    for i := 0 to p - 1 do BAug[i] := F0[i];
+    for i := p to High(BAug) do BAug[i] := 0;
+    RowAt := p;
+    for t := 0 to High(Pen) do begin
+      Sw := System.Sqrt(Pen[t].Lambda);
+      for ri := 0 to Pen[t].NRows - 1 do
+        for j := 0 to Pen[t].NCols - 1 do
+          Aug[(RowAt + ri) * p + Pen[t].First + j] := Sw * Pen[t].D[ri * Pen[t].NCols + j];
+      Inc(RowAt, Pen[t].NRows);
+    end;
+    if NPenRows > 0 then HouseQR(@Aug[0], p + NPenRows, p, @BAug[0]);
+    for i := 0 to p * p - 1 do R[i] := Aug[i];
+  end;
+
+begin
+  n := X.Rows;
+  p := X.Cols;
+  XP := X.DataPtr;
+  Fam := M.Family;
+  Lnk := ResolveLink(Fam, M.Link);
+  M.Link := Lnk;
+  if (Fam = famBinomial) and not (Lnk in [lnkLogit, lnkLog]) then
+    raise EVMStats.Create(UnitName_ + 'the binomial family takes the logit or log link');
+  if n <= p then
+    raise EVMStats.CreateFmt(UnitName_ + '%d observations are too few for %d coefficients', [n, p]);
+  CheckResponse(Fam, Yv, Wv);
+  GaussId := (Fam = famGaussian) and (Lnk = lnkIdentity);
+  M.ScaleKnown := Fam in [famBinomial, famPoisson];
+
+  //starting values
+  SetLength(Eta, n); SetLength(Mu, n);
+  for i := 0 to n - 1 do begin
+    case Fam of
+      famBinomial: Mu[i] := (Wv[i] * Yv[i] + 0.5) / (Wv[i] + 1);
+      famPoisson: Mu[i] := Yv[i] + 0.1;
+    else
+      Mu[i] := Yv[i];
+    end;
+    if (Lnk = lnkLog) and (Mu[i] <= 0) then
+      raise EVMStats.Create(UnitName_ + 'the log link needs a positive response');
+    if (Lnk = lnkInverse) and (Mu[i] = 0) then
+      raise EVMStats.Create(UnitName_ + 'the inverse link needs a non-zero response');
+    Eta[i] := LinkFun(Lnk, Mu[i]);
+  end;
+
+  NPenRows := 0;
+  for t := 0 to High(Pen) do Inc(NPenRows, Pen[t].NRows);
+  SetLength(WA, n * p); SetLength(Zb, n);
+  SetLength(R0, p * p); SetLength(F0, p);
+  SetLength(Aug, (p + NPenRows) * p); SetLength(BAug, p + NPenRows);
+  SetLength(R, p * p);
+  SetLength(Beta, p); SetLength(BetaOld, p);
+  for j := 0 to p - 1 do BetaOld[j] := 0;
+  SetLength(WorkW, n);
+  SetLength(LamNew, Length(Pen)); SetLength(BSb, Length(Pen)); SetLength(TrVS, Length(Pen));
+  RInv := nil;
+  HaveR0 := False;
+  PDevOld := Infinity;
+  EdfOld := -1;
+  EdfTot := p;
+  Dev := 0;
+  if Length(Pen) > 0 then MaxIter := 400 else MaxIter := 50;
+  M.Converged := False;
+  Iter := 0;
+  repeat
+    Inc(Iter);
+    if not (GaussId and HaveR0) then ReduceToR0;
+    PenalisedR;
+    RMax := 0;
+    for j := 0 to p - 1 do RMax := Max(RMax, Abs(R[j * p + j]));
+    for j := 0 to p - 1 do
+      if Abs(R[j * p + j]) <= 1e-11 * RMax then
+        raise EVMStats.CreateFmt(UnitName_ + 'the design matrix is rank deficient: "%s" ' +
+          'is a linear combination of the terms before it', [M.CoefNames[j]]);
+    for i := p - 1 downto 0 do begin
+      S := BAug[i];
+      for j := i + 1 to p - 1 do S := S - R[i * p + j] * Beta[j];
+      Beta[i] := S / R[i * p + i];
+    end;
+
+    //new linear predictor, halving the step if it leaves the family's range
+    Halve := 0;
+    repeat
+      Valid := True;
+      Dev := 0;
+      for i := 0 to n - 1 do begin
+        S := 0;
+        for j := 0 to p - 1 do S := S + XP[i * p + j] * Beta[j];
+        Eta[i] := S;
+        Mu[i] := LinkInv(Lnk, S);
+        if not MuValid(Fam, Mu[i]) then begin
+          Valid := False;
+          Break;
+        end;
+        Dev := Dev + DevUnit(Fam, Yv[i], Mu[i], Wv[i]);
+      end;
+      if Valid and not (IsNan(Dev) or IsInfinite(Dev)) then Break;
+      Valid := False;
+      for j := 0 to p - 1 do Beta[j] := 0.5 * (Beta[j] + BetaOld[j]);
+      Inc(Halve);
+    until Halve > 30;
+    if not Valid then
+      raise EVMStats.Create(UnitName_ + 'the fit diverged: no valid step could be found');
+
+    PenSum := 0;
+    for t := 0 to High(Pen) do begin
+      S := 0;
+      for ri := 0 to Pen[t].NRows - 1 do begin
+        Proj := 0;
+        for j := 0 to Pen[t].NCols - 1 do
+          Proj := Proj + Pen[t].D[ri * Pen[t].NCols + j] * Beta[Pen[t].First + j];
+        S := S + Proj * Proj;
+      end;
+      BSb[t] := S;
+      PenSum := PenSum + Pen[t].Lambda * S;
+    end;
+    PDev := Dev + PenSum;
+
+    //Fellner-Schall update of the smoothing parameters
+    MaxDL := 0;
+    if Length(Pen) > 0 then begin
+      UpperInverse(R, p, RInv);
+      //effective degrees of freedom: |R0 RInv|^2
+      EdfTot := 0;
+      for i := 0 to p - 1 do
+        for j := i to p - 1 do begin
+          S := 0;
+          for k := i to j do S := S + R0[i * p + k] * RInv[k * p + j];
+          EdfTot := EdfTot + S * S;
+        end;
+      if M.ScaleKnown then Phi := 1
+      else begin
+        Pearson := 0;
+        for i := 0 to n - 1 do
+          Pearson := Pearson + Wv[i] * System.Sqr(Yv[i] - Mu[i]) / VarFun(Fam, Mu[i]);
+        Phi := Pearson / Max(n - EdfTot, 1e-8);
+      end;
+      for t := 0 to High(Pen) do begin
+        //tr(V S) = |D RInv[block rows]|^2
+        S := 0;
+        nc := Pen[t].NCols;
+        for ri := 0 to Pen[t].NRows - 1 do
+          for j := 0 to p - 1 do begin
+            Proj := 0;
+            for k := 0 to nc - 1 do
+              Proj := Proj + Pen[t].D[ri * nc + k] * RInv[(Pen[t].First + k) * p + j];
+            S := S + Proj * Proj;
+          end;
+        TrVS[t] := S;
+        Num := Pen[t].Rank - Pen[t].Lambda * S;
+        if Num < 1e-10 then Num := 1e-10;
+        if BSb[t] <= 1e-300 then LamNew[t] := LambdaMax
+        else LamNew[t] := EnsureRange(Phi * Num / BSb[t], LambdaMin, LambdaMax);
+        //no more than a factor of 100 a step
+        LamNew[t] := EnsureRange(LamNew[t], Pen[t].Lambda / 100, Pen[t].Lambda * 100);
+        MaxDL := Max(MaxDL, Abs(Ln(LamNew[t]) - Ln(Pen[t].Lambda)));
+      end;
+    end;
+
+    Done := Abs(PDev - PDevOld) < 1e-9 * (Abs(PDev) + 0.1);
+    if Length(Pen) > 0 then
+      Done := (Done and (MaxDL < 1e-5)) or
+              ((Abs(EdfTot - EdfOld) < 1e-7) and (Abs(PDev - PDevOld) < 1e-9 * (Abs(PDev) + 0.1)));
+    if GaussId and (Length(Pen) = 0) then Done := True;
+    if Done then begin
+      M.Converged := True;
+      Break;
+    end;
+    for t := 0 to High(Pen) do Pen[t].Lambda := LamNew[t];
+    for j := 0 to p - 1 do BetaOld[j] := Beta[j];
+    PDevOld := PDev;
+    EdfOld := EdfTot;
+  until Iter >= MaxIter;
+  M.Iterations := Iter;
+  //the weights in R0 are those of the step before the last; bring R to
+  //the solution itself, so the standard errors are not one step behind
+  if not GaussId then begin
+    ReduceToR0;
+    PenalisedR;
+  end;
+
+  //---- what the fit gives ----
+  UpperInverse(R, p, RInv);
+  //G = R0 RInv; F = RInv (G'G) R has the coefficients' degrees of freedom on its diagonal
+  SetLength(G, p * p);
+  for i := 0 to p - 1 do
+    for j := 0 to p - 1 do begin
+      S := 0;
+      if j >= i then
+        for k := i to j do S := S + R0[i * p + k] * RInv[k * p + j];
+      G[i * p + j] := S;
+    end;
+  SetLength(GtG, p * p);
+  for a := 0 to p - 1 do
+    for b := 0 to p - 1 do begin
+      S := 0;
+      for k := 0 to p - 1 do S := S + G[k * p + a] * G[k * p + b];
+      GtG[a * p + b] := S;
+    end;
+  SetLength(T0, p * p);   //GtG R
+  for a := 0 to p - 1 do
+    for b := 0 to p - 1 do begin
+      S := 0;
+      for k := 0 to b do S := S + GtG[a * p + k] * R[k * p + b];
+      T0[a * p + b] := S;
+    end;
+  SetLength(EdfDiag, p);
+  EdfTot := 0;
+  for j := 0 to p - 1 do begin
+    S := 0;
+    for k := j to p - 1 do S := S + RInv[j * p + k] * T0[k * p + j];
+    EdfDiag[j] := S;
+    EdfTot := EdfTot + S;
+  end;
+
+  //leverage, with the working weights at the solution
+  SetLength(Hat, n);
+  Pearson := 0;
+  for i := 0 to n - 1 do begin
+    Gp := MuEta(Lnk, Eta[i], Mu[i]);
+    Vr := VarFun(Fam, Mu[i]);
+    Wt := Wv[i] * Gp * Gp / Vr;
+    S := 0;
+    for j := 0 to p - 1 do begin
+      Proj := 0;
+      for k := 0 to j do Proj := Proj + XP[i * p + k] * RInv[k * p + j];
+      S := S + Proj * Proj;
+    end;
+    Hat[i] := Wt * S;
+    Pearson := Pearson + Wv[i] * System.Sqr(Yv[i] - Mu[i]) / Vr;
+  end;
+
+  M.N := n;
+  M.P := p;
+  M.EDF := EdfTot;
+  M.DFResidual := n - EdfTot;
+  if M.ScaleKnown then Phi := 1
+  else Phi := Pearson / Max(M.DFResidual, 1e-8);
+  M.Scale := Phi;
+  M.Deviance := Dev;
+
+  M.Coef := ToColumn(Beta);
+  M.Cov := TVMobj.Create(p, p);
+  CP := M.Cov.DataPtr;
+  for a := 0 to p - 1 do
+    for b := a to p - 1 do begin
+      S := 0;
+      for k := b to p - 1 do S := S + RInv[a * p + k] * RInv[b * p + k];
+      CP[a * p + b] := Phi * S;
+      CP[b * p + a] := Phi * S;
+    end;
+  M.StdErr := TVMobj.Create(p, 1);
+  M.Stat := TVMobj.Create(p, 1);
+  M.PValue := TVMobj.Create(p, 1);
+  for j := 0 to p - 1 do begin
+    M.StdErr[j, 0] := System.Sqrt(CP[j * p + j]);
+    M.Stat[j, 0] := Beta[j] / M.StdErr[j, 0];
+    if M.ScaleKnown then M.PValue[j, 0] := NormalTwoSidedP(M.Stat[j, 0])
+    else M.PValue[j, 0] := StudentTTwoSidedP(M.Stat[j, 0], M.DFResidual);
+  end;
+  M.Y := ToColumn(Yv);
+  M.Weights := ToColumn(Wv);
+  M.Fitted := ToColumn(Mu);
+  M.LinPred := ToColumn(Eta);
+  M.Leverage := ToColumn(Hat);
+
+  //null deviance
+  SumW := 0; SumWY := 0;
+  for i := 0 to n - 1 do begin
+    SumW := SumW + Wv[i];
+    SumWY := SumWY + Wv[i] * Yv[i];
+  end;
+  if M.HasIntercept then Mu0 := SumWY / SumW else Mu0 := LinkInv(Lnk, 0);
+  DevNull := 0;
+  for i := 0 to n - 1 do DevNull := DevNull + DevUnit(Fam, Yv[i], Mu0, Wv[i]);
+  M.NullDeviance := DevNull;
+  if Fam = famGaussian then begin
+    RSS := Dev;
+    TSS := DevNull;
+    if not M.HasIntercept then begin
+      TSS := 0;
+      for i := 0 to n - 1 do TSS := TSS + Wv[i] * Yv[i] * Yv[i];
+    end;
+    if TSS > 0 then M.RSquared := 1 - RSS / TSS else M.RSquared := NaN;
+  end else if DevNull > 0 then
+    M.RSquared := 1 - Dev / DevNull
+  else
+    M.RSquared := NaN;
+  M.AdjRSquared := 1 - (1 - M.RSquared) * (n - Ord(M.HasIntercept)) / Max(M.DFResidual, 1e-8);
+  M.FStat := NaN;
+  M.FPValue := NaN;
+  if (M.Kind = mkLM) and (p > Ord(M.HasIntercept)) and (Dev > 0) then begin
+    if M.HasIntercept then TSS := DevNull
+    else begin
+      TSS := 0;
+      for i := 0 to n - 1 do TSS := TSS + Wv[i] * Yv[i] * Yv[i];
+    end;
+    M.FStat := ((TSS - Dev) / (p - Ord(M.HasIntercept))) / (Dev / (n - p));
+    M.FPValue := FDistUpperP(M.FStat, p - Ord(M.HasIntercept), n - p);
+  end;
+  LL := LogLikelihood(Fam, Yv, Mu, Wv, Dev);
+  M.LogLik := LL;
+  NPar := EdfTot + Ord(not M.ScaleKnown);
+  M.AIC := -2 * LL + 2 * NPar;
+  M.BIC := -2 * LL + Ln(n) * NPar;
+  M.GCV := n * Dev / System.Sqr(Max(n - EdfTot, 1e-8));
+
+  //the smooth terms
+  for t := 0 to High(Pen) do begin
+    k := Pen[t].TermIdx;
+    nc := Pen[t].NCols;
+    M.Terms[k].Lambda := Pen[t].Lambda;
+    S := 0;
+    for j := 0 to nc - 1 do S := S + EdfDiag[Pen[t].First + j];
+    M.Terms[k].EDF := S;
+    //Wald statistic, as mgcv forms it: in the space of the fitted function
+    //f = Xj beta (through the Cholesky factor of Xj'Xj, so f's covariance
+    //is Rj V Rj'), on the inverse of that covariance cut to rank round(EDF).
+    //Cutting in the coefficients' own space would keep the wiggliest
+    //directions and throw the trend away.
+    SetLength(Ch, nc * nc);
+    for a := 0 to nc - 1 do
+      for b := 0 to a do begin
+        Proj := 0;
+        for i := 0 to n - 1 do
+          Proj := Proj + XP[i * p + Pen[t].First + a] * XP[i * p + Pen[t].First + b];
+        Ch[a * nc + b] := Proj;
+        Ch[b * nc + a] := Proj;
+      end;
+    Num := 0;                               //floor for a pivot of a nearly empty basis function
+    for a := 0 to nc - 1 do Num := Max(Num, Ch[a * nc + a]);
+    Num := 1e-12 * Num;
+    for a := 0 to nc - 1 do begin          //Cholesky: lower triangle becomes L
+      for b := 0 to a do begin
+        Proj := Ch[a * nc + b];
+        for j := 0 to b - 1 do Proj := Proj - Ch[a * nc + j] * Ch[b * nc + j];
+        if a = b then Ch[a * nc + a] := System.Sqrt(Max(Proj, Num))
+        else Ch[a * nc + b] := Proj / Ch[b * nc + b];
+      end;
+    end;
+    //Rj = L' is upper triangular: Rj[a,b] = Ch[b*nc+a] for b >= a
+    SetLength(Bf, nc);
+    for a := 0 to nc - 1 do begin
+      Proj := 0;
+      for b := a to nc - 1 do Proj := Proj + Ch[b * nc + a] * Beta[Pen[t].First + b];
+      Bf[a] := Proj;
+    end;
+    SetLength(Tmp, nc * nc);               //Rj V
+    for a := 0 to nc - 1 do
+      for b := 0 to nc - 1 do begin
+        Proj := 0;
+        for j := a to nc - 1 do
+          Proj := Proj + Ch[j * nc + a] * CP[(Pen[t].First + j) * p + Pen[t].First + b];
+        Tmp[a * nc + b] := Proj;
+      end;
+    SetLength(Blk, nc * nc);               //(Rj V) Rj'
+    for a := 0 to nc - 1 do
+      for b := 0 to nc - 1 do begin
+        Proj := 0;
+        for j := b to nc - 1 do Proj := Proj + Tmp[a * nc + j] * Ch[j * nc + b];
+        Blk[a * nc + b] := Proj;
+      end;
+    JacobiEig(Blk, nc, EVal, EVec);
+    RankUse := EnsureRange(Round(S), 1, nc);
+    M.Terms[k].RefDF := RankUse;
+    Tst := 0;
+    for ri := 1 to RankUse do begin
+      //the largest remaining eigenvalue
+      a := -1;
+      for b := 0 to nc - 1 do
+        if not IsNan(EVal[b]) and ((a < 0) or (EVal[b] > EVal[a])) then a := b;
+      if (a < 0) or (EVal[a] <= 0) then Break;
+      Proj := 0;
+      for b := 0 to nc - 1 do Proj := Proj + EVec[b * nc + a] * Bf[b];
+      Tst := Tst + Proj * Proj / EVal[a];
+      EVal[a] := NaN;
+    end;
+    if M.ScaleKnown then begin
+      M.Terms[k].Stat := Tst;
+      M.Terms[k].PValue := ChiSqUpperP(Tst, RankUse);
+    end else begin
+      M.Terms[k].Stat := Tst / RankUse;
+      M.Terms[k].PValue := FDistUpperP(Tst / RankUse, RankUse, M.DFResidual);
+    end;
+  end;
+end;
+
+{ ---- building the design from a table ------------------------------------- }
+
+function FindLevel(const Levels: TVMStringArray; const S: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(Levels) do
+    if Levels[i] = S then Exit(i);
+  Result := -1;
+end;
+
+{ The design matrix of M's terms for the rows of T. Ok[r] is False where
+  row r cannot be used (a missing value or an unknown factor level); its
+  row of X is then left zero. }
+procedure FillDesign(const M: TVMModel; const T: TVMDataTable; out X: TVMobj;
+  out Ok: TBoolArray);
+var
+  n, r, ti, c, L, j: Integer;
+  XP: PDouble;
+  B: TVector;
+  V: Double;
+begin
+  n := T.RowCount;
+  if n = 0 then
+    raise EVMStats.Create(UnitName_ + 'the table has no rows');
+  X := TVMobj.Create(n, M.P);
+  XP := X.DataPtr;
+  SetLength(Ok, n);
+  for r := 0 to n - 1 do Ok[r] := True;
+  for ti := 0 to High(M.Terms) do begin
+    if M.Terms[ti].Kind = tkIntercept then begin
+      for r := 0 to n - 1 do XP[r * M.P + M.Terms[ti].FirstCol] := 1;
+      Continue;
+    end;
+    c := T.ColIndex(M.Terms[ti].Name);
+    if c < 0 then
+      raise EVMStats.CreateFmt(UnitName_ + 'the table has no column "%s"', [M.Terms[ti].Name]);
+    case M.Terms[ti].Kind of
+      tkLinear:
+        begin
+          if T.ColKind[c] <> ckContinuous then
+            raise EVMStats.CreateFmt(UnitName_ + 'column "%s" was continuous when the model ' +
+              'was fitted', [M.Terms[ti].Name]);
+          for r := 0 to n - 1 do begin
+            V := T.Value[r, c];
+            if IsNan(V) then Ok[r] := False
+            else XP[r * M.P + M.Terms[ti].FirstCol] := V;
+          end;
+        end;
+      tkFactor:
+        for r := 0 to n - 1 do begin
+          if T.IsMissing(r, c) then begin
+            Ok[r] := False;
+            Continue;
+          end;
+          L := FindLevel(M.Terms[ti].Levels, T.Text(r, c));
+          if L < 0 then Ok[r] := False
+          else if L >= M.Terms[ti].FirstLevel then
+            XP[r * M.P + M.Terms[ti].FirstCol + L - M.Terms[ti].FirstLevel] := 1;
+        end;
+      tkSmooth:
+        begin
+          if T.ColKind[c] <> ckContinuous then
+            raise EVMStats.CreateFmt(UnitName_ + 'column "%s" was continuous when the model ' +
+              'was fitted', [M.Terms[ti].Name]);
+          SetLength(B, M.Terms[ti].K);
+          for r := 0 to n - 1 do begin
+            V := T.Value[r, c];
+            if IsNan(V) then begin
+              Ok[r] := False;
+              Continue;
+            end;
+            BSplineRow(V, M.Terms[ti].XMin, M.Terms[ti].XMax, M.Terms[ti].K, B);
+            ConstrainRow(B, M.Terms[ti].HouseV, M.Terms[ti].K,
+              XP + r * M.P + M.Terms[ti].FirstCol);
+          end;
+        end;
+    end;
+  end;
+  //a row that cannot be used is left all zero
+  for r := 0 to n - 1 do
+    if not Ok[r] then
+      for j := 0 to M.P - 1 do XP[r * M.P + j] := 0;
+end;
+
+function CountDistinct(const V: TVMobj): Integer;
+var
+  S: TVector;
+  i: Integer;
+begin
+  S := SortedClean(V);
+  Result := 0;
+  for i := 0 to High(S) do
+    if (i = 0) or (S[i] <> S[i - 1]) then Inc(Result);
+end;
+
+function FitTable(const T: TVMDataTable; const Formula: string; Kind: TVMModelKind;
+  Family: TVMFamily; Link: TVMLink; const WeightsCol: string): TVMModel;
+var
+  FT: TFormulaTerms;
+  Intercept, AllOthers, FullCodingUsed: Boolean;
+  Used: TVMStringArray;
+  TC: TVMDataTable;
+  i, j, n, c, NT, P, L, NLev, kk, r, a, NCoef: Integer;
+  Yv, Wv, B, Cm, V, TmpD: TVector;
+  Pen: TPenBlocks;
+  X: TVMobj;
+  Ok: TBoolArray;
+  XCol: TVMobj;
+  Seen: TBoolArray;
+  AllLev: TVMStringArray;
+  Nrm, S, VV, TrX, TrS: Double;
+  XP: PDouble;
+  Delta: array[0..2] of Double;
+begin
+  Result := Default(TVMModel);
+  Result.Kind := Kind;
+  Result.Family := Family;
+  Result.Link := Link;
+  Result.Formula := Formula;
+  ParseFormula(Formula, Result.Response, FT, Intercept, AllOthers);
+  if not T.HasColumn(Result.Response) then
+    raise EVMStats.CreateFmt(UnitName_ + 'the table has no column "%s"', [Result.Response]);
+  if AllOthers then
+    for i := 0 to T.ColCount - 1 do begin
+      if SameText(T.ColName[i], Result.Response) or SameText(T.ColName[i], WeightsCol) then Continue;
+      a := -1;
+      for j := 0 to High(FT) do
+        if SameText(FT[j].Name, T.ColName[i]) then a := j;
+      if a >= 0 then Continue;
+      SetLength(FT, Length(FT) + 1);
+      FT[High(FT)].IsSmooth := False;
+      FT[High(FT)].Name := T.ColName[i];
+      FT[High(FT)].K := 10;
+    end;
+  SetLength(Used, Length(FT) + 1);
+  Used[0] := Result.Response;
+  for i := 0 to High(FT) do begin
+    if not T.HasColumn(FT[i].Name) then
+      raise EVMStats.CreateFmt(UnitName_ + 'the table has no column "%s"', [FT[i].Name]);
+    if FT[i].IsSmooth and (Kind <> mkGAM) then
+      raise EVMStats.Create(UnitName_ + 's() terms need FitGAM');
+    if SameText(FT[i].Name, Result.Response) then
+      raise EVMStats.Create(UnitName_ + 'the response cannot also be a predictor');
+    Used[i + 1] := FT[i].Name;
+  end;
+  if WeightsCol <> '' then begin
+    if not T.IsContinuous(WeightsCol) then
+      raise EVMStats.Create(UnitName_ + 'the weights column must be continuous');
+    SetLength(Used, Length(Used) + 1);
+    Used[High(Used)] := WeightsCol;
+  end;
+  TC := T.CompleteCases(Used);
+  n := TC.RowCount;
+  Result.NDropped := T.RowCount - n;
+  if n = 0 then
+    raise EVMStats.Create(UnitName_ + 'no rows are complete in every variable of the model');
+
+  //response and weights
+  SetLength(Yv, n);
+  SetLength(Wv, n);
+  c := TC.Col(Result.Response);
+  if TC.ColKind[c] = ckContinuous then
+    for i := 0 to n - 1 do Yv[i] := TC.Value[i, c]
+  else begin
+    if (Family <> famBinomial) or (TC.LevelCount(Result.Response) <> 2) then
+      raise EVMStats.CreateFmt(UnitName_ + 'response "%s" is categorical; only a two-level ' +
+        'response with the binomial family can be', [Result.Response]);
+    for i := 0 to n - 1 do Yv[i] := TC.Code[i, c];
+  end;
+  if WeightsCol <> '' then begin
+    c := TC.Col(WeightsCol);
+    for i := 0 to n - 1 do Wv[i] := TC.Value[i, c];
+  end else
+    for i := 0 to n - 1 do Wv[i] := 1;
+
+  //the terms
+  Result.HasIntercept := Intercept;
+  NT := 0;
+  P := 0;
+  Pen := nil;
+  FullCodingUsed := Intercept;
+  SetLength(Result.Terms, Length(FT) + 1);
+  if Intercept then begin
+    Result.Terms[0] := Default(TVMTerm);
+    Result.Terms[0].Kind := tkIntercept;
+    Result.Terms[0].Name := '(Intercept)';
+    Result.Terms[0].FirstCol := 0;
+    Result.Terms[0].NCols := 1;
+    NT := 1;
+    P := 1;
+  end;
+  for i := 0 to High(FT) do begin
+    Result.Terms[NT] := Default(TVMTerm);
+    Result.Terms[NT].Name := TC.ColName[TC.Col(FT[i].Name)];
+    Result.Terms[NT].FirstCol := P;
+    c := TC.Col(FT[i].Name);
+    if TC.ColKind[c] = ckCategorical then begin
+      if FT[i].IsSmooth then
+        raise EVMStats.CreateFmt(UnitName_ + 's(%s) : a smooth needs a continuous column', [FT[i].Name]);
+      Result.Terms[NT].Kind := tkFactor;
+      //only the levels that occur in the rows used
+      AllLev := TC.Levels(FT[i].Name);
+      SetLength(Seen, Length(AllLev));
+      for L := 0 to High(Seen) do Seen[L] := False;
+      for r := 0 to n - 1 do Seen[TC.Code[r, c]] := True;
+      NLev := 0;
+      SetLength(Result.Terms[NT].Levels, Length(AllLev));
+      for L := 0 to High(AllLev) do
+        if Seen[L] then begin
+          Result.Terms[NT].Levels[NLev] := AllLev[L];
+          Inc(NLev);
+        end;
+      SetLength(Result.Terms[NT].Levels, NLev);
+      if FullCodingUsed then Result.Terms[NT].FirstLevel := 1
+      else begin
+        Result.Terms[NT].FirstLevel := 0;
+        FullCodingUsed := True;
+      end;
+      Result.Terms[NT].NCols := NLev - Result.Terms[NT].FirstLevel;
+      if Result.Terms[NT].NCols = 0 then
+        raise EVMStats.CreateFmt(UnitName_ + 'factor "%s" has only one level in the rows used',
+          [FT[i].Name]);
+    end
+    else if FT[i].IsSmooth then begin
+      Result.Terms[NT].Kind := tkSmooth;
+      XCol := TC.Numeric(FT[i].Name);
+      kk := Min(FT[i].K, CountDistinct(XCol));
+      if kk < 4 then
+        raise EVMStats.CreateFmt(UnitName_ + 's(%s) : a smooth needs k >= 4 and at least 4 ' +
+          'distinct values', [FT[i].Name]);
+      Result.Terms[NT].K := kk;
+      Result.Terms[NT].NCols := kk - 1;
+      Result.Terms[NT].XData := XCol;
+      MaxMinValues(XCol, Result.Terms[NT].XMax, Result.Terms[NT].XMin);
+      //column means of the basis over the data give the constraint
+      SetLength(B, kk);
+      SetLength(Cm, kk);
+      for j := 0 to kk - 1 do Cm[j] := 0;
+      for r := 0 to n - 1 do begin
+        BSplineRow(XCol[r, 0], Result.Terms[NT].XMin, Result.Terms[NT].XMax, kk, B);
+        for j := 0 to kk - 1 do Cm[j] := Cm[j] + B[j];
+      end;
+      Nrm := 0;
+      for j := 0 to kk - 1 do begin
+        Cm[j] := Cm[j] / n;
+        Nrm := Nrm + Cm[j] * Cm[j];
+      end;
+      Nrm := System.Sqrt(Nrm);
+      V := Copy(Cm, 0, kk);
+      if V[0] >= 0 then V[0] := V[0] + Nrm else V[0] := V[0] - Nrm;
+      Result.Terms[NT].HouseV := V;
+      //second-difference penalty in the constrained coefficients
+      SetLength(Pen, Length(Pen) + 1);
+      a := High(Pen);
+      Pen[a].TermIdx := NT;
+      Pen[a].First := P;
+      Pen[a].NCols := kk - 1;
+      Pen[a].NRows := kk - 2;
+      Pen[a].Rank := kk - 2;
+      Pen[a].Lambda := 1;
+      SetLength(Pen[a].D, (kk - 2) * (kk - 1));
+      Delta[0] := 1; Delta[1] := -2; Delta[2] := 1;
+      VV := 0;
+      for j := 0 to kk - 1 do VV := VV + V[j] * V[j];
+      SetLength(TmpD, kk);
+      for r := 0 to kk - 3 do begin
+        for j := 0 to kk - 1 do TmpD[j] := 0;
+        for j := 0 to 2 do TmpD[r + j] := Delta[j];
+        S := 0;
+        for j := 0 to kk - 1 do S := S + TmpD[j] * V[j];
+        S := 2 * S / VV;
+        for j := 1 to kk - 1 do
+          Pen[a].D[r * (kk - 1) + j - 1] := TmpD[j] - S * V[j];
+      end;
+    end
+    else begin
+      Result.Terms[NT].Kind := tkLinear;
+      Result.Terms[NT].NCols := 1;
+    end;
+    Inc(P, Result.Terms[NT].NCols);
+    Inc(NT);
+  end;
+  SetLength(Result.Terms, NT);
+  if P = 0 then
+    raise EVMStats.Create(UnitName_ + 'the model has no terms');
+  Result.P := P;
+
+  //coefficient names
+  SetLength(Result.CoefNames, P);
+  NCoef := 0;
+  for i := 0 to NT - 1 do
+    case Result.Terms[i].Kind of
+      tkIntercept, tkLinear:
+        begin
+          Result.CoefNames[NCoef] := Result.Terms[i].Name;
+          Inc(NCoef);
+        end;
+      tkFactor:
+        for L := Result.Terms[i].FirstLevel to High(Result.Terms[i].Levels) do begin
+          Result.CoefNames[NCoef] := Result.Terms[i].Name + Result.Terms[i].Levels[L];
+          Inc(NCoef);
+        end;
+      tkSmooth:
+        for j := 1 to Result.Terms[i].NCols do begin
+          Result.CoefNames[NCoef] := Format('s(%s).%d', [Result.Terms[i].Name, j]);
+          Inc(NCoef);
+        end;
+    end;
+
+  FillDesign(Result, TC, X, Ok);
+  //each penalty scaled to the size of its block of X'X, so Lambda = 1 is a fair start
+  XP := X.DataPtr;
+  for a := 0 to High(Pen) do begin
+    TrX := 0;
+    for r := 0 to n - 1 do
+      for j := 0 to Pen[a].NCols - 1 do
+        TrX := TrX + System.Sqr(XP[r * P + Pen[a].First + j]);
+    TrS := 0;
+    for j := 0 to High(Pen[a].D) do TrS := TrS + System.Sqr(Pen[a].D[j]);
+    S := System.Sqrt(TrX / TrS);
+    for j := 0 to High(Pen[a].D) do Pen[a].D[j] := Pen[a].D[j] * S;
+  end;
+  FitEngine(X, Yv, Wv, Pen, Result);
+end;
+
+{ ---- public fitting functions --------------------------------------------- }
+
+function FitLM(const T: TVMDataTable; const Formula: string;
+  const WeightsCol: string): TVMModel;
+begin
+  Result := FitTable(T, Formula, mkLM, famGaussian, lnkIdentity, WeightsCol);
+end;
+
+function FitGLM(const T: TVMDataTable; const Formula: string; Family: TVMFamily;
+  Link: TVMLink; const WeightsCol: string): TVMModel;
+begin
+  Result := FitTable(T, Formula, mkGLM, Family, Link, WeightsCol);
+end;
+
+function FitGAM(const T: TVMDataTable; const Formula: string; Family: TVMFamily;
+  Link: TVMLink; const WeightsCol: string): TVMModel;
+begin
+  Result := FitTable(T, Formula, mkGAM, Family, Link, WeightsCol);
+end;
+
+{ A table x1 .. xP (and y, when Y is given) from matrix arguments }
+function MatrixTable(const X: TVMobj; const Y: TVMobj; WithY: Boolean): TVMDataTable;
+var
+  j, i: Integer;
+  ColV: TVector;
+begin
+  SetLength(ColV, X.Rows);
+  for j := 0 to X.Cols - 1 do begin
+    for i := 0 to X.Rows - 1 do ColV[i] := X[i, j];
+    Result.AddContinuous('x' + IntToStr(j + 1), ColV);
+  end;
+  if WithY then begin
+    assert(((Y.Rows = 1) or (Y.Cols = 1)) and (VecLen(Y) = X.Rows),
+      UnitName_ + 'Y must be a vector with one element per row of X');
+    Result.AddContinuous('y', ToArray(Y));
+  end;
+end;
+
+function MatrixFormula(P: Integer; Intercept: Boolean; SmoothK: Integer): string;
+var
+  j: Integer;
+begin
+  Result := 'y ~ ';
+  for j := 1 to P do begin
+    if j > 1 then Result := Result + ' + ';
+    if SmoothK > 0 then Result := Result + Format('s(x%d, k=%d)', [j, SmoothK])
+    else Result := Result + 'x' + IntToStr(j);
+  end;
+  if not Intercept then Result := Result + ' - 1';
+end;
+
+function FitLM(const X, Y: TVMobj; Intercept: Boolean): TVMModel;
+begin
+  Result := FitLM(MatrixTable(X, Y, True), MatrixFormula(X.Cols, Intercept, 0), '');
+end;
+
+function FitGLM(const X, Y: TVMobj; Family: TVMFamily; Link: TVMLink;
+  Intercept: Boolean): TVMModel;
+begin
+  Result := FitGLM(MatrixTable(X, Y, True), MatrixFormula(X.Cols, Intercept, 0), Family, Link, '');
+end;
+
+function FitGAM(const X, Y: TVMobj; K: Integer; Family: TVMFamily; Link: TVMLink): TVMModel;
+begin
+  assert(K >= 4, UnitName_ + 'FitGAM : K must be at least 4');
+  Result := FitGAM(MatrixTable(X, Y, True), MatrixFormula(X.Cols, True, K), Family, Link, '');
+end;
+
+{ ---- residuals, influence, prediction ------------------------------------- }
+
+function Residuals(const M: TVMModel; Kind: TVMResidualType): TVMobj;
+var
+  i: Integer;
+  Yi, Mu, W, R, Dv: Double;
+begin
+  assert(M.N > 0, UnitName_ + 'Residuals : the model has not been fitted');
+  Result := TVMobj.Create(M.N, 1);
+  for i := 0 to M.N - 1 do begin
+    Yi := M.Y[i, 0];
+    Mu := M.Fitted[i, 0];
+    W := M.Weights[i, 0];
+    case Kind of
+      rtResponse: R := Yi - Mu;
+      rtPearson: R := (Yi - Mu) * System.Sqrt(W / VarFun(M.Family, Mu));
+      rtWorking: R := (Yi - Mu) / MuEta(M.Link, M.LinPred[i, 0], Mu);
+    else
+      begin
+        Dv := System.Sqrt(DevUnit(M.Family, Yi, Mu, W));
+        if Yi < Mu then Dv := -Dv;
+        R := Dv;
+        if Kind = rtStandardized then
+          R := R / System.Sqrt(M.Scale * Max(1 - M.Leverage[i, 0], 1e-12));
+      end;
+    end;
+    Result[i, 0] := R;
+  end;
+end;
+
+function CooksDistance(const M: TVMModel): TVMobj;
+var
+  i: Integer;
+  H: Double;
+  Pr: TVMobj;
+begin
+  Pr := Residuals(M, rtPearson);
+  Result := TVMobj.Create(M.N, 1);
+  for i := 0 to M.N - 1 do begin
+    H := Min(M.Leverage[i, 0], 1 - 1e-12);
+    Result[i, 0] := System.Sqr(Pr[i, 0]) * H / (M.Scale * M.EDF * System.Sqr(1 - H));
+  end;
+end;
+
+function Predict(const M: TVMModel; const T: TVMDataTable; out SE: TVMobj;
+  OnResponseScale: Boolean): TVMobj;
+var
+  X: TVMobj;
+  Ok: TBoolArray;
+  n, r, a, b, p: Integer;
+  XP, CP, BP: PDouble;
+  Eta, Vr, S, Mu: Double;
+begin
+  assert(M.N > 0, UnitName_ + 'Predict : the model has not been fitted');
+  FillDesign(M, T, X, Ok);
+  n := T.RowCount;
+  p := M.P;
+  XP := X.DataPtr;
+  CP := M.Cov.DataPtr;
+  BP := M.Coef.DataPtr;
+  Result := TVMobj.Create(n, 1);
+  SE := TVMobj.Create(n, 1);
+  for r := 0 to n - 1 do begin
+    if not Ok[r] then begin
+      Result[r, 0] := NaN;
+      SE[r, 0] := NaN;
+      Continue;
+    end;
+    Eta := 0;
+    for a := 0 to p - 1 do Eta := Eta + XP[r * p + a] * BP[a];
+    Vr := 0;
+    for a := 0 to p - 1 do begin
+      if XP[r * p + a] = 0 then Continue;
+      S := 0;
+      for b := 0 to p - 1 do S := S + CP[a * p + b] * XP[r * p + b];
+      Vr := Vr + XP[r * p + a] * S;
+    end;
+    if OnResponseScale then begin
+      Mu := LinkInv(M.Link, Eta);
+      Result[r, 0] := Mu;
+      SE[r, 0] := System.Sqrt(Max(Vr, 0)) * Abs(MuEta(M.Link, Eta, Mu));
+    end else begin
+      Result[r, 0] := Eta;
+      SE[r, 0] := System.Sqrt(Max(Vr, 0));
+    end;
+  end;
+end;
+
+function Predict(const M: TVMModel; const T: TVMDataTable; OnResponseScale: Boolean): TVMobj;
+var
+  SE: TVMobj;
+begin
+  Result := Predict(M, T, SE, OnResponseScale);
+end;
+
+function Predict(const M: TVMModel; const X: TVMobj; OnResponseScale: Boolean): TVMobj;
+var
+  SE: TVMobj;
+begin
+  Result := Predict(M, MatrixTable(X, X, False), SE, OnResponseScale);
+end;
+
+{ ---- smooth terms --------------------------------------------------------- }
+
+function SmoothTermIndex(const M: TVMModel; Index: Integer): Integer;
+var
+  i, k: Integer;
+begin
+  k := -1;
+  for i := 0 to High(M.Terms) do
+    if M.Terms[i].Kind = tkSmooth then begin
+      Inc(k);
+      if k = Index then Exit(i);
+    end;
+  raise EVMStats.CreateFmt(UnitName_ + 'the model has no smooth term %d', [Index]);
+end;
+
+function SmoothCount(const M: TVMModel): Integer;
+var
+  i: Integer;
+begin
+  Result := 0;
+  for i := 0 to High(M.Terms) do
+    if M.Terms[i].Kind = tkSmooth then Inc(Result);
+end;
+
+function SmoothName(const M: TVMModel; Index: Integer): string;
+begin
+  Result := M.Terms[SmoothTermIndex(M, Index)].Name;
+end;
+
+function SmoothTerm(const M: TVMModel; Index: Integer): TVMTerm;
+begin
+  Result := M.Terms[SmoothTermIndex(M, Index)];
+end;
+
+{ The term's effect and its variance at one covariate value }
+procedure SmoothAt(const M: TVMModel; const Trm: TVMTerm; XV: Double;
+  var B, Bc: TVector; out Fit, Vr: Double);
+var
+  a, b2, nc, p: Integer;
+  CP, BP: PDouble;
+  S: Double;
+begin
+  nc := Trm.NCols;
+  p := M.P;
+  CP := M.Cov.DataPtr;
+  BP := M.Coef.DataPtr;
+  BSplineRow(XV, Trm.XMin, Trm.XMax, Trm.K, B);
+  ConstrainRow(B, Trm.HouseV, Trm.K, @Bc[0]);
+  Fit := 0;
+  Vr := 0;
+  for a := 0 to nc - 1 do begin
+    Fit := Fit + Bc[a] * BP[Trm.FirstCol + a];
+    S := 0;
+    for b2 := 0 to nc - 1 do
+      S := S + CP[(Trm.FirstCol + a) * p + Trm.FirstCol + b2] * Bc[b2];
+    Vr := Vr + Bc[a] * S;
+  end;
+end;
+
+procedure SmoothCurve(const M: TVMModel; Index: Integer; NPoints: Integer;
+  out X, Fit, SE: TVMobj);
+var
+  Trm: TVMTerm;
+  i: Integer;
+  B, Bc: TVector;
+  F, Vr, XV: Double;
+begin
+  assert(NPoints >= 2, UnitName_ + 'SmoothCurve : NPoints must be at least 2');
+  Trm := M.Terms[SmoothTermIndex(M, Index)];
+  SetLength(B, Trm.K);
+  SetLength(Bc, Trm.NCols);
+  X := TVMobj.Create(NPoints, 1);
+  Fit := TVMobj.Create(NPoints, 1);
+  SE := TVMobj.Create(NPoints, 1);
+  for i := 0 to NPoints - 1 do begin
+    XV := Trm.XMin + (Trm.XMax - Trm.XMin) * i / (NPoints - 1);
+    SmoothAt(M, Trm, XV, B, Bc, F, Vr);
+    X[i, 0] := XV;
+    Fit[i, 0] := F;
+    SE[i, 0] := System.Sqrt(Max(Vr, 0));
+  end;
+end;
+
+procedure SmoothPartialResiduals(const M: TVMModel; Index: Integer;
+  out X, PartialResid: TVMobj);
+var
+  Trm: TVMTerm;
+  i: Integer;
+  B, Bc: TVector;
+  F, Vr: Double;
+  WR: TVMobj;
+begin
+  Trm := M.Terms[SmoothTermIndex(M, Index)];
+  SetLength(B, Trm.K);
+  SetLength(Bc, Trm.NCols);
+  WR := Residuals(M, rtWorking);
+  X := CopyObj(Trm.XData);
+  PartialResid := TVMobj.Create(M.N, 1);
+  for i := 0 to M.N - 1 do begin
+    SmoothAt(M, Trm, Trm.XData[i, 0], B, Bc, F, Vr);
+    PartialResid[i, 0] := F + WR[i, 0];
+  end;
+end;
+
+{ ---- summaries ------------------------------------------------------------ }
+
+function PText(P: Double): string;
+begin
+  if IsNan(P) then Result := 'NA'
+  else if P < 2e-16 then Result := '<2e-16'
+  else Result := Format('%.4g', [P]);
+end;
+
+function Stars(P: Double): string;
+begin
+  if IsNan(P) then Result := ''
+  else if P < 0.001 then Result := '***'
+  else if P < 0.01 then Result := '**'
+  else if P < 0.05 then Result := '*'
+  else if P < 0.1 then Result := '.'
+  else Result := '';
+end;
+
+function Summary(const M: TVMModel): TStringList;
+var
+  i, W, NPar: Integer;
+  S: TVector;
+  StatName: string;
+  IsSmoothCoef: array of Boolean;
+  j: Integer;
+begin
+  assert(M.N > 0, UnitName_ + 'Summary : the model has not been fitted');
+  Result := TStringList.Create;
+  case M.Kind of
+    mkLM: Result.Add('Linear model');
+    mkGLM: Result.Add('Generalised linear model');
+  else
+    Result.Add('Generalised additive model');
+  end;
+  Result.Add('Formula: ' + M.Formula);
+  Result.Add(Format('Family: %s, link: %s', [FamilyName(M.Family), LinkName(M.Link)]));
+  Result.Add('');
+  S := SortedClean(Residuals(M, rtDeviance));
+  if M.Kind = mkLM then Result.Add('Residuals:') else Result.Add('Deviance residuals:');
+  Result.Add(Format('%10s %10s %10s %10s %10s', ['Min', '1Q', 'Median', '3Q', 'Max']));
+  Result.Add(Format('%10.4g %10.4g %10.4g %10.4g %10.4g',
+    [S[0], QuantileSorted(S, 0.25), QuantileSorted(S, 0.5), QuantileSorted(S, 0.75), S[High(S)]]));
+  Result.Add('');
+  SetLength(IsSmoothCoef, M.P);
+  for i := 0 to M.P - 1 do IsSmoothCoef[i] := False;
+  for i := 0 to High(M.Terms) do
+    if M.Terms[i].Kind = tkSmooth then
+      for j := 0 to M.Terms[i].NCols - 1 do IsSmoothCoef[M.Terms[i].FirstCol + j] := True;
+  W := 12;
+  NPar := 0;
+  for i := 0 to M.P - 1 do
+    if not IsSmoothCoef[i] then begin
+      W := Max(W, Length(M.CoefNames[i]) + 1);
+      Inc(NPar);
+    end;
+  if M.ScaleKnown then StatName := 'z value' else StatName := 't value';
+  if NPar > 0 then begin
+    if M.Kind = mkGAM then Result.Add('Parametric coefficients:') else Result.Add('Coefficients:');
+    Result.Add(Format('%-*s %12s %12s %9s %10s', [W, '', 'Estimate', 'Std. Error', StatName, 'Pr(>|.|)']));
+    for i := 0 to M.P - 1 do
+      if not IsSmoothCoef[i] then
+        Result.Add(Format('%-*s %12.5g %12.5g %9.3f %10s %s', [W, M.CoefNames[i],
+          M.Coef[i, 0], M.StdErr[i, 0], M.Stat[i, 0], PText(M.PValue[i, 0]),
+          Stars(M.PValue[i, 0])]));
+    Result.Add('');
+  end;
+  if SmoothCount(M) > 0 then begin
+    Result.Add('Smooth terms (approximate significance):');
+    if M.ScaleKnown then StatName := 'Chi.sq' else StatName := 'F';
+    Result.Add(Format('%-*s %8s %7s %10s %10s %10s', [W, '', 'edf', 'Ref.df', StatName, 'p-value', 'lambda']));
+    for i := 0 to High(M.Terms) do
+      if M.Terms[i].Kind = tkSmooth then
+        Result.Add(Format('%-*s %8.3f %7.0f %10.4g %10s %10.4g %s', [W, 's(' + M.Terms[i].Name + ')',
+          M.Terms[i].EDF, M.Terms[i].RefDF, M.Terms[i].Stat, PText(M.Terms[i].PValue),
+          M.Terms[i].Lambda, Stars(M.Terms[i].PValue)]));
+    Result.Add('');
+  end;
+  Result.Add('Signif. codes:  *** 0.001  ** 0.01  * 0.05  . 0.1');
+  Result.Add('');
+  if M.Family = famGaussian then begin
+    Result.Add(Format('Residual standard error: %.5g on %.5g degrees of freedom',
+      [System.Sqrt(M.Scale), M.DFResidual]));
+    Result.Add(Format('R-squared: %.4f,  adjusted R-squared: %.4f', [M.RSquared, M.AdjRSquared]));
+    if not IsNan(M.FStat) then
+      Result.Add(Format('F-statistic: %.5g on %d and %d DF,  p-value: %s',
+        [M.FStat, M.P - Ord(M.HasIntercept), M.N - M.P, PText(M.FPValue)]));
+  end else begin
+    if M.ScaleKnown then Result.Add('Dispersion parameter taken to be 1')
+    else Result.Add(Format('Dispersion parameter estimated as %.5g', [M.Scale]));
+    Result.Add(Format('Null deviance:     %.5g on %d degrees of freedom',
+      [M.NullDeviance, M.N - Ord(M.HasIntercept)]));
+    Result.Add(Format('Residual deviance: %.5g on %.5g degrees of freedom', [M.Deviance, M.DFResidual]));
+    Result.Add(Format('Deviance explained: %.1f%%', [100 * M.RSquared]));
+  end;
+  if M.Kind = mkGAM then
+    Result.Add(Format('Effective degrees of freedom: %.3f,  GCV: %.5g', [M.EDF, M.GCV]));
+  Result.Add(Format('AIC: %.5g,  BIC: %.5g,  log-likelihood: %.5g', [M.AIC, M.BIC, M.LogLik]));
+  Result.Add(Format('Observations: %d', [M.N]));
+  if M.NDropped > 0 then
+    Result.Add(Format('(%d rows left out for missing values)', [M.NDropped]));
+  if M.Kind <> mkLM then begin
+    if M.Converged then Result.Add(Format('Converged in %d iterations', [M.Iterations]))
+    else Result.Add(Format('NOT CONVERGED after %d iterations', [M.Iterations]));
+  end;
+end;
+
+{ ---- loess ---------------------------------------------------------------- }
+
+{ Local fit at X0 from the data sorted by X (SX, SY) with robustness
+  weights RW. Fit is the fitted value, SumL2 the squared length of the
+  smoother's row there, and LSelf the row's own weight on observation
+  SelfIdx (pass -1 for a point that is not an observation). }
+procedure LoessAt(const SX, SY, RW: TVector; Q, Degree: Integer; Span, X0: Double;
+  SelfIdx: Integer; out Fit, SumL2, LSelf: Double);
+var
+  n, Lo, Hi, Mid, i, d, a, b, c, Piv: Integer;
+  H, U, W, Up, T, MaxP, SumW, SumWY: Double;
+  Mm: array[0..2, 0..3] of Double;
+  Mom: array[0..4] of Double;
+  Cf: array[0..2] of Double;
+  Singular: Boolean;
+  Wts: TVector;
+begin
+  n := Length(SX);
+  //the Q nearest: start at the insertion point and grow towards the nearer side
+  Lo := 0; Hi := n;
+  while Lo < Hi do begin
+    Mid := (Lo + Hi) div 2;
+    if SX[Mid] < X0 then Lo := Mid + 1 else Hi := Mid;
+  end;
+  Hi := Lo - 1;   //window is Lo .. Hi, empty to begin with
+  for i := 1 to Q do
+    if Lo = 0 then Inc(Hi)
+    else if Hi = n - 1 then Dec(Lo)
+    else if X0 - SX[Lo - 1] <= SX[Hi + 1] - X0 then Dec(Lo)
+    else Inc(Hi);
+  H := Max(X0 - SX[Lo], SX[Hi] - X0);
+  if Span > 1 then H := H * Span;
+  if H <= 0 then H := 1;
+  SetLength(Wts, Hi - Lo + 1);
+  SumW := 0; SumWY := 0;
+  for i := Lo to Hi do begin
+    U := Abs(SX[i] - X0) / H;
+    //a point at the edge of the window keeps a little weight when the
+    //span is the whole data, so the fit cannot run out of points
+    if U >= 1 then W := 0
+    else begin
+      T := 1 - U * U * U;
+      W := T * T * T;
+    end;
+    W := W * RW[i];
+    Wts[i - Lo] := W;
+    SumW := SumW + W;
+    SumWY := SumWY + W * SY[i];
+  end;
+  Fit := NaN; SumL2 := 0; LSelf := 0;
+  if SumW <= 0 then begin
+    //every weight is zero (robustness has discarded the lot): the plain mean
+    Fit := 0;
+    for i := Lo to Hi do Fit := Fit + SY[i];
+    Fit := Fit / (Hi - Lo + 1);
+    SumL2 := 1 / (Hi - Lo + 1);
+    if (SelfIdx >= Lo) and (SelfIdx <= Hi) then LSelf := 1 / (Hi - Lo + 1);
+    Exit;
+  end;
+  d := Degree;
+  repeat
+    //moments of the scaled distances
+    for a := 0 to 2 * d do Mom[a] := 0;
+    for i := Lo to Hi do begin
+      W := Wts[i - Lo];
+      if W = 0 then Continue;
+      U := (SX[i] - X0) / H;
+      Up := W;
+      for a := 0 to 2 * d do begin
+        Mom[a] := Mom[a] + Up;
+        Up := Up * U;
+      end;
+    end;
+    //solve Mm c = e1: c is the first row of the inverse
+    for a := 0 to d do begin
+      for b := 0 to d do Mm[a, b] := Mom[a + b];
+      Mm[a, d + 1] := Ord(a = 0);
+    end;
+    Singular := False;
+    for a := 0 to d do begin
+      Piv := a;
+      MaxP := Abs(Mm[a, a]);
+      for b := a + 1 to d do
+        if Abs(Mm[b, a]) > MaxP then begin
+          MaxP := Abs(Mm[b, a]);
+          Piv := b;
+        end;
+      if MaxP <= 1e-10 * Mom[0] then begin
+        Singular := True;
+        Break;
+      end;
+      if Piv <> a then
+        for c := 0 to d + 1 do begin
+          T := Mm[a, c]; Mm[a, c] := Mm[Piv, c]; Mm[Piv, c] := T;
+        end;
+      for b := a + 1 to d do begin
+        T := Mm[b, a] / Mm[a, a];
+        for c := a to d + 1 do Mm[b, c] := Mm[b, c] - T * Mm[a, c];
+      end;
+    end;
+    if not Singular then begin
+      for a := d downto 0 do begin
+        T := Mm[a, d + 1];
+        for b := a + 1 to d do T := T - Mm[a, b] * Cf[b];
+        Cf[a] := T / Mm[a, a];
+      end;
+      Fit := 0; SumL2 := 0; LSelf := 0;
+      for i := Lo to Hi do begin
+        W := Wts[i - Lo];
+        if W = 0 then Continue;
+        U := (SX[i] - X0) / H;
+        T := Cf[0];
+        Up := U;
+        for a := 1 to d do begin
+          T := T + Cf[a] * Up;
+          Up := Up * U;
+        end;
+        T := T * W;       //this observation's weight in the fitted value
+        Fit := Fit + T * SY[i];
+        SumL2 := SumL2 + T * T;
+        if i = SelfIdx then LSelf := T;
+      end;
+      Exit;
+    end;
+    Dec(d);   //too few distinct points for this degree
+  until d < 0;
+  Fit := SumWY / SumW;
+end;
+
+procedure LoessPass(const SX, SY, RW: TVector; Q, Degree: Integer; Span: Double;
+  out Fit, L2, LDiag: TVector);
+var
+  i, n: Integer;
+begin
+  n := Length(SX);
+  SetLength(Fit, n); SetLength(L2, n); SetLength(LDiag, n);
+  for i := 0 to n - 1 do
+    LoessAt(SX, SY, RW, Q, Degree, Span, SX[i], i, Fit[i], L2[i], LDiag[i]);
+end;
+
+function LoessQ(N: Integer; Span: Double; Degree: Integer): Integer;
+begin
+  Result := Trunc(N * Min(Span, 1) + 1e-9);
+  Result := EnsureRange(Result, Min(N, Degree + 2), N);
+end;
+
+function FitLoess(const X, Y: TVMobj; Span: Double; Degree: Integer;
+  RobustIters: Integer): TVMLoess;
+var
+  n, i, k, It, Q: Integer;
+  XA, YA, SX, SY, RW, Fit, L2, LDiag, AbsR: TVector;
+  Idx: TVMIntArray;
+  Tmp: Integer;
+  S6, U, RSS, TrL, TrLL: Double;
+  AbsObj: TVMobj;
+
+  procedure SortIdx(L, R: Integer);
+  var
+    a, b: Integer;
+    Piv: Double;
+  begin
+    while L < R do begin
+      a := L; b := R;
+      Piv := XA[Idx[(L + R) div 2]];
+      repeat
+        while XA[Idx[a]] < Piv do Inc(a);
+        while XA[Idx[b]] > Piv do Dec(b);
+        if a <= b then begin
+          Tmp := Idx[a]; Idx[a] := Idx[b]; Idx[b] := Tmp;
+          Inc(a); Dec(b);
+        end;
+      until a > b;
+      if b - L < R - a then begin
+        SortIdx(L, b);
+        L := a;
+      end else begin
+        SortIdx(a, R);
+        R := b;
+      end;
+    end;
+  end;
+
+begin
+  assert((X.Rows = 1) or (X.Cols = 1), UnitName_ + 'FitLoess : X must be a vector');
+  assert((Y.Rows = 1) or (Y.Cols = 1), UnitName_ + 'FitLoess : Y must be a vector');
+  assert(VecLen(X) = VecLen(Y), UnitName_ + 'FitLoess : X and Y must be the same length');
+  assert((Degree >= 0) and (Degree <= 2), UnitName_ + 'FitLoess : Degree must be 0, 1 or 2');
+  assert(Span > 0, UnitName_ + 'FitLoess : Span must be positive');
+  assert(RobustIters >= 0, UnitName_ + 'FitLoess : RobustIters must not be negative');
+  XA := ToArray(X);
+  YA := ToArray(Y);
+  n := Length(XA);
+  for i := 0 to n - 1 do
+    if IsNan(XA[i]) or IsNan(YA[i]) then
+      raise EVMStats.Create(UnitName_ + 'FitLoess : the data have a missing value');
+  if n < Degree + 2 then
+    raise EVMStats.Create(UnitName_ + 'FitLoess : too few observations');
+  SetLength(Idx, n);
+  for i := 0 to n - 1 do Idx[i] := i;
+  SortIdx(0, n - 1);
+  SetLength(SX, n); SetLength(SY, n); SetLength(RW, n);
+  for k := 0 to n - 1 do begin
+    SX[k] := XA[Idx[k]];
+    SY[k] := YA[Idx[k]];
+    RW[k] := 1;
+  end;
+  Q := LoessQ(n, Span, Degree);
+  LoessPass(SX, SY, RW, Q, Degree, Span, Fit, L2, LDiag);
+  SetLength(AbsR, n);
+  for It := 1 to RobustIters do begin
+    for k := 0 to n - 1 do AbsR[k] := Abs(SY[k] - Fit[k]);
+    AbsObj := ToColumn(AbsR);
+    S6 := 6 * SampleMedian(AbsObj);
+    if S6 <= 0 then Break;
+    for k := 0 to n - 1 do begin
+      U := AbsR[k] / S6;
+      if U >= 1 then RW[k] := 0 else RW[k] := System.Sqr(1 - U * U);
+    end;
+    LoessPass(SX, SY, RW, Q, Degree, Span, Fit, L2, LDiag);
+  end;
+
+  Result := Default(TVMLoess);
+  Result.Span := Span;
+  Result.Degree := Degree;
+  Result.RobustIters := RobustIters;
+  Result.N := n;
+  Result.SX := SX;
+  Result.SY := SY;
+  Result.SW := RW;
+  RSS := 0; TrL := 0; TrLL := 0;
+  for k := 0 to n - 1 do begin
+    RSS := RSS + RW[k] * System.Sqr(SY[k] - Fit[k]);
+    TrL := TrL + LDiag[k];
+    TrLL := TrLL + L2[k];
+  end;
+  Result.ENP := TrL;
+  Result.DFResidual := n - 2 * TrL + TrLL;
+  if Result.DFResidual > 1e-8 then Result.Sigma := System.Sqrt(RSS / Result.DFResidual)
+  else Result.Sigma := NaN;
+  Result.X := TVMobj.Create(n, 1);
+  Result.Y := TVMobj.Create(n, 1);
+  Result.Fitted := TVMobj.Create(n, 1);
+  Result.Residuals := TVMobj.Create(n, 1);
+  Result.StdErr := TVMobj.Create(n, 1);
+  Result.RobustWeights := TVMobj.Create(n, 1);
+  for k := 0 to n - 1 do begin
+    i := Idx[k];
+    Result.X[i, 0] := SX[k];
+    Result.Y[i, 0] := SY[k];
+    Result.Fitted[i, 0] := Fit[k];
+    Result.Residuals[i, 0] := SY[k] - Fit[k];
+    Result.StdErr[i, 0] := Result.Sigma * System.Sqrt(L2[k]);
+    Result.RobustWeights[i, 0] := RW[k];
+  end;
+end;
+
+function FitLoess(const T: TVMDataTable; const YName, XName: string; Span: Double;
+  Degree: Integer; RobustIters: Integer): TVMLoess;
+var
+  TC: TVMDataTable;
+begin
+  TC := T.CompleteCases([YName, XName]);
+  if TC.RowCount = 0 then
+    raise EVMStats.Create(UnitName_ + 'FitLoess : no complete rows');
+  Result := FitLoess(TC.Numeric(XName), TC.Numeric(YName), Span, Degree, RobustIters);
+end;
+
+function Predict(const L: TVMLoess; const X0: TVMobj; out SE: TVMobj): TVMobj;
+var
+  XA: TVector;
+  i, Q: Integer;
+  Fit, L2, LSelf: Double;
+begin
+  assert(L.N > 0, UnitName_ + 'Predict : the loess has not been fitted');
+  XA := ToArray(X0);
+  Q := LoessQ(L.N, L.Span, L.Degree);
+  Result := TVMobj.Create(X0.Rows, X0.Cols);
+  SE := TVMobj.Create(X0.Rows, X0.Cols);
+  for i := 0 to High(XA) do begin
+    if IsNan(XA[i]) then begin
+      Fit := NaN;
+      L2 := NaN;
+    end else
+      LoessAt(L.SX, L.SY, L.SW, Q, L.Degree, L.Span, XA[i], -1, Fit, L2, LSelf);
+    Result.DataPtr[i] := Fit;
+    SE.DataPtr[i] := L.Sigma * System.Sqrt(L2);
+  end;
+end;
+
+function Predict(const L: TVMLoess; const X0: TVMobj): TVMobj;
+var
+  SE: TVMobj;
+begin
+  Result := Predict(L, X0, SE);
+end;
+
+function Summary(const L: TVMLoess): TStringList;
+begin
+  assert(L.N > 0, UnitName_ + 'Summary : the loess has not been fitted');
+  Result := TStringList.Create;
+  Result.Add('Local regression (loess)');
+  Result.Add(Format('Span: %.3g,  degree: %d,  robustness iterations: %d',
+    [L.Span, L.Degree, L.RobustIters]));
+  Result.Add(Format('Observations: %d', [L.N]));
+  Result.Add(Format('Equivalent number of parameters: %.2f', [L.ENP]));
+  Result.Add(Format('Residual standard error: %.5g on %.5g degrees of freedom',
+    [L.Sigma, L.DFResidual]));
+end;
+
+end.

@@ -89,7 +89,8 @@ interface
 
 uses
   Classes, SysUtils, Math, fpcunit, testregistry,
-  OneAPI, newVM, newVMSingle, newVMComplex, newVMComplexSingle, newVMI, newPolymath
+  OneAPI, newVM, newVMSingle, newVMComplex, newVMComplexSingle, newVMI, newPolymath,
+  newVMData, newVMstats
   {$IFDEF HAVE_OPENCL}, OpenCLAPI, newVMCL{$ENDIF}
   {$IFDEF HAVE_METAL}, MetalAPI, newVMMetal{$ENDIF}
   {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}, newVMsparse{$ENDIF};
@@ -642,6 +643,71 @@ type
     procedure TestFitWeightedStdErrorDropsZeroWeights;
     procedure TestEvaluateOnVectorMatchesScalar;
     procedure TestEvaluateOnMatrixKeepsShape;
+  end;
+
+  { TVMDataTests - newVMData.pas, the TVMDataTable of continuous and
+    categorical columns: CSV reading (quoting, delimiters, missing cells,
+    column typing), column access as TVMobj/TVMobjI, type conversion, row
+    selection and the design matrix. }
+
+  TVMDataTests = class(TTestCase)
+  private
+    procedure Raise_RaggedRow;
+    procedure Raise_UnknownColumn;
+    procedure Raise_NumericOfCategorical;
+    procedure Raise_UnterminatedQuote;
+    procedure Raise_DesignMissing;
+  published
+    procedure TestCSVTypesAndMissing;
+    procedure TestCSVQuoting;
+    procedure TestCSVDelimiterDetectionAndNoHeader;
+    procedure TestCSVBadInputRaises;
+    procedure TestColumnsAsObjects;
+    procedure TestAsCategoricalAndBack;
+    procedure TestRelevel;
+    procedure TestSelectRowsAndCompleteCases;
+    procedure TestSortBy;
+    procedure TestDesignMatrixTreatmentCoding;
+    procedure TestCSVRoundTrip;
+    procedure TestCloneIsIndependent;
+  end;
+
+  { TVMStatsTests - newVMstats.pas. Every expected value is a closed form
+    (group means, a 2x2 table's log odds ratio, a polynomial a local fit
+    must reproduce) or an identity (leverages sum to the number of
+    coefficients), not another program's output. }
+
+  TVMStatsTests = class(TTestCase)
+  private
+    procedure Raise_RankDeficient;
+    procedure Raise_Interaction;
+    procedure Raise_SmoothInLM;
+    procedure Raise_BinomialRange;
+  published
+    procedure TestDistributionsKnownValues;
+    procedure TestSampleStatistics;
+    procedure TestLMRecoversExactPlane;
+    procedure TestLMLineClosedForm;
+    procedure TestLMFactorGivesGroupMeans;
+    procedure TestLMWeightsMatchRepeatedRows;
+    procedure TestLMMissingRowsDropped;
+    procedure TestModelBadInputRaises;
+    procedure TestLogisticTwoByTwoTable;
+    procedure TestBinomialProportionsMatchBinaryRows;
+    procedure TestPoissonFactorGivesGroupRates;
+    procedure TestGammaFactorGivesGroupMeans;
+    procedure TestGLMGaussianMatchesLM;
+    procedure TestPredictReproducesFittedAndFlagsUnknownLevel;
+    procedure TestGAMRecoversSmoothCurve;
+    procedure TestGAMStraightLineShrinksToLinear;
+    procedure TestGAMEdfIsSumOfLeverage;
+    procedure TestGAMBinomialConverges;
+    procedure TestLoessReproducesPolynomial;
+    procedure TestLoessPredictMatchesFitted;
+    procedure TestLoessRobustIgnoresOutlier;
+    procedure TestQQNormalAndLine;
+    procedure TestHistogramCountsEverything;
+    procedure TestROCKnownArea;
   end;
 
 implementation
@@ -5359,6 +5425,774 @@ begin
   AssertException('matrix input', EArgumentException, @Raise_FitNonVector);
 end;
 
+{===========================================================================
+  TVMDataTests  (newVMData.pas)
+===========================================================================}
+
+const
+  DataCSV = 'id,age,group,score'#10 +
+            '1,34,a,1.5'#10 +
+            '2,NA,b,'#10 +
+            '3,51,a,2.5e1'#10 +
+            '4,40,,nan'#10;
+
+function ColOf(const V: array of Double): TVMobj;
+var i: Integer;
+begin
+  Result := TVMobj.Create(Length(V), 1);
+  for i := 0 to High(V) do Result[i, 0] := V[i];
+end;
+
+{ Repeatable pseudo-noise in [-0.5, 0.5): no random generator to seed }
+function StatsNoise(i: Integer): Double;
+begin
+  Result := Frac(Abs(Sin(i * 12.9898 + 1.0) * 43758.5453)) - 0.5;
+end;
+
+procedure TVMDataTests.Raise_RaggedRow;
+begin
+  TVMDataTable.FromCSVText('a,b'#10'1,2,3'#10);
+end;
+
+procedure TVMDataTests.Raise_UnknownColumn;
+var T: TVMDataTable;
+begin
+  T := TVMDataTable.FromCSVText(DataCSV);
+  T.Numeric('height');
+end;
+
+procedure TVMDataTests.Raise_NumericOfCategorical;
+var T: TVMDataTable;
+begin
+  T := TVMDataTable.FromCSVText(DataCSV);
+  T.Numeric('group');
+end;
+
+procedure TVMDataTests.Raise_UnterminatedQuote;
+begin
+  TVMDataTable.FromCSVText('a,b'#10'"1,2'#10);
+end;
+
+procedure TVMDataTests.Raise_DesignMissing;
+var T: TVMDataTable; Names: TVMStringArray;
+begin
+  T := TVMDataTable.FromCSVText(DataCSV);
+  T.DesignMatrix(['age'], True, Names);
+end;
+
+procedure TVMDataTests.TestCSVTypesAndMissing;
+var T: TVMDataTable;
+begin
+  T := TVMDataTable.FromCSVText(DataCSV);
+  AssertEquals('rows', 4, T.RowCount);
+  AssertEquals('cols', 4, T.ColCount);
+  AssertTrue('age continuous', T.IsContinuous('age'));
+  AssertTrue('group categorical', T.IsCategorical('group'));
+  AssertTrue('score continuous despite blanks and nan', T.IsContinuous('score'));
+  AssertEquals('age[0]', 34.0, T.Value[0, 1], DblTol);
+  AssertTrue('NA is missing', IsNan(T.Value[1, 1]));
+  AssertEquals('exponent form', 25.0, T.Value[2, 3], DblTol);
+  AssertEquals('missing scores', 2, T.MissingCount('score'));
+  AssertEquals('levels', 2, T.LevelCount('group'));
+  AssertEquals('code b', 1, T.Code[1, 2]);
+  AssertEquals('blank category is missing', -1, T.Code[3, 2]);
+  AssertTrue('IsMissing', T.IsMissing(3, 2));
+  AssertEquals('name lookup ignores case', 1, T.ColIndex('AGE'));
+  AssertEquals('absent', -1, T.ColIndex('height'));
+end;
+
+procedure TVMDataTests.TestCSVQuoting;
+var T: TVMDataTable;
+begin
+  //byte-order mark, CRLF, a comma, a doubled quote and a line break inside quotes
+  T := TVMDataTable.FromCSVText(#$EF#$BB#$BF'name,val'#13#10 +
+    '"Smith, J",1'#13#10'"say ""hi""",2'#13#10'"two'#10'lines",3'#13#10);
+  AssertEquals('rows', 3, T.RowCount);
+  AssertEquals('BOM stripped', 'name', T.ColName[0]);
+  AssertEquals('comma kept', 'Smith, J', T.Text(0, 0));
+  AssertEquals('quote kept', 'say "hi"', T.Text(1, 0));
+  AssertEquals('line break kept', 'two'#10'lines', T.Text(2, 0));
+  AssertEquals('val', 3.0, T.Value[2, 1], DblTol);
+end;
+
+procedure TVMDataTests.TestCSVDelimiterDetectionAndNoHeader;
+var T: TVMDataTable;
+begin
+  T := TVMDataTable.FromCSVText('a;b'#10'1,5;x'#10'2,5;y'#10);
+  AssertEquals('semicolon', 2, T.ColCount);
+  AssertEquals('b', 'b', T.ColName[1]);
+  AssertTrue('decimal comma is not a number', T.IsCategorical('a'));
+  T := TVMDataTable.FromCSVText('a'#9'b'#10'1'#9'2'#10);
+  AssertEquals('tab', 2, T.ColCount);
+  AssertEquals('tab value', 2.0, T.Value[0, 1], DblTol);
+  T := TVMDataTable.FromCSVText('1,2'#10'3,4'#10, ',', False);
+  AssertEquals('no header rows', 2, T.RowCount);
+  AssertEquals('default name', 'V2', T.ColName[1]);
+  //a short record is padded with missing cells
+  T := TVMDataTable.FromCSVText('a,b'#10'1,2'#10'3'#10);
+  AssertTrue('padded', IsNan(T.Value[1, 1]));
+end;
+
+procedure TVMDataTests.TestCSVBadInputRaises;
+begin
+  AssertException('ragged', EVMData, @Raise_RaggedRow);
+  AssertException('quote', EVMData, @Raise_UnterminatedQuote);
+  AssertException('unknown column', EVMData, @Raise_UnknownColumn);
+  AssertException('wrong kind', EVMData, @Raise_NumericOfCategorical);
+  AssertException('design with missing', EVMData, @Raise_DesignMissing);
+end;
+
+procedure TVMDataTests.TestColumnsAsObjects;
+var T: TVMDataTable; V: TVMobj; C: TVMobjI; Lv: TVMStringArray;
+begin
+  T := TVMDataTable.FromCSVText(DataCSV);
+  V := T.Numeric('age');
+  AssertEquals('rows', 4, V.Rows);
+  AssertEquals('cols', 1, V.Cols);
+  AssertEquals('age[2]', 51.0, V[2, 0], DblTol);
+  C := T.Codes('group');
+  AssertEquals('code 0', 0, C[0, 0]);
+  AssertEquals('code missing', -1, C[3, 0]);
+  Lv := T.Levels('group');
+  AssertEquals('level b', 'b', Lv[1]);
+  AssertEquals('LevelIndex', 1, T.LevelIndex('group', 'b'));
+  T.AddContinuous('twice', V * 2.0);
+  AssertEquals('added', 68.0, T.Value[0, T.Col('twice')], DblTol);
+  T.AddCategorical('colour', ['red', 'blue', 'red', 'NA']);
+  AssertEquals('sorted levels', 'blue', T.Levels('colour')[0]);
+  AssertEquals('NA label missing', -1, T.Code[3, T.Col('colour')]);
+  T.RenameColumn('twice', 'double');
+  AssertTrue('renamed', T.HasColumn('double') and not T.HasColumn('twice'));
+  T.DropColumn('double');
+  AssertEquals('dropped', 5, T.ColCount);
+end;
+
+procedure TVMDataTests.TestAsCategoricalAndBack;
+var T: TVMDataTable; c: Integer;
+begin
+  T.AddContinuous('x', [3, 1, 2, 1, NaN]);
+  T.AsCategorical('x');
+  c := T.Col('x');
+  AssertTrue('now categorical', T.IsCategorical('x'));
+  AssertEquals('levels', 3, T.LevelCount('x'));
+  AssertEquals('numeric order', '1', T.Levels('x')[0]);
+  AssertEquals('code of 3', 2, T.Code[0, c]);
+  AssertEquals('code of 1', 0, T.Code[3, c]);
+  AssertEquals('NaN stays missing', -1, T.Code[4, c]);
+  T.AsContinuous('x');
+  AssertEquals('back', 3.0, T.Value[0, c], DblTol);
+  AssertEquals('back', 2.0, T.Value[2, c], DblTol);
+  AssertTrue('missing kept', IsNan(T.Value[4, c]));
+end;
+
+procedure TVMDataTests.TestRelevel;
+var T: TVMDataTable;
+begin
+  T.AddCategorical('g', ['a', 'b', 'c', 'b']);
+  T.Relevel('g', 'c');
+  AssertEquals('reference first', 'c', T.Levels('g')[0]);
+  AssertEquals('then a', 'a', T.Levels('g')[1]);
+  AssertEquals('row keeps its label', 'b', T.Text(1, 0));
+  AssertEquals('c is code 0', 0, T.Code[2, 0]);
+  AssertEquals('b is code 2', 2, T.Code[3, 0]);
+end;
+
+procedure TVMDataTests.TestSelectRowsAndCompleteCases;
+var T, S: TVMDataTable;
+begin
+  T := TVMDataTable.FromCSVText(DataCSV);
+  S := T.SelectRows(Find(T.Numeric('id'), cmpGT, 2));
+  AssertEquals('two rows', 2, S.RowCount);
+  AssertEquals('first kept', 3.0, S.Value[0, 0], DblTol);
+  S := T.SelectRows(T.RowsWhere('group', 'a'));
+  AssertEquals('group a', 2, S.RowCount);
+  S := T.CompleteCases;
+  AssertEquals('complete in every column', 2, S.RowCount);
+  S := T.CompleteCases(['age']);
+  AssertEquals('complete in age', 3, S.RowCount);
+  AssertEquals('original untouched', 4, T.RowCount);
+end;
+
+procedure TVMDataTests.TestSortBy;
+var T, S: TVMDataTable;
+begin
+  T.AddContinuous('x', [3, 1, 2]);
+  T.AddCategorical('g', ['c', 'a', 'b']);
+  S := T.SortBy('x');
+  AssertEquals(1.0, S.Value[0, 0], DblTol);
+  AssertEquals(3.0, S.Value[2, 0], DblTol);
+  AssertEquals('rows move together', 'a', S.Text(0, 1));
+  S := T.SortBy('g', False);
+  AssertEquals('descending by level', 'c', S.Text(0, 1));
+end;
+
+procedure TVMDataTests.TestDesignMatrixTreatmentCoding;
+var T: TVMDataTable; X: TVMobj; Names: TVMStringArray;
+begin
+  T.AddContinuous('x', [1, 2, 3]);
+  T.AddCategorical('g', ['b', 'a', 'c']);
+  X := T.DesignMatrix(['x', 'g'], True, Names);
+  AssertEquals('cols', 4, X.Cols);
+  AssertEquals('(Intercept)', Names[0]);
+  AssertEquals('gb', Names[2]);
+  AssertEquals('gc', Names[3]);
+  AssertEquals('intercept', 1.0, X[1, 0], DblTol);
+  AssertEquals('x', 3.0, X[2, 1], DblTol);
+  AssertEquals('row b', 1.0, X[0, 2], DblTol);
+  AssertEquals('row a is the reference', 0.0, X[1, 2] + X[1, 3], DblTol);
+  AssertEquals('row c', 1.0, X[2, 3], DblTol);
+  //without an intercept the factor gets a column for every level
+  X := T.DesignMatrix(['x', 'g'], False, Names);
+  AssertEquals('cols', 4, X.Cols);
+  AssertEquals('ga', Names[1]);
+  AssertEquals('row a', 1.0, X[1, 1], DblTol);
+end;
+
+procedure TVMDataTests.TestCSVRoundTrip;
+var T, U: TVMDataTable; r, c: Integer;
+begin
+  T.AddContinuous('x', [1.5, NaN, -2e-7]);
+  T.AddCategorical('who', ['Smith, J', 'say "hi"', 'NA']);
+  U := TVMDataTable.FromCSVText(T.ToCSVText);
+  AssertEquals(3, U.RowCount);
+  AssertEquals(2, U.ColCount);
+  for r := 0 to 2 do
+    for c := 0 to 1 do
+      AssertEquals(Format('cell %d,%d', [r, c]), T.Text(r, c), U.Text(r, c));
+  AssertEquals('value exact', -2e-7, U.Value[2, 0], 1e-20);
+end;
+
+procedure TVMDataTests.TestCloneIsIndependent;
+var T, U: TVMDataTable;
+begin
+  T.AddContinuous('x', [1, 2, 3]);
+  U := T.Clone;
+  U.Value[0, 0] := 99;
+  AssertEquals('original unchanged', 1.0, T.Value[0, 0], DblTol);
+  AssertEquals('copy changed', 99.0, U.Value[0, 0], DblTol);
+end;
+
+{===========================================================================
+  TVMStatsTests  (newVMstats.pas)
+===========================================================================}
+
+function LineTable: TVMDataTable;
+begin
+  Result := Default(TVMDataTable);
+  Result.AddContinuous('x', [1, 2, 3, 4, 5]);
+  Result.AddContinuous('y', [2.2, 4.1, 6.2, 7.9, 9.8]);
+end;
+
+procedure TVMStatsTests.Raise_RankDeficient;
+var T: TVMDataTable;
+begin
+  T.AddContinuous('x1', [1, 2, 3, 4, 5]);
+  T.AddContinuous('x2', [2, 4, 6, 8, 10]);
+  T.AddContinuous('y', [1, 3, 2, 5, 4]);
+  FitLM(T, 'y ~ x1 + x2');
+end;
+
+procedure TVMStatsTests.Raise_Interaction;
+begin
+  FitLM(LineTable, 'y ~ x:x');
+end;
+
+procedure TVMStatsTests.Raise_SmoothInLM;
+begin
+  FitLM(LineTable, 'y ~ s(x)');
+end;
+
+procedure TVMStatsTests.Raise_BinomialRange;
+begin
+  FitGLM(LineTable, 'y ~ x', famBinomial);
+end;
+
+procedure TVMStatsTests.TestDistributionsKnownValues;
+begin
+  AssertEquals('Phi(0)', 0.5, NormalCDF(0), 1e-14);
+  AssertEquals('Phi(1.96..)', 0.975, NormalCDF(1.959963984540054), 1e-12);
+  AssertEquals('qnorm(0.975)', 1.959963984540054, NormalQuantile(0.975), 1e-10);
+  AssertEquals('qnorm tail', -NormalQuantile(1 - 1e-6), NormalQuantile(1e-6), 1e-8);
+  AssertEquals('pdf(0)', 1 / Sqrt(2 * Pi), NormalPDF(0), 1e-14);
+  //t with 1 degree of freedom is the Cauchy distribution
+  AssertEquals('t df 1', 0.75, StudentTCDF(1, 1), 1e-12);
+  AssertEquals('pt', 0.975, StudentTCDF(2.570581835636314, 5), 1e-10);
+  AssertEquals('qt', 2.570581835636314, StudentTQuantile(0.975, 5), 1e-8);
+  AssertEquals('two-sided', 0.05, StudentTTwoSidedP(2.570581835636314, 5), 1e-10);
+  //closed forms for 2 degrees of freedom
+  AssertEquals('chisq df 2', 1 - Exp(-1.5), ChiSqCDF(3, 2), 1e-12);
+  AssertEquals('chisq upper', Exp(-1.5), ChiSqUpperP(3, 2), 1e-12);
+  AssertEquals('F df 2,10', 1 - Power(1 + 2 * 2.5 / 10, -5), FDistCDF(2.5, 2, 10), 1e-12);
+  AssertEquals('lgamma(5)', Ln(24), LnGamma(5), 1e-12);
+  AssertEquals('lgamma(0.5)', 0.5 * Ln(Pi), LnGamma(0.5), 1e-12);
+  AssertEquals('I_x(1,1)', 0.3, BetaInc(1, 1, 0.3), 1e-12);
+  AssertEquals('P(1,x)', 1 - Exp(-2), GammaP(1, 2), 1e-12);
+end;
+
+procedure TVMStatsTests.TestSampleStatistics;
+var V, A, C: TVMobj; i: Integer;
+begin
+  V := ColOf([4, 1, NaN, 3, 2]);
+  AssertEquals('mean skips NaN', 2.5, SampleMean(V), DblTol);
+  AssertEquals('variance', 5 / 3, SampleVariance(V), DblTol);
+  AssertEquals('sd', Sqrt(5 / 3), SampleStdDev(V), DblTol);
+  AssertEquals('median', 2.5, SampleMedian(V), DblTol);
+  AssertEquals('type 7 quartile', 1.75, SampleQuantile(V, 0.25), DblTol);
+  AssertEquals('sorted', 4, SortValues(V).Rows);
+  AssertEquals('sorted first', 1.0, SortValues(V)[0, 0], DblTol);
+  A := TVMobj.Create(4, 3);
+  for i := 0 to 3 do begin
+    A[i, 0] := i;
+    A[i, 1] := 2 * i + 1;      //rises with column 0
+    A[i, 2] := 10 - 3 * i;     //falls with it
+  end;
+  C := SampleCov(A);
+  AssertEquals('var', 5 / 3, C[0, 0], DblTol);
+  AssertEquals('cov', 2 * 5 / 3, C[0, 1], DblTol);
+  C := SampleCor(A);
+  AssertEquals('cor +1', 1.0, C[0, 1], DblTol);
+  AssertEquals('cor -1', -1.0, C[2, 0], DblTol);
+end;
+
+procedure TVMStatsTests.TestLMRecoversExactPlane;
+var X, Y: TVMobj; M: TVMModel; i: Integer;
+const X1: array[0..5] of Double = (0, 1, 2, 3, 4, 5);
+      X2: array[0..5] of Double = (1, 0, 2, -1, 3, 1);
+begin
+  X := TVMobj.Create(6, 2);
+  Y := TVMobj.Create(6, 1);
+  for i := 0 to 5 do begin
+    X[i, 0] := X1[i];
+    X[i, 1] := X2[i];
+    Y[i, 0] := 1 + 2 * X1[i] - 3 * X2[i];
+  end;
+  M := FitLM(X, Y);
+  AssertEquals('P', 3, M.P);
+  AssertEquals('intercept', 1.0, M.Coef[0, 0], DblTol);
+  AssertEquals('x1', 2.0, M.Coef[1, 0], DblTol);
+  AssertEquals('x2', -3.0, M.Coef[2, 0], DblTol);
+  AssertEquals('R^2', 1.0, M.RSquared, DblTol);
+  M := FitLM(X, Y, False);
+  AssertEquals('no intercept: P', 2, M.P);
+  AssertFalse('no intercept', M.HasIntercept);
+end;
+
+procedure TVMStatsTests.TestLMLineClosedForm;
+var M: TVMModel; R, D: TVMobj; i: Integer;
+    Sxx, Sxy, Slope, Icpt, RSS, S2, H, SumH, SumR, TSS: Double;
+const XV: array[0..4] of Double = (1, 2, 3, 4, 5);
+      YV: array[0..4] of Double = (2.2, 4.1, 6.2, 7.9, 9.8);
+begin
+  Sxx := 10; Sxy := 0;
+  for i := 0 to 4 do Sxy := Sxy + (XV[i] - 3) * (YV[i] - 6.04);
+  Slope := Sxy / Sxx;
+  Icpt := 6.04 - 3 * Slope;
+  RSS := 0; TSS := 0;
+  for i := 0 to 4 do begin
+    RSS := RSS + Sqr(YV[i] - Icpt - Slope * XV[i]);
+    TSS := TSS + Sqr(YV[i] - 6.04);
+  end;
+  S2 := RSS / 3;
+  M := FitLM(LineTable, 'y ~ x');
+  AssertEquals('intercept', Icpt, M.Coef[0, 0], DblTol);
+  AssertEquals('slope', Slope, M.Coef[1, 0], DblTol);
+  AssertEquals('residual variance', S2, M.Scale, DblTol);
+  AssertEquals('se slope', Sqrt(S2 / Sxx), M.StdErr[1, 0], DblTol);
+  AssertEquals('se intercept', Sqrt(S2 * (1 / 5 + 9 / Sxx)), M.StdErr[0, 0], DblTol);
+  AssertEquals('t', Slope / Sqrt(S2 / Sxx), M.Stat[1, 0], 1e-6);
+  AssertEquals('p', StudentTTwoSidedP(M.Stat[1, 0], 3), M.PValue[1, 0], 1e-12);
+  AssertEquals('R^2', 1 - RSS / TSS, M.RSquared, DblTol);
+  AssertEquals('F = t^2', Sqr(M.Stat[1, 0]), M.FStat, 1e-5);
+  AssertEquals('df', 3.0, M.DFResidual, DblTol);
+  AssertEquals('AIC', 5 * (Ln(2 * Pi * RSS / 5) + 1) + 2 * 3, M.AIC, DblTol);
+  R := Residuals(M);
+  D := CooksDistance(M);
+  SumH := 0; SumR := 0;
+  for i := 0 to 4 do begin
+    H := 1 / 5 + Sqr(XV[i] - 3) / Sxx;
+    AssertEquals('leverage', H, M.Leverage[i, 0], DblTol);
+    AssertEquals('Cook', Sqr(R[i, 0]) * H / (2 * S2 * Sqr(1 - H)), D[i, 0], DblTol);
+    AssertEquals('standardised', R[i, 0] / Sqrt(S2 * (1 - H)),
+      Residuals(M, rtStandardized)[i, 0], DblTol);
+    SumH := SumH + M.Leverage[i, 0];
+    SumR := SumR + R[i, 0];
+  end;
+  AssertEquals('leverages sum to P', 2.0, SumH, DblTol);
+  AssertEquals('residuals sum to 0', 0.0, SumR, DblTol);
+end;
+
+procedure TVMStatsTests.TestLMFactorGivesGroupMeans;
+var T: TVMDataTable; M: TVMModel;
+begin
+  T.AddCategorical('g', ['a', 'a', 'a', 'b', 'b', 'c', 'c']);
+  T.AddContinuous('y', [1, 2, 3, 5, 7, 9, 11]);
+  M := FitLM(T, 'y ~ g');
+  AssertEquals('gb', M.CoefNames[1]);
+  AssertEquals('mean of a', 2.0, M.Coef[0, 0], DblTol);
+  AssertEquals('b - a', 4.0, M.Coef[1, 0], DblTol);
+  AssertEquals('c - a', 8.0, M.Coef[2, 0], DblTol);
+  //no intercept: one mean per level
+  M := FitLM(T, 'y ~ g - 1');
+  AssertEquals('ga', M.CoefNames[0]);
+  AssertEquals('mean of c', 10.0, M.Coef[2, 0], DblTol);
+  //'.' is every other column
+  M := FitLM(T, 'y ~ .');
+  AssertEquals('dot', 3, M.P);
+end;
+
+procedure TVMStatsTests.TestLMWeightsMatchRepeatedRows;
+var T, U: TVMDataTable; M, MU: TVMModel;
+begin
+  T.AddContinuous('x', [1, 2, 3, 4]);
+  T.AddContinuous('y', [1, 3, 2, 5]);
+  T.AddContinuous('w', [1, 2, 1, 3]);
+  U.AddContinuous('x', [1, 2, 2, 3, 4, 4, 4]);
+  U.AddContinuous('y', [1, 3, 3, 2, 5, 5, 5]);
+  M := FitLM(T, 'y ~ x', 'w');
+  MU := FitLM(U, 'y ~ x');
+  AssertEquals('intercept', MU.Coef[0, 0], M.Coef[0, 0], DblTol);
+  AssertEquals('slope', MU.Coef[1, 0], M.Coef[1, 0], DblTol);
+  AssertEquals('weighted RSS', MU.Deviance, M.Deviance, DblTol);
+end;
+
+procedure TVMStatsTests.TestLMMissingRowsDropped;
+var T: TVMDataTable; M: TVMModel;
+begin
+  T.AddContinuous('x', [1, 2, NaN, 4, 5, 6]);
+  T.AddContinuous('y', [2, 4, 6, 8, 10, 12]);
+  M := FitLM(T, 'y ~ x');
+  AssertEquals('dropped', 1, M.NDropped);
+  AssertEquals('used', 5, M.N);
+  AssertEquals('slope', 2.0, M.Coef[1, 0], DblTol);
+end;
+
+procedure TVMStatsTests.TestModelBadInputRaises;
+begin
+  AssertException('rank', EVMStats, @Raise_RankDeficient);
+  AssertException('interaction', EVMStats, @Raise_Interaction);
+  AssertException('s() in LM', EVMStats, @Raise_SmoothInLM);
+  AssertException('binomial range', EVMStats, @Raise_BinomialRange);
+end;
+
+procedure TVMStatsTests.TestLogisticTwoByTwoTable;
+var T: TVMDataTable; M: TVMModel; G: array[0..19] of string; Y: array[0..19] of Double;
+    i: Integer; Dev: Double;
+begin
+  //group a: 3 of 10 are 1; group b: 6 of 10
+  for i := 0 to 19 do begin
+    if i < 10 then G[i] := 'a' else G[i] := 'b';
+    Y[i] := Ord((i < 3) or ((i >= 10) and (i < 16)));
+  end;
+  T.AddCategorical('g', G);
+  T.AddContinuous('y', Y);
+  M := FitGLM(T, 'y ~ g', famBinomial);
+  AssertTrue('converged', M.Converged);
+  AssertEquals('log odds of a', Ln(3 / 7), M.Coef[0, 0], 1e-7);
+  AssertEquals('log odds ratio', Ln((6 / 4) / (3 / 7)), M.Coef[1, 0], 1e-7);
+  AssertEquals('se of log odds ratio', Sqrt(1 / 3 + 1 / 7 + 1 / 6 + 1 / 4), M.StdErr[1, 0], 1e-6);
+  AssertEquals('fitted a', 0.3, M.Fitted[0, 0], 1e-8);
+  AssertEquals('fitted b', 0.6, M.Fitted[19, 0], 1e-8);
+  Dev := -2 * (3 * Ln(0.3) + 7 * Ln(0.7) + 6 * Ln(0.6) + 4 * Ln(0.4));
+  AssertEquals('deviance', Dev, M.Deviance, 1e-7);
+  AssertEquals('null deviance', -2 * (9 * Ln(0.45) + 11 * Ln(0.55)), M.NullDeviance, 1e-7);
+  AssertEquals('AIC', Dev + 4, M.AIC, 1e-7);
+  AssertEquals('scale fixed', 1.0, M.Scale, DblTol);
+  AssertEquals('p from the normal', NormalTwoSidedP(M.Stat[1, 0]), M.PValue[1, 0], 1e-12);
+end;
+
+procedure TVMStatsTests.TestBinomialProportionsMatchBinaryRows;
+var T, U: TVMDataTable; M, MU: TVMModel; XB, YB: array[0..39] of Double; d, i: Integer;
+const Succ: array[0..3] of Integer = (1, 3, 6, 9);
+begin
+  T.AddContinuous('x', [0, 1, 2, 3]);
+  T.AddContinuous('y', [0.1, 0.3, 0.6, 0.9]);
+  T.AddContinuous('trials', [10, 10, 10, 10]);
+  for d := 0 to 3 do
+    for i := 0 to 9 do begin
+      XB[d * 10 + i] := d;
+      YB[d * 10 + i] := Ord(i < Succ[d]);
+    end;
+  U.AddContinuous('x', XB);
+  U.AddContinuous('y', YB);
+  M := FitGLM(T, 'y ~ x', famBinomial, lnkDefault, 'trials');
+  MU := FitGLM(U, 'y ~ x', famBinomial);
+  AssertEquals('intercept', MU.Coef[0, 0], M.Coef[0, 0], 1e-7);
+  AssertEquals('slope', MU.Coef[1, 0], M.Coef[1, 0], 1e-7);
+  AssertEquals('se', MU.StdErr[1, 0], M.StdErr[1, 0], 1e-6);
+  AssertEquals('log-likelihood differs only by the binomial coefficients',
+    MU.LogLik + 2 * Ln(10) + Ln(120) + Ln(210), M.LogLik, 1e-6);
+end;
+
+procedure TVMStatsTests.TestPoissonFactorGivesGroupRates;
+var T: TVMDataTable; M: TVMModel;
+begin
+  T.AddCategorical('g', ['a', 'a', 'a', 'b', 'b', 'b']);
+  T.AddContinuous('y', [1, 2, 3, 4, 6, 8]);
+  M := FitGLM(T, 'y ~ g', famPoisson);
+  AssertTrue('converged', M.Converged);
+  AssertEquals('log mean of a', Ln(2), M.Coef[0, 0], 1e-7);
+  AssertEquals('log rate ratio', Ln(3), M.Coef[1, 0], 1e-7);
+  AssertEquals('se of log rate ratio', Sqrt(1 / 6 + 1 / 18), M.StdErr[1, 0], 1e-6);
+end;
+
+procedure TVMStatsTests.TestGammaFactorGivesGroupMeans;
+var T: TVMDataTable; M: TVMModel;
+begin
+  T.AddCategorical('g', ['a', 'a', 'a', 'b', 'b', 'b']);
+  T.AddContinuous('y', [1, 2, 3, 4, 6, 8]);
+  M := FitGLM(T, 'y ~ g', famGamma);
+  AssertEquals('log link by default', Ord(lnkLog), Ord(M.Link));
+  AssertEquals('log mean of a', Ln(2), M.Coef[0, 0], 1e-7);
+  AssertEquals('log ratio of means', Ln(3), M.Coef[1, 0], 1e-7);
+  AssertFalse('dispersion estimated', M.ScaleKnown);
+  M := FitGLM(T, 'y ~ g', famGamma, lnkInverse);
+  AssertEquals('inverse link: 1 / mean of a', 0.5, M.Coef[0, 0], 1e-7);
+end;
+
+procedure TVMStatsTests.TestGLMGaussianMatchesLM;
+var A, B: TVMModel;
+begin
+  A := FitLM(LineTable, 'y ~ x');
+  B := FitGLM(LineTable, 'y ~ x', famGaussian);
+  AssertEquals('slope', A.Coef[1, 0], B.Coef[1, 0], DblTol);
+  AssertEquals('se', A.StdErr[1, 0], B.StdErr[1, 0], DblTol);
+  AssertEquals('AIC', A.AIC, B.AIC, DblTol);
+end;
+
+procedure TVMStatsTests.TestPredictReproducesFittedAndFlagsUnknownLevel;
+var T, U: TVMDataTable; M: TVMModel; P, SE: TVMobj; i: Integer;
+begin
+  T.AddContinuous('x', [1, 2, 3, 4, 5, 6, 7, 8]);
+  T.AddCategorical('g', ['a', 'b', 'a', 'b', 'c', 'c', 'a', 'b']);
+  T.AddContinuous('y', [1.1, 3.2, 2.9, 5.1, 7.3, 8.1, 6.8, 9.2]);
+  M := FitLM(T, 'y ~ x + g');
+  P := Predict(M, T, SE);
+  for i := 0 to 7 do begin
+    AssertEquals('fitted', M.Fitted[i, 0], P[i, 0], DblTol);
+    AssertEquals('se^2 = s^2 h', M.Scale * M.Leverage[i, 0], Sqr(SE[i, 0]), DblTol);
+  end;
+  U.AddContinuous('x', [2, 3, NaN]);
+  U.AddCategorical('g', ['c', 'z', 'a']);
+  P := Predict(M, U);
+  AssertEquals('new row', M.Coef[0, 0] + 2 * M.Coef[1, 0] + M.Coef[3, 0], P[0, 0], DblTol);
+  AssertTrue('unknown level', IsNan(P[1, 0]));
+  AssertTrue('missing value', IsNan(P[2, 0]));
+end;
+
+function SineTable(N: Integer; Amp: Double): TVMDataTable;
+var XV, YV: array of Double; i: Integer;
+begin
+  Result := Default(TVMDataTable);
+  SetLength(XV, N);
+  SetLength(YV, N);
+  for i := 0 to N - 1 do begin
+    XV[i] := i / (N - 1);
+    YV[i] := Sin(2 * Pi * XV[i]) + Amp * StatsNoise(i);
+  end;
+  Result.AddContinuous('x', XV);
+  Result.AddContinuous('y', YV);
+end;
+
+procedure TVMStatsTests.TestGAMRecoversSmoothCurve;
+var T: TVMDataTable; M: TVMModel; X, F, SE, PX, PR: TVMobj; i: Integer; Err, SumF, SumY: Double;
+begin
+  T := SineTable(200, 0.2);
+  M := FitGAM(T, 'y ~ s(x)');
+  AssertTrue('converged', M.Converged);
+  AssertEquals('one smooth', 1, SmoothCount(M));
+  AssertEquals('name', 'x', SmoothName(M, 0));
+  AssertTrue('edf between a line and the full basis',
+    (SmoothTerm(M, 0).EDF > 3) and (SmoothTerm(M, 0).EDF < 9));
+  Err := 0; SumF := 0; SumY := 0;
+  for i := 0 to 199 do begin
+    Err := Max(Err, Abs(M.Fitted[i, 0] - Sin(2 * Pi * i / 199)));
+    SumF := SumF + M.Fitted[i, 0];
+    SumY := SumY + M.Y[i, 0];
+  end;
+  AssertTrue(Format('fit within 0.06 of the curve (%.4f)', [Err]), Err < 0.06);
+  AssertEquals('fitted mean = data mean', SumY, SumF, 1e-6);
+  AssertTrue('smooth is significant', SmoothTerm(M, 0).PValue < 1e-10);
+  //the curve on a grid is the fitted value less the intercept
+  SmoothCurve(M, 0, 200, X, F, SE);
+  for i := 0 to 199 do begin
+    AssertEquals('curve', M.Fitted[i, 0] - M.Coef[0, 0], F[i, 0], 1e-8);
+    AssertTrue('se positive', SE[i, 0] > 0);
+  end;
+  SmoothPartialResiduals(M, 0, PX, PR);
+  AssertEquals('partial residual = effect + residual',
+    M.Y[7, 0] - M.Coef[0, 0], PR[7, 0], 1e-8);
+  //the matrix overload gives the same model
+  AssertEquals('matrix overload', M.Deviance,
+    FitGAM(T.Numeric('x'), T.Numeric('y')).Deviance, 1e-8);
+end;
+
+procedure TVMStatsTests.TestGAMStraightLineShrinksToLinear;
+var T: TVMDataTable; G, L: TVMModel; XV, YV: array[0..119] of Double; i: Integer; Err: Double;
+begin
+  for i := 0 to 119 do begin
+    XV[i] := i / 119;
+    YV[i] := 2 + 3 * XV[i] + 0.2 * StatsNoise(i);
+  end;
+  T.AddContinuous('x', XV);
+  T.AddContinuous('y', YV);
+  G := FitGAM(T, 'y ~ s(x)');
+  L := FitLM(T, 'y ~ x');
+  AssertTrue(Format('penalised to about one degree of freedom (%.3f)', [SmoothTerm(G, 0).EDF]),
+    SmoothTerm(G, 0).EDF < 1.5);
+  Err := 0;
+  for i := 0 to 119 do Err := Max(Err, Abs(G.Fitted[i, 0] - L.Fitted[i, 0]));
+  AssertTrue(Format('close to the least-squares line (%.4f)', [Err]), Err < 0.02);
+end;
+
+procedure TVMStatsTests.TestGAMEdfIsSumOfLeverage;
+var T: TVMDataTable; M: TVMModel; i: Integer; SumH: Double; G: array of string;
+begin
+  T := SineTable(150, 0.3);
+  SetLength(G, 150);
+  for i := 0 to 149 do
+    if i mod 3 = 0 then G[i] := 'p' else G[i] := 'q';
+  T.AddCategorical('g', G);
+  M := FitGAM(T, 'y ~ g + s(x, k=8)');
+  AssertEquals('k', 8, SmoothTerm(M, 0).K);
+  AssertEquals('P', 2 + 7, M.P);
+  SumH := 0;
+  for i := 0 to 149 do SumH := SumH + M.Leverage[i, 0];
+  AssertEquals('trace of the hat matrix', M.EDF, SumH, 1e-6);
+  AssertEquals('parametric + smooth', 2 + SmoothTerm(M, 0).EDF, M.EDF, 1e-6);
+  AssertEquals('residual df', 150 - M.EDF, M.DFResidual, 1e-9);
+end;
+
+procedure TVMStatsTests.TestGAMBinomialConverges;
+var T: TVMDataTable; M: TVMModel; XV, YV: array[0..399] of Double; i: Integer;
+    Pr, AUC: Double; FPR, TPR: TVMobj;
+begin
+  for i := 0 to 399 do begin
+    XV[i] := i / 399;
+    Pr := 1 / (1 + Exp(-3 * Sin(2 * Pi * XV[i])));
+    YV[i] := Ord(StatsNoise(i) + 0.5 < Pr);
+  end;
+  T.AddContinuous('x', XV);
+  T.AddContinuous('y', YV);
+  M := FitGAM(T, 'y ~ s(x)', famBinomial);
+  AssertTrue('converged', M.Converged);
+  AssertTrue('deviance reduced', M.Deviance < 0.8 * M.NullDeviance);
+  for i := 0 to 399 do
+    AssertTrue('a probability', (M.Fitted[i, 0] > 0) and (M.Fitted[i, 0] < 1));
+  //the fitted probability follows the true one: high near x = 0.25, low near 0.75
+  AssertTrue('peak', M.Fitted[100, 0] > 0.8);
+  AssertTrue('trough', M.Fitted[300, 0] < 0.2);
+  AUC := ROCCurve(M, FPR, TPR);
+  AssertTrue('discriminates', AUC > 0.8);
+end;
+
+procedure TVMStatsTests.TestLoessReproducesPolynomial;
+var X, Y: TVMobj; L: TVMLoess; i: Integer;
+begin
+  X := TVMobj.Create(30, 1);
+  Y := TVMobj.Create(30, 1);
+  for i := 0 to 29 do begin
+    X[i, 0] := i + 0.4 * StatsNoise(i);       //uneven spacing
+    Y[i, 0] := 1 + 2 * X[i, 0] - 0.5 * Sqr(X[i, 0]);
+  end;
+  //a local quadratic fit reproduces a quadratic exactly
+  L := FitLoess(X, Y, 0.5, 2);
+  for i := 0 to 29 do AssertEquals('quadratic', Y[i, 0], L.Fitted[i, 0], 1e-6);
+  for i := 0 to 29 do Y[i, 0] := 3 - 2 * X[i, 0];
+  L := FitLoess(X, Y, 0.4, 1);
+  for i := 0 to 29 do AssertEquals('line', Y[i, 0], L.Fitted[i, 0], 1e-8);
+  AssertEquals('order kept', X[5, 0], L.X[5, 0], DblTol);
+  for i := 0 to 29 do Y[i, 0] := 7;
+  L := FitLoess(X, Y, 0.3, 0);
+  AssertEquals('constant', 7.0, L.Fitted[11, 0], DblTol);
+  AssertTrue('equivalent parameters', (L.ENP > 1) and (L.ENP < 30));
+end;
+
+procedure TVMStatsTests.TestLoessPredictMatchesFitted;
+var T: TVMDataTable; L: TVMLoess; P, SE, X0: TVMobj; i: Integer;
+begin
+  T := SineTable(80, 0.3);
+  L := FitLoess(T, 'y', 'x', 0.4, 2);
+  P := Predict(L, L.X, SE);
+  for i := 0 to 79 do begin
+    AssertEquals('predict at the data', L.Fitted[i, 0], P[i, 0], 1e-10);
+    AssertEquals('se', L.StdErr[i, 0], SE[i, 0], 1e-10);
+    AssertEquals('residual', L.Y[i, 0] - L.Fitted[i, 0], L.Residuals[i, 0], 1e-12);
+  end;
+  AssertTrue('sigma near the noise sd', (L.Sigma > 0.05) and (L.Sigma < 0.15));
+  X0 := ColOf([0.25, 0.75]);
+  P := Predict(L, X0);
+  AssertEquals('near the peak', 1.0, P[0, 0], 0.1);
+  AssertEquals('near the trough', -1.0, P[1, 0], 0.1);
+end;
+
+procedure TVMStatsTests.TestLoessRobustIgnoresOutlier;
+var X, Y: TVMobj; Plain, Robust: TVMLoess; i: Integer;
+begin
+  X := TVMobj.Create(40, 1);
+  Y := TVMobj.Create(40, 1);
+  for i := 0 to 39 do begin
+    X[i, 0] := i;
+    Y[i, 0] := 2 * i;
+  end;
+  Y[20, 0] := 2 * 20 + 50;
+  Plain := FitLoess(X, Y, 0.5, 1);
+  Robust := FitLoess(X, Y, 0.5, 1, 4);
+  AssertTrue('pulled by the outlier', Abs(Plain.Fitted[20, 0] - 40) > 1);
+  AssertEquals('outlier discarded', 0.0, Robust.RobustWeights[20, 0], DblTol);
+  for i := 0 to 39 do
+    if i <> 20 then AssertEquals('the line', 2.0 * i, Robust.Fitted[i, 0], 1e-6);
+  AssertEquals('at the outlier too', 40.0, Robust.Fitted[20, 0], 1e-6);
+end;
+
+procedure TVMStatsTests.TestQQNormalAndLine;
+var Th, Sm: TVMobj; A, B: Double; i: Integer;
+begin
+  QQNormal(ColOf([3, 1, NaN, 2, 5, 4]), Th, Sm);
+  AssertEquals('NaN skipped', 5, Th.Rows);
+  for i := 0 to 4 do AssertEquals('sorted sample', i + 1.0, Sm[i, 0], DblTol);
+  AssertEquals('middle quantile', 0.0, Th[2, 0], 1e-12);
+  AssertEquals('symmetric', -Th[4, 0], Th[0, 0], 1e-12);
+  //ppoints with a = 3/8 for n <= 10: (1 - 3/8) / (5 + 1 - 6/8) = 5/42. As a ratio of
+  //integers, because FPC would fold 0.625 / 5.25 in single precision.
+  AssertEquals('first position', NormalQuantile(5 / 42), Th[0, 0], 1e-12);
+  QQLine(Th, Sm, A, B);
+  AssertEquals('slope through the quartiles', 2 / (2 * NormalQuantile(0.75)), B, 1e-9);
+  AssertEquals('intercept', 3.0, A, 1e-9);
+end;
+
+procedure TVMStatsTests.TestHistogramCountsEverything;
+var C, N: TVMobj; W, Total: Double; i: Integer; V: TVMobj;
+begin
+  V := TVMobj.Create(10, 1);
+  for i := 0 to 9 do V[i, 0] := i;
+  Histogram(V, 5, C, N, W);
+  AssertEquals('width', 1.8, W, DblTol);
+  AssertEquals('first centre', 0.9, C[0, 0], DblTol);
+  for i := 0 to 4 do AssertEquals('two a bin', 2.0, N[i, 0], DblTol);
+  V := TVMobj.Create(500, 1);
+  for i := 0 to 499 do V[i, 0] := NormalQuantile((i + 0.5) / 500);
+  Histogram(V, 0, C, N, W);
+  Total := 0;
+  for i := 0 to N.Rows - 1 do Total := Total + N[i, 0];
+  AssertEquals('every value counted', 500.0, Total, DblTol);
+  AssertTrue('a sensible number of bins', (N.Rows >= 5) and (N.Rows <= 100));
+end;
+
+procedure TVMStatsTests.TestROCKnownArea;
+var FPR, TPR: TVMobj; AUC: Double;
+begin
+  //pairs of a 1 and a 0: three ordered correctly, one tied -> 3.5 / 4
+  AUC := ROCCurve(ColOf([0.9, 0.8, 0.8, 0.1]), ColOf([1, 1, 0, 0]), FPR, TPR);
+  AssertEquals('area', 0.875, AUC, DblTol);
+  AssertEquals('starts at the origin', 0.0, FPR[0, 0] + TPR[0, 0], DblTol);
+  AssertEquals('ends at (1,1)', 2.0, FPR[FPR.Rows - 1, 0] + TPR[TPR.Rows - 1, 0], DblTol);
+  AssertEquals('one point per distinct score, and the origin', 4, FPR.Rows);
+  AUC := ROCCurve(ColOf([0.9, 0.7, 0.3, 0.2]), ColOf([1, 1, 0, 0]), FPR, TPR);
+  AssertEquals('perfect', 1.0, AUC, DblTol);
+  AUC := ROCCurve(ColOf([0.1, 0.2, 0.8, 0.9]), ColOf([1, 1, 0, 0]), FPR, TPR);
+  AssertEquals('perfectly wrong', 0.0, AUC, DblTol);
+end;
+
 initialization
   RegisterTest(TVMobjTests);
   RegisterTest(TVMobjSTests);
@@ -5366,6 +6200,8 @@ initialization
   RegisterTest(TVMobjCTests);
   RegisterTest(TVMobjITests);
   RegisterTest(TPolynomialTests);
+  RegisterTest(TVMDataTests);
+  RegisterTest(TVMStatsTests);
   {$IFDEF HAVE_OPENCL}
   RegisterTest(TVMobjCLTests);
   {$ENDIF}

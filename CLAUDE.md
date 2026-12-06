@@ -9,7 +9,10 @@ wrap Intel MKL (BLAS/LAPACK/VSL) and Intel IPP for linear algebra. It is
 explicitly inspired by the Dew MtxVec library for FPC, but — unlike Dew —
 does not distinguish matrix and vector types: a vector is just an (N,1) or
 (1,N) matrix. There are four parallel "flavors" of the same object model for
-real/complex × double/single precision (see Architecture below), plus five
+real/complex × double/single precision (see Architecture below), plus
+`newVMData.pas` and `newVMstats.pas` (a data table of continuous and
+categorical columns, and statistical models over it - LM, GLM, GAM,
+loess), and five
 further non-duplicated companion units: `newVMI.pas`, providing an integer
 array/matrix type for index operations (pivot vectors, index lists) on the
 other four; `newPolymath.pas`, a polynomial type with a least-squares
@@ -1096,6 +1099,94 @@ matrix raises `EMathError`.
   so "no LAPACKE, not PUREPASCAL" fails to compile with "Identifier not
   found PurePascalLU". The configure tool can never emit that pair (no
   MKL/ArmPL always sets `PUREPASCAL` too), so it only bites a hand edit.
+
+### `newVMData.pas` (`TVMDataTable`) and `newVMstats.pas` (statistical models)
+
+Added 2026-12-06. Two more companion units, double precision only, with
+no backend gating of their own: they call nothing but `newVM.pas`'s
+public interface, so they build wherever it does.
+
+**`newVMData.pas`** - `TVMDataTable`, a data-frame: named columns of equal
+length, each **continuous** (`Double`, `NaN` = missing) or **categorical**
+(an integer code per row into the column's own level labels, -1 =
+missing). A record over dynamic arrays like `TVMobj`, so assignment
+aliases; `Clone` copies. It has no plain fields (the row count is the
+first column's length), so a local needs no constructor.
+
+- `LoadCSV`/`FromCSVText`: RFC 4180 (quotes, doubled quotes, delimiters
+  and line breaks in quotes, CRLF, UTF-8 BOM). The delimiter is detected
+  from the first line (comma, semicolon, tab). A column is continuous
+  when every non-missing cell parses as a number, else categorical with
+  **sorted** levels. Missing: empty, `NA`, `N/A`, `NaN`, `null`. A column
+  of integer codes loads as continuous - call `AsCategorical` on it.
+- Out: `Numeric(name)` is an `(N,1)` `TVMobj`, `Codes(name)` an `(N,1)`
+  `TVMobjI`. Rows: `SelectRows(mask)` takes what `Find` returns;
+  `CompleteCases`, `SortBy`, `RowsWhere`. `DesignMatrix` does treatment
+  coding. `Relevel` sets the reference level.
+- Errors: index/shape errors assert; anything that depends on the data or
+  the file raises `EVMData`.
+
+**`newVMstats.pas`** - `FitLM`, `FitGLM` (Gaussian, binomial, Poisson,
+gamma; identity/log/logit/inverse), `FitGAM` and `FitLoess`. The first
+three take a table and a formula, `'y ~ x + group + s(z) + s(w, k=15)'`
+(`.` = every other column, `- 1` drops the intercept, no interactions;
+column names may contain spaces but not `+` or `-`), or matrices, and
+return one record type, `TVMModel`. `Summary`, `Residuals`,
+`CooksDistance`, `Predict`, `SmoothCurve`, `ROCCurve`; also sample
+statistics (`SampleMean` .. `SampleCor`, so named because `Math.Mean`
+would hide a `Mean` here depending on `uses` order), `QQNormal`,
+`Histogram`, and the normal/t/chi-squared/F distributions.
+
+- **One engine** (`FitEngine`) does LM, GLM and GAM. Each IRLS step is a
+  Householder QR of `sqrt(W) X`, written in plain Pascal (`HouseQR`):
+  newVM binds no LAPACKE QR that returns R, and this way it is the same
+  on every backend. The n x p problem is reduced to the p x p `R0`, and
+  the penalties go underneath as extra rows for a second, small QR.
+- **Smooths** are P-splines: cubic B-splines on K equally spaced knots, a
+  second-difference penalty, and a sum-to-zero constraint absorbed with
+  a Householder reflector (`HouseV`, kept in the term for prediction).
+  A smooth is constant outside its data's range.
+- **Smoothing parameters** by the generalised Fellner-Schall update
+  (Wood & Fasiolo 2017), one per IRLS step: `lambda <- phi (rank -
+  lambda tr(V S)) / (b'Sb)`. It maximises REML. Each penalty is first
+  scaled to its block of X'X, so the reported `Lambda` is on that scale.
+- **Checked** against independent numpy/scipy code (scratch, not in the
+  repo): LM, weighted LM, logistic and Poisson coefficients and standard
+  errors to 1e-11; loess (direct, and robust) to 3e-11; the Gaussian
+  GAM's two smoothing parameters and edf against a Nelder-Mead
+  maximisation of the REML criterion to 7 digits.
+- **The standard errors were one IRLS step behind** at first (4e-6 out
+  in a test against binary-row data): R held the weights of the step
+  before convergence. `FitEngine` now refactorises at the solution.
+- **The smooth-term test** is a Wald statistic on the covariance of the
+  fitted function `Xj b` (through the Cholesky factor of `Xj'Xj`), its
+  inverse cut to rank `round(edf)`. Cutting in coefficient space instead
+  kept the wiggly directions and dropped the trend: respiratory rate in
+  the A&E data came out at p = 0.63 beside z = 12 in the logistic model.
+  It is approximate, and simpler than mgcv's.
+- `JacobiEig` needs `Theta^2` guarded: FPC traps the overflow.
+- **Loess** is one predictor, fitted directly at each point (no kd-tree
+  interpolation, so it matches R's `surface = "direct"`), degree 0-2,
+  tricube, optional bisquare robustness iterations. `ENP` is tr(L) and
+  `Sigma` uses R's one-delta, `n - 2 tr(L) + tr(LL')`.
+- FPC trap met in the tests: `0.625 / 5.25` is folded in **single**
+  precision, since both literals are exact singles (1.5e-8 out). Write
+  such a constant as a ratio of integers.
+
+**`Graphs/uVMStatPlots.pas`** draws the modelling plots on a `TVMPlot2D`:
+residuals vs fitted, normal Q-Q, scale-location, residuals vs leverage,
+Cook's distance, residual histogram, observed vs fitted, a GAM smooth
+with its band, loess with its band, ROC. It is apart from `newVMstats`
+so the statistics need neither the LCL nor OpenGL. For it, `TVMPlot2D`
+gained **`SetSeriesData(Index, X, Y)`**: one series' own X and Y in bulk,
+leaving the others alone (`SetData` shares one X; `PlotXY` refits the
+bounds per point).
+
+**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (24) in
+`newVMTests.pas`, every expected value a closed form or an identity
+(group means, a 2x2 table's log odds ratio and its standard error, a
+polynomial a local fit must reproduce, leverages summing to the edf).
+365/365 with all libraries; not run with `PUREPASCAL` forced on.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 
@@ -3130,6 +3221,32 @@ packages. Compiled binaries and each demo's own `lib/` output are
     `--colour=<0..5>`, `--domain=<0..7>`, `--cvd=<0|1>`, `--areas=<list>`,
     `--drive=<0..11>`, `--speeds=<0..2>`, `--weighting=<0..2>`, `--medians`, `--quarters`,
     `--ambulance`.
+- **`AandE`** (added 2026-12-06) — `newVMData`/`newVMstats`/
+  `uVMStatPlots` on a table of 4,002 A&E patients: a logistic regression
+  and a GAM of death on sex, conscious level, respiratory rate, heart
+  rate and blood pressure. Everything is created in code (`uaemain.pas`;
+  the `.lfm` holds only the form). Left: model choice, the summary memo.
+  Right, three tabs of `TVMPlot2D`s: the four diagnostics; the ROC curve
+  and each smooth; calibration, Cook's distance and residual histogram.
+  - **The data are not in the repository** (patient records). It reads
+    `~/data/stats data/a_and_e_data.csv`, or `--data=<file>`, or Open.
+    `Patient ID` is mostly `***` (an Excel column too narrow) and unused.
+    The file spells it `Resiratory Rate`; the demo renames the column.
+  - **Outcome 1 is death** (confirmed by the user; the file doesn't
+    say). Every patient with a blood pressure of 0 has it, and its rate
+    rises from 21 % at conscious level 4 to 60 % at level 1.
+  - Two heart rates (609, 809) are slips; a check box, on by default,
+    leaves out rates over 300. With them in, the heart rate smooth's
+    knots span a range with no patients and it shrinks to a line.
+  - **Results** (4,000 rows): logistic deviance 4455.0, AIC 4471.0, ROC
+    area 0.737; GAM deviance 4372.5, AIC 4401.1, edf 14.3, ROC area
+    0.747, fitted in about 0.2 s. Respiratory rate (edf 3.7) and blood
+    pressure (edf 3.8) are clearly non-linear: risk rises with
+    respiratory rate up to about 40 and with blood pressure falling
+    below about 120. Heart rate and sex add nothing in either model.
+  - `--snapshot=<prefix>` saves every plot of both models and the
+    window, prints both summaries and exits; `--model=<0|1>`.
+    Build with `--ws=gtk2`.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),
   shown on two `TVMPlot2D` components stacked in one form, the fit above

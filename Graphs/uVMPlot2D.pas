@@ -345,6 +345,11 @@ type
     // all-at-once TVMobj vectors. See the header comment and
     // RecomputeBounds' own comment for the full contract.
     procedure PlotXY(X, Y: Double; PlotLine: Integer);
+    // Replaces series Index alone with its own X and Y vectors (row or
+    // column, equal length), leaving every other series as it is - the
+    // bulk form of PlotXY, for series on different grids (points and a
+    // fitted curve, say) without one bounds refit per point.
+    procedure SetSeriesData(Index: Integer; const X, Y: TVMobj);
     { Drops every series - SetData deliberately never shrinks the series
       count (so it can't un-render a series PlotXY populated), so a caller
       that re-plots a VARYING number of series must call this first, or a
@@ -1379,6 +1384,41 @@ end;
 // appends to whatever's already there, regardless of which method put it
 // there, except - via EnsureUserDataStarted - the very first real call
 // this component has ever received.
+procedure TVMPlot2D.SetSeriesData(Index: Integer; const X, Y: TVMobj);
+var
+  n, i: Integer;
+  OldXTicks, OldYTicks: TVMPlotDoubleArray;
+  XP, YP: PDouble;
+begin
+  assert((Index >= 0) and (Index < VMPlotMaxSeries),
+    s + 'SetSeriesData : Index out of range');
+  assert(((X.Rows = 1) or (X.Cols = 1)) and ((Y.Rows = 1) or (Y.Cols = 1)),
+    s + 'SetSeriesData : X and Y must be vectors');
+  n := X.Rows * X.Cols;
+  assert(Y.Rows * Y.Cols = n, s + 'SetSeriesData : X and Y must be the same length');
+  EnsureUserDataStarted;
+  XP := X.DataPtr;
+  YP := Y.DataPtr;
+  SetLength(FXData[Index], n);
+  SetLength(FYData[Index], n);
+  for i := 0 to n - 1 do begin
+    FXData[Index][i] := XP[i];
+    FYData[Index][i] := YP[i];
+  end;
+  SetLength(FWLo[Index], 0); SetLength(FWBoxLo[Index], 0);
+  SetLength(FWBoxHi[Index], 0); SetLength(FWHi[Index], 0);
+  if Index + 1 > FSeriesCount then FSeriesCount := Index + 1;
+
+  OldXTicks := FXTicks;
+  OldYTicks := FYTicks;
+  RecomputeBounds;
+
+  FHasData := True;
+  if TicksChanged(OldXTicks, FXTicks) or TicksChanged(OldYTicks, FYTicks) then
+    InvalidateTextures;
+  Invalidate;
+end;
+
 procedure TVMPlot2D.PlotXY(X, Y: Double; PlotLine: Integer);
 var
   n: Integer;
