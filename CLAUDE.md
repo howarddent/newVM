@@ -3475,7 +3475,8 @@ packages. Compiled binaries and each demo's own `lib/` output are
   bin cutpoints for conscious level, respiratory rate and blood pressure
   in the A&E data: a port of the user's R function `calcbins(response,
   explan, df = 5)`, which used the `gam` package. The unit's header has
-  the algorithm. `CalcBins` is in the demo unit, not in newVMstats.
+  the algorithm. `CalcBins` is in `uaebins.pas` beside it (no form, so
+  `a&e score` uses it too), not in newVMstats.
   - **Algorithm**: rows sorted by x; `Outcome ~ s(x)` binomial;
     `dstar[i+1] = (mu[i+1] - mu[i])^2 / v[i]`, `d = dstar^(1/3)`; the
     number of bins is `(1/6)^(1/3) sum d`; a new bin starts each time
@@ -3501,6 +3502,34 @@ packages. Compiled binaries and each demo's own `lib/` output are
     variance: 2, 8 (16, 21, 24, 27, 30, 35, 50) and 11 bins.
   - `--snapshot=<prefix>`, `--k=<basis size>`, `--var=<0|1>`. Build with
     `--ws=gtk2`.
+- **`a&e score`** (added 2026-12-06; project `AandEScore`;
+  `uaescore.pas` the arithmetic, `uaescoremain.pas` the form) — a points
+  score for the risk of death from the `a&e cutpoints` bins, tested on
+  rows held back. It reaches `uaebins.pas` through `OtherUnitFiles`
+  (`../a&amp;e cutpoints` in the `.lpi`).
+  - **How**: `DeriveBins` (CalcBins per predictor); `DerivePoints`, a
+    logistic regression on the three sets of bins as factors, each bin's
+    log odds against its predictor's lowest-risk bin divided by the size
+    of a point (default 0.35, odds x 1.42) and rounded; `ScoreOf`;
+    `ScoreRisk`, `Outcome ~ Score`. Adjacent bins with the same points
+    print as one band.
+  - **The score** (all 4,002 rows, 0-11): conscious level 1-3: 3;
+    respiratory rate under 20: 0, 20-21: 1, 22-24: 2, 25-29: 3, 30-47:
+    4, 48+: 2; blood pressure 121+: 0, 106-120: 1, 85-105: 2, 64-84: 3,
+    under 64: 4. logit(risk) = -2.210 + 0.353 score. Bands: 0-2 12.8 %
+    died, 3-5 31.8 %, 6+ 57.6 %. ROC area 0.739 (unrounded 0.743, GAM
+    with smooths 0.747).
+  - **100 splits** (`--seed=1000`; bins, points and risk equation all
+    from the training rows, 24 s): test ROC area 0.735 (SD 0.012)
+    against 0.742 on the training rows, 0.738 unrounded, 0.744 GAM,
+    0.736 logistic with the predictors linear; calibration slope 0.96,
+    Brier 0.188.
+  - **Doubtful points**: 48+ breaths scoring 2 rests on 36 patients;
+    low respiratory rates get no band of their own; scores 0 and 1 are
+    not in order (10.3 %, 8.9 %).
+  - `--snapshot=<prefix>` (runs the splits first), `--point=<log odds>`,
+    `--repeats=<n>`, `--seed=<n>` (without it the splits are new each
+    time). Build with `--ws=gtk2`.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),
   shown on two `TVMPlot2D` components stacked in one form, the fit above
