@@ -1129,14 +1129,25 @@ first column's length), so a local needs no constructor.
 **`newVMstats.pas`** - `FitLM`, `FitGLM` (Gaussian, binomial, Poisson,
 gamma; identity/log/logit/inverse), `FitGAM` and `FitLoess`. The first
 three take a table and a formula, `'y ~ x + group + s(z) + s(w, k=15)'`
-(`.` = every other column, `- 1` drops the intercept, no interactions;
-column names may contain spaces but not `+` or `-`), or matrices, and
+(`.` = every other column, `- 1` drops the intercept; column names may
+contain spaces but not `+ - : * ^`), or matrices, and
 return one record type, `TVMModel`. `Summary`, `Residuals`,
 `CooksDistance`, `Predict`, `SmoothCurve`, `ROCCurve`; also sample
 statistics (`SampleMean` .. `SampleCor`, so named because `Math.Mean`
 would hide a `Mean` here depending on `uses` order), `QQNormal`,
 `Histogram`, and the normal/t/chi-squared/F distributions.
 
+- **Interactions** (added 2026-12-06): `a:b` is the product of two or
+  more columns' design columns (`tkInteraction`), and `a*b` expands to
+  `a + b + a:b`, for any number of operands. Terms are fitted lowest
+  order first, otherwise as written. A factor in an interaction is
+  treatment-coded when the term without it is in the model and gets a
+  column for every level otherwise (R's rule): `g*x` gives a slope and
+  its differences, `g + g:x` a slope for each group. Coefficients are
+  named `gb:x`; the first variable varies fastest. No smooths in an
+  interaction, and no `^`. `y ~ a:b` alone, or a factor combination
+  with no rows, is rank deficient and raises, where R would drop a
+  column.
 - **One engine** (`FitEngine`) does LM, GLM and GAM. Each IRLS step is a
   Householder QR of `sqrt(W) X`, written in plain Pascal (`HouseQR`):
   newVM binds no LAPACKE QR that returns R, and this way it is the same
@@ -1182,11 +1193,11 @@ gained **`SetSeriesData(Index, X, Y)`**: one series' own X and Y in bulk,
 leaving the others alone (`SetData` shares one X; `PlotXY` refits the
 bounds per point).
 
-**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (24) in
+**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (29) in
 `newVMTests.pas`, every expected value a closed form or an identity
 (group means, a 2x2 table's log odds ratio and its standard error, a
 polynomial a local fit must reproduce, leverages summing to the edf).
-365/365 with all libraries; not run with `PUREPASCAL` forced on.
+371/371 with all libraries; not run with `PUREPASCAL` forced on.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 

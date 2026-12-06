@@ -684,6 +684,9 @@ type
     procedure Raise_Interaction;
     procedure Raise_SmoothInLM;
     procedure Raise_BinomialRange;
+    procedure Raise_SmoothInInteraction;
+    procedure Raise_InteractionTwice;
+    procedure Raise_Power;
   published
     procedure TestDistributionsKnownValues;
     procedure TestSampleStatistics;
@@ -693,6 +696,11 @@ type
     procedure TestLMWeightsMatchRepeatedRows;
     procedure TestLMMissingRowsDropped;
     procedure TestModelBadInputRaises;
+    procedure TestInteractionFactorByContinuous;
+    procedure TestInteractionNestedSlopes;
+    procedure TestInteractionTwoFactorsCellMeans;
+    procedure TestInteractionContinuousAndThreeWay;
+    procedure TestInteractionPredictAndLogistic;
     procedure TestLogisticTwoByTwoTable;
     procedure TestBinomialProportionsMatchBinaryRows;
     procedure TestPoissonFactorGivesGroupRates;
@@ -5747,6 +5755,168 @@ begin
   FitGLM(LineTable, 'y ~ x', famBinomial);
 end;
 
+procedure TVMStatsTests.Raise_SmoothInInteraction;
+begin
+  FitGAM(LineTable, 'y ~ s(x):x');
+end;
+
+procedure TVMStatsTests.Raise_InteractionTwice;
+var T: TVMDataTable;
+begin
+  T := LineTable;
+  T.AddContinuous('z', [1, 0, 2, 1, 3]);
+  FitLM(T, 'y ~ x:z + z:x');
+end;
+
+procedure TVMStatsTests.Raise_Power;
+begin
+  FitLM(LineTable, 'y ~ x^2');
+end;
+
+{ Two groups on their own lines: a is y = 1 + 2x, b is y = 3 - x }
+function TwoLinesTable: TVMDataTable;
+begin
+  Result := Default(TVMDataTable);
+  Result.AddCategorical('g', ['a', 'a', 'a', 'a', 'b', 'b', 'b', 'b']);
+  Result.AddContinuous('x', [0, 1, 2, 4, 0, 1, 3, 5]);
+  Result.AddContinuous('y', [1, 3, 5, 9, 3, 2, 0, -2]);
+end;
+
+procedure TVMStatsTests.TestInteractionFactorByContinuous;
+var M, M2: TVMModel; i: Integer;
+begin
+  M := FitLM(TwoLinesTable, 'y ~ g*x');
+  AssertEquals('P', 4, M.P);
+  AssertEquals('gb', M.CoefNames[1]);
+  AssertEquals('x', M.CoefNames[2]);
+  AssertEquals('gb:x', M.CoefNames[3]);
+  AssertEquals('intercept of a', 1.0, M.Coef[0, 0], DblTol);
+  AssertEquals('b - a at x = 0', 2.0, M.Coef[1, 0], DblTol);
+  AssertEquals('slope of a', 2.0, M.Coef[2, 0], DblTol);
+  AssertEquals('difference of slopes', -3.0, M.Coef[3, 0], DblTol);
+  AssertEquals('exact', 0.0, M.Deviance, DblTol);
+  //a*b is a + b + a:b, in any order; terms come out lowest order first
+  M2 := FitLM(TwoLinesTable, 'y ~ g:x + x + g');
+  AssertEquals('x:gb names follow the order written', 'gb:x', M2.CoefNames[3]);
+  AssertEquals('x first', 'x', M2.CoefNames[1]);
+  AssertEquals('same slope difference', -3.0, M2.Coef[3, 0], DblTol);
+  //a term the '*' repeats is not an error
+  M2 := FitLM(TwoLinesTable, 'y ~ g + g*x');
+  AssertEquals('P', 4, M2.P);
+  for i := 0 to 3 do AssertEquals('same model', M.Coef[i, 0], M2.Coef[i, 0], DblTol);
+end;
+
+procedure TVMStatsTests.TestInteractionNestedSlopes;
+var M: TVMModel;
+begin
+  //without x itself, the factor has a column for every level: a slope for each group
+  M := FitLM(TwoLinesTable, 'y ~ g + g:x');
+  AssertEquals('P', 4, M.P);
+  AssertEquals('ga:x', M.CoefNames[2]);
+  AssertEquals('gb:x', M.CoefNames[3]);
+  AssertEquals('slope of a', 2.0, M.Coef[2, 0], DblTol);
+  AssertEquals('slope of b', -1.0, M.Coef[3, 0], DblTol);
+  AssertEquals('b - a at x = 0', 2.0, M.Coef[1, 0], DblTol);
+  //no intercept either: an intercept and a slope for each group
+  M := FitLM(TwoLinesTable, 'y ~ g + g:x - 1');
+  AssertEquals('ga', M.CoefNames[0]);
+  AssertEquals('intercept of b', 3.0, M.Coef[1, 0], DblTol);
+  AssertEquals('slope of b', -1.0, M.Coef[3, 0], DblTol);
+end;
+
+procedure TVMStatsTests.TestInteractionTwoFactorsCellMeans;
+var T: TVMDataTable; M: TVMModel;
+begin
+  //cell means: (p,u) 1, (q,u) 4, (p,v) 6, (q,v) 15; (r,u) 2, (r,v) 3
+  T.AddCategorical('a', ['p', 'p', 'q', 'q', 'p', 'p', 'q', 'q', 'r', 'r', 'r', 'r']);
+  T.AddCategorical('b', ['u', 'u', 'u', 'u', 'v', 'v', 'v', 'v', 'u', 'u', 'v', 'v']);
+  T.AddContinuous('y', [0, 2, 3, 5, 5, 7, 14, 16, 1, 3, 2, 4]);
+  M := FitLM(T, 'y ~ a*b');
+  AssertEquals('P', 6, M.P);
+  AssertEquals('aq:bv', M.CoefNames[4]);
+  AssertEquals('ar:bv', M.CoefNames[5]);
+  AssertEquals('reference cell', 1.0, M.Coef[0, 0], DblTol);
+  AssertEquals('aq', 3.0, M.Coef[1, 0], DblTol);
+  AssertEquals('ar', 1.0, M.Coef[2, 0], DblTol);
+  AssertEquals('bv', 5.0, M.Coef[3, 0], DblTol);
+  AssertEquals('aq:bv = 15 - 4 - 6 + 1', 6.0, M.Coef[4, 0], DblTol);
+  AssertEquals('ar:bv = 3 - 2 - 6 + 1', -4.0, M.Coef[5, 0], DblTol);
+  AssertEquals('fitted is the cell mean', 15.0, M.Fitted[6, 0], DblTol);
+  //b within a: one b effect for each level of a
+  M := FitLM(T, 'y ~ a + a:b');
+  AssertEquals('ap:bv', M.CoefNames[3]);
+  AssertEquals('v - u in p', 5.0, M.Coef[3, 0], DblTol);
+  AssertEquals('v - u in q', 11.0, M.Coef[4, 0], DblTol);
+  AssertEquals('v - u in r', 1.0, M.Coef[5, 0], DblTol);
+end;
+
+procedure TVMStatsTests.TestInteractionContinuousAndThreeWay;
+var T: TVMDataTable; M: TVMModel; X1, X2, X3, Y: array[0..11] of Double; i: Integer;
+begin
+  for i := 0 to 11 do begin
+    X1[i] := i mod 4;
+    X2[i] := (i * 5) mod 7;
+    X3[i] := Sqr(i mod 3) - 1;
+    Y[i] := 1 + 2 * X1[i] + 3 * X2[i] + 0.5 * X1[i] * X2[i];
+  end;
+  T.AddContinuous('x1', X1);
+  T.AddContinuous('x2', X2);
+  T.AddContinuous('x3', X3);
+  T.AddContinuous('y', Y);
+  M := FitLM(T, 'y ~ x1*x2');
+  AssertEquals('x1:x2', M.CoefNames[3]);
+  AssertEquals('x1', 2.0, M.Coef[1, 0], DblTol);
+  AssertEquals('x2', 3.0, M.Coef[2, 0], DblTol);
+  AssertEquals('product', 0.5, M.Coef[3, 0], DblTol);
+  //three operands: 3 main effects, 3 pairs and the triple, in that order
+  for i := 0 to 11 do
+    Y[i] := Y[i] - X3[i] + 0.25 * X1[i] * X2[i] * X3[i];
+  T.DropColumn('y');
+  T.AddContinuous('y', Y);
+  M := FitLM(T, 'y ~ x1*x2*x3');
+  AssertEquals('P', 8, M.P);
+  AssertEquals('x3', M.CoefNames[3]);
+  AssertEquals('x1:x2', M.CoefNames[4]);
+  AssertEquals('x2:x3', M.CoefNames[6]);
+  AssertEquals('x1:x2:x3', M.CoefNames[7]);
+  AssertEquals('x3', -1.0, M.Coef[3, 0], 1e-7);
+  AssertEquals('x1:x2', 0.5, M.Coef[4, 0], 1e-7);
+  AssertEquals('x1:x3', 0.0, M.Coef[5, 0], 1e-7);
+  AssertEquals('triple', 0.25, M.Coef[7, 0], 1e-7);
+end;
+
+procedure TVMStatsTests.TestInteractionPredictAndLogistic;
+var T, U: TVMDataTable; M: TVMModel; P: TVMobj; i: Integer;
+    G, H: array[0..39] of string; Y: array[0..39] of Double;
+const Ones: array[0..3] of Integer = (2, 5, 4, 9);   //of 10, in cells (a,u) (b,u) (a,v) (b,v)
+begin
+  M := FitLM(TwoLinesTable, 'y ~ g*x');
+  P := Predict(M, TwoLinesTable);
+  for i := 0 to 7 do AssertEquals('fitted', M.Fitted[i, 0], P[i, 0], DblTol);
+  U.AddCategorical('g', ['b', 'a', 'z', 'b']);
+  U.AddContinuous('x', [10, 10, 1, NaN]);
+  P := Predict(M, U);
+  AssertEquals('b at x = 10', -7.0, P[0, 0], 1e-7);
+  AssertEquals('a at x = 10', 21.0, P[1, 0], 1e-7);
+  AssertTrue('unknown level', IsNan(P[2, 0]));
+  AssertTrue('missing value', IsNan(P[3, 0]));
+  //a saturated logistic model: the interaction is the log ratio of the odds ratios
+  for i := 0 to 39 do begin
+    if (i div 10) mod 2 = 0 then G[i] := 'a' else G[i] := 'b';
+    if i < 20 then H[i] := 'u' else H[i] := 'v';
+    Y[i] := Ord(i mod 10 < Ones[i div 10]);
+  end;
+  T.AddCategorical('g', G);
+  T.AddCategorical('h', H);
+  T.AddContinuous('y', Y);
+  M := FitGLM(T, 'y ~ g*h', famBinomial);
+  AssertEquals('gb:hv', M.CoefNames[3]);
+  AssertEquals('log odds of (a,u)', Ln(2 / 8), M.Coef[0, 0], 1e-7);
+  AssertEquals('interaction', Ln((9 / 1) / (4 / 6)) - Ln((5 / 5) / (2 / 8)), M.Coef[3, 0], 1e-6);
+  AssertEquals('its standard error', Sqrt(1 / 2 + 1 / 8 + 1 / 5 + 1 / 5 + 1 / 4 + 1 / 6 + 1 / 9 + 1),
+    M.StdErr[3, 0], 1e-5);
+end;
+
 procedure TVMStatsTests.TestDistributionsKnownValues;
 begin
   AssertEquals('Phi(0)', 0.5, NormalCDF(0), 1e-14);
@@ -5909,7 +6079,10 @@ end;
 procedure TVMStatsTests.TestModelBadInputRaises;
 begin
   AssertException('rank', EVMStats, @Raise_RankDeficient);
-  AssertException('interaction', EVMStats, @Raise_Interaction);
+  AssertException('a column twice in an interaction', EVMStats, @Raise_Interaction);
+  AssertException('s() in an interaction', EVMStats, @Raise_SmoothInInteraction);
+  AssertException('the same interaction twice', EVMStats, @Raise_InteractionTwice);
+  AssertException('^', EVMStats, @Raise_Power);
   AssertException('s() in LM', EVMStats, @Raise_SmoothInLM);
   AssertException('binomial range', EVMStats, @Raise_BinomialRange);
 end;
