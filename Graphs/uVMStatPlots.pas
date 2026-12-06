@@ -262,8 +262,11 @@ begin
   Reset(Plot, 'Standardised residuals', 'Standardised residual', 'Density');
   Plot.SetSeriesBar(0, StatPointColor, 'residuals', 1.0);
   Plot.SetSeriesData(0, C, Cnt);
-  Lo := Min(C[0, 0] - W, -3.5);
-  Hi := Max(C[C.Rows - 1, 0] + W, 3.5);
+  //not Math.Min/Max: with a literal a Single holds exactly they return a Single
+  Lo := C[0, 0] - W;
+  if Lo > -3.5 then Lo := -3.5;
+  Hi := C[C.Rows - 1, 0] + W;
+  if Hi < 3.5 then Hi := 3.5;
   GX := TVMobj.Create(NCurve, 1);
   GY := TVMobj.Create(NCurve, 1);
   for i := 0 to NCurve - 1 do begin

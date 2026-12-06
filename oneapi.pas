@@ -362,6 +362,13 @@ function lapacke_sgeev(matrix_layout : CBLAS_ORDER; jobvl,jobvr :UTF8Char; n : I
 {Least-squares solve of an over- or under-determined system via QR/LQ - for
  newPolymath.pas's TPolynomial.Fit}
 function lapacke_dgels(matrix_layout: CBLAS_ORDER; trans: UTF8Char; m: Integer; n: Integer; nrhs: Integer; a: PDouble; lda: Integer; b: PDouble; ldb: Integer): Integer; cdecl; external;
+{QR factorisation and applying Q, triangular inverse, Cholesky and the
+ symmetric eigenproblem - for newVMstats.pas's fitting engine}
+function lapacke_dgeqrf(matrix_layout: CBLAS_ORDER; m: Integer; n: Integer; a: PDouble; lda: Integer; tau: PDouble): Integer; cdecl; external;
+function lapacke_dormqr(matrix_layout: CBLAS_ORDER; side: UTF8Char; trans: UTF8Char; m: Integer; n: Integer; k: Integer; const a: PDouble; lda: Integer; const tau: PDouble; c: PDouble; ldc: Integer): Integer; cdecl; external;
+function lapacke_dtrtri(matrix_layout: CBLAS_ORDER; uplo: UTF8Char; diag: UTF8Char; n: Integer; a: PDouble; lda: Integer): Integer; cdecl; external;
+function lapacke_dpotrf(matrix_layout: CBLAS_ORDER; uplo: UTF8Char; n: Integer; a: PDouble; lda: Integer): Integer; cdecl; external;
+function lapacke_dsyev(matrix_layout: CBLAS_ORDER; jobz: UTF8Char; uplo: UTF8Char; n: Integer; a: PDouble; lda: Integer; w: PDouble): Integer; cdecl; external;
 
 { Sparse direct solver (PARDISO) and RCI iterative sparse solver (FGMRES) -
   MKL-exclusive, no ArmPL/OpenBLAS/Accelerate equivalent, so these are only
@@ -475,6 +482,11 @@ function MKL_Get_Max_Threads: Integer; cdecl; external;
     Tlapacke_sgeev  = function(matrix_layout : CBLAS_ORDER; jobvl,jobvr :UTF8Char; n : Integer; A : PSingle; lda : Integer;
                           wr ,wi : PSingle; vl : PSingle; ldvl :integer; vr : PSingle; ldvr : Integer):Integer; cdecl;
     Tlapacke_dgels  = function(matrix_layout: CBLAS_ORDER; trans: UTF8Char; m: Integer; n: Integer; nrhs: Integer; a: PDouble; lda: Integer; b: PDouble; ldb: Integer): Integer; cdecl;
+    Tlapacke_dgeqrf = function(matrix_layout: CBLAS_ORDER; m: Integer; n: Integer; a: PDouble; lda: Integer; tau: PDouble): Integer; cdecl;
+    Tlapacke_dormqr = function(matrix_layout: CBLAS_ORDER; side: UTF8Char; trans: UTF8Char; m: Integer; n: Integer; k: Integer; const a: PDouble; lda: Integer; const tau: PDouble; c: PDouble; ldc: Integer): Integer; cdecl;
+    Tlapacke_dtrtri = function(matrix_layout: CBLAS_ORDER; uplo: UTF8Char; diag: UTF8Char; n: Integer; a: PDouble; lda: Integer): Integer; cdecl;
+    Tlapacke_dpotrf = function(matrix_layout: CBLAS_ORDER; uplo: UTF8Char; n: Integer; a: PDouble; lda: Integer): Integer; cdecl;
+    Tlapacke_dsyev = function(matrix_layout: CBLAS_ORDER; jobz: UTF8Char; uplo: UTF8Char; n: Integer; a: PDouble; lda: Integer; w: PDouble): Integer; cdecl;
   var
     lapacke_dgetrf : Tlapacke_dgetrf;
     lapacke_dgesv  : Tlapacke_dgesv;
@@ -499,6 +511,11 @@ function MKL_Get_Max_Threads: Integer; cdecl; external;
     lapacke_dgeev  : Tlapacke_dgeev;
     lapacke_sgeev  : Tlapacke_sgeev;
     lapacke_dgels  : Tlapacke_dgels;
+    lapacke_dgeqrf : Tlapacke_dgeqrf;
+    lapacke_dormqr : Tlapacke_dormqr;
+    lapacke_dtrtri : Tlapacke_dtrtri;
+    lapacke_dpotrf : Tlapacke_dpotrf;
+    lapacke_dsyev : Tlapacke_dsyev;
 
   {$IFDEF HAVE_ARMPL}
   procedure LoadArmPLLAPACKEFunctions;
@@ -742,6 +759,11 @@ type
   Tlapacke_sgeev  = function(matrix_layout : CBLAS_ORDER; jobvl,jobvr :UTF8Char; n : Integer; A : PSingle; lda : Integer;
                         wr ,wi : PSingle; vl : PSingle; ldvl :integer; vr : PSingle; ldvr : Integer):Integer; cdecl;
   Tlapacke_dgels  = function(matrix_layout: CBLAS_ORDER; trans: UTF8Char; m: Integer; n: Integer; nrhs: Integer; a: PDouble; lda: Integer; b: PDouble; ldb: Integer): Integer; cdecl;
+  Tlapacke_dgeqrf = function(matrix_layout: CBLAS_ORDER; m: Integer; n: Integer; a: PDouble; lda: Integer; tau: PDouble): Integer; cdecl;
+  Tlapacke_dormqr = function(matrix_layout: CBLAS_ORDER; side: UTF8Char; trans: UTF8Char; m: Integer; n: Integer; k: Integer; const a: PDouble; lda: Integer; const tau: PDouble; c: PDouble; ldc: Integer): Integer; cdecl;
+  Tlapacke_dtrtri = function(matrix_layout: CBLAS_ORDER; uplo: UTF8Char; diag: UTF8Char; n: Integer; a: PDouble; lda: Integer): Integer; cdecl;
+  Tlapacke_dpotrf = function(matrix_layout: CBLAS_ORDER; uplo: UTF8Char; n: Integer; a: PDouble; lda: Integer): Integer; cdecl;
+  Tlapacke_dsyev = function(matrix_layout: CBLAS_ORDER; jobz: UTF8Char; uplo: UTF8Char; n: Integer; a: PDouble; lda: Integer; w: PDouble): Integer; cdecl;
 
   { PARDISO / RCI FGMRES - see the matching Unix external declarations above
     for the full rationale (MKL-exclusive, LP64 Integer, caller-owned
@@ -855,6 +877,11 @@ var
   lapacke_dgeev  : Tlapacke_dgeev;
   lapacke_sgeev  : Tlapacke_sgeev;
   lapacke_dgels  : Tlapacke_dgels;
+  lapacke_dgeqrf : Tlapacke_dgeqrf;
+  lapacke_dormqr : Tlapacke_dormqr;
+  lapacke_dtrtri : Tlapacke_dtrtri;
+  lapacke_dpotrf : Tlapacke_dpotrf;
+  lapacke_dsyev : Tlapacke_dsyev;
 
   pardisoinit    : Tpardisoinit;
   pardiso        : Tpardiso;
@@ -1041,6 +1068,11 @@ begin
   pointer(lapacke_dgeev)  := ArmPLProc('LAPACKE_dgeev');
   pointer(lapacke_sgeev)  := ArmPLProc('LAPACKE_sgeev');
   pointer(lapacke_dgels)  := ArmPLProc('LAPACKE_dgels');
+  pointer(lapacke_dgeqrf) := ArmPLProc('LAPACKE_dgeqrf');
+  pointer(lapacke_dormqr) := ArmPLProc('LAPACKE_dormqr');
+  pointer(lapacke_dtrtri) := ArmPLProc('LAPACKE_dtrtri');
+  pointer(lapacke_dpotrf) := ArmPLProc('LAPACKE_dpotrf');
+  pointer(lapacke_dsyev) := ArmPLProc('LAPACKE_dsyev');
 end;
 {$ENDIF}
 {$ENDIF}
@@ -1162,6 +1194,11 @@ begin
   pointer(lapacke_dgeev)  := MKLProc('LAPACKE_dgeev');
   pointer(lapacke_sgeev)  := MKLProc('LAPACKE_sgeev');
   pointer(lapacke_dgels)  := MKLProc('LAPACKE_dgels');
+  pointer(lapacke_dgeqrf) := MKLProc('LAPACKE_dgeqrf');
+  pointer(lapacke_dormqr) := MKLProc('LAPACKE_dormqr');
+  pointer(lapacke_dtrtri) := MKLProc('LAPACKE_dtrtri');
+  pointer(lapacke_dpotrf) := MKLProc('LAPACKE_dpotrf');
+  pointer(lapacke_dsyev) := MKLProc('LAPACKE_dsyev');
 
   pointer(pardisoinit)   := MKLProc('pardisoinit');
   pointer(pardiso)       := MKLProc('pardiso');

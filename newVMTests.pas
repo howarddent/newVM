@@ -705,6 +705,8 @@ type
     procedure TestSmoothTimesFactorIsDifference;
     procedure TestSmoothByContinuous;
     procedure TestSmoothInteractionPredictAndPartials;
+    procedure TestLibraryAndPascalPathsAgree;
+    procedure TestExactFitHasNoTests;
     procedure TestLogisticTwoByTwoTable;
     procedure TestBinomialProportionsMatchBinaryRows;
     procedure TestPoissonFactorGivesGroupRates;
@@ -6331,6 +6333,87 @@ begin
   end;
   Result.AddContinuous('x', XV);
   Result.AddContinuous('y', YV);
+end;
+
+procedure TVMStatsTests.TestLibraryAndPascalPathsAgree;
+var T, U: TVMDataTable; A, B: TVMModel; PA, PB, SA, SB: TVMobj; i, k: Integer;
+    G: array of string;
+
+  procedure Same(const What: string; X, Y: Double);
+  begin
+    AssertEquals(What, X, Y, 1e-9 * (1 + Abs(X)));
+  end;
+
+begin
+  //the same fits with the engine's linear algebra in plain Pascal and
+  //through LAPACK/BLAS; where the build has no libraries both are Pascal
+  T := SineTable(300, 0.3);
+  SetLength(G, 300);
+  for i := 0 to 299 do
+    if i mod 3 = 0 then G[i] := 'p' else G[i] := 'q';
+  T.AddCategorical('g', G);
+  U := T.Clone;
+  for i := 0 to 299 do
+    U.Value[i, 1] := Ord(U.Value[i, 1] + 0.3 * StatsNoise(i + 7) > 0);
+  try
+    for k := 0 to 2 do begin
+      StatsUseLibraries := False;
+      case k of
+        0: A := FitLM(T, 'y ~ x*g');
+        1: A := FitGLM(U, 'y ~ x + g', famBinomial);
+      else A := FitGAM(U, 'y ~ g + s(x):g', famBinomial);
+      end;
+      PA := Predict(A, T, SA);
+      StatsUseLibraries := True;
+      case k of
+        0: B := FitLM(T, 'y ~ x*g');
+        1: B := FitGLM(U, 'y ~ x + g', famBinomial);
+      else B := FitGAM(U, 'y ~ g + s(x):g', famBinomial);
+      end;
+      PB := Predict(B, T, SB);
+      AssertEquals('iterations', A.Iterations, B.Iterations);
+      Same('deviance', A.Deviance, B.Deviance);
+      Same('edf', A.EDF, B.EDF);
+      Same('AIC', A.AIC, B.AIC);
+      for i := 0 to A.P - 1 do begin
+        Same('coefficient', A.Coef[i, 0], B.Coef[i, 0]);
+        Same('standard error', A.StdErr[i, 0], B.StdErr[i, 0]);
+        Same('covariance', A.Cov[i, 0], B.Cov[i, 0]);
+        Same('covariance, other triangle', A.Cov[0, i], B.Cov[0, i]);
+      end;
+      for i := 0 to 299 do begin
+        Same('leverage', A.Leverage[i, 0], B.Leverage[i, 0]);
+        Same('prediction', PA[i, 0], PB[i, 0]);
+        Same('its standard error', SA[i, 0], SB[i, 0]);
+      end;
+      for i := 0 to SmoothCount(A) - 1 do begin
+        Same('lambda', SmoothTerm(A, i).Lambda, SmoothTerm(B, i).Lambda);
+        Same('smooth edf', SmoothTerm(A, i).EDF, SmoothTerm(B, i).EDF);
+        AssertEquals('smooth statistic', SmoothTerm(A, i).Stat, SmoothTerm(B, i).Stat,
+          1e-6 * (1 + SmoothTerm(A, i).Stat));
+      end;
+    end;
+  finally
+    StatsUseLibraries := True;
+  end;
+end;
+
+procedure TVMStatsTests.TestExactFitHasNoTests;
+var T: TVMDataTable; M: TVMModel; SL: TStringList;
+begin
+  //no residual at all: the standard errors are 0 and there is nothing to test against
+  T.AddContinuous('x', [1, 2, 3, 4, 5, 6]);
+  T.AddContinuous('y', [2, 4, 6, 8, 10, 12]);
+  M := FitLM(T, 'y ~ x');
+  AssertEquals('slope', 2.0, M.Coef[1, 0], DblTol);
+  AssertEquals('se', 0.0, M.StdErr[1, 0], 1e-12);
+  if M.StdErr[1, 0] = 0 then AssertTrue('no t statistic', IsNan(M.Stat[1, 0]));
+  SL := Summary(M);     //and the printout copes
+  try
+    AssertTrue(SL.Count > 5);
+  finally
+    SL.Free;
+  end;
 end;
 
 procedure TVMStatsTests.TestGAMRecoversSmoothCurve;

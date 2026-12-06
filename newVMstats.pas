@@ -59,9 +59,12 @@ unit newVMstats;
      HOW THE FITS ARE DONE
        One engine does all three. Each IRLS step is a Householder QR
        of sqrt(W) X - not the normal equations, so the conditioning is
-       that of X rather than X'X - written here in plain Pascal, so it
-       runs the same on every newVM backend (newVM's LAPACKE bindings
-       have no QR that returns R).
+       that of X rather than X'X. Where the build has LAPACK and BLAS
+       (HAVE_LAPACKE and HAVE_BLAS) the QR is LAPACKE_dgeqrf/dormqr
+       and the matrix products behind the leverages, covariance and
+       standard errors are BLAS; everywhere else, or with
+       StatsUseLibraries False, the same steps run in plain Pascal.
+       The two agree to rounding; newVMstatsbench.lpr times them.
        A smooth s(x) is a cubic B-spline basis on K equally spaced
        knots with a second-difference penalty on the coefficients (a
        P-spline, Eilers & Marx 1996), constrained to sum to zero over
@@ -94,6 +97,8 @@ unit newVMstats;
 
 {$mode Delphi}{$H+}
 {$POINTERMATH ON}
+{$I newVMConfig.inc}
+{$IF DEFINED(HAVE_LAPACKE) AND DEFINED(HAVE_BLAS)}{$DEFINE STATS_LIB}{$ENDIF}
 
 interface
 
@@ -295,7 +300,25 @@ function FDistUpperP(F, DF1, DF2: Double): Double;
 function FamilyName(Family: TVMFamily): string;
 function LinkName(Link: TVMLink): string;
 
+{ The fitting engine's dense linear algebra - the QR of the weighted
+  design, the triangular inverse and the matrix products behind the
+  leverages, covariance and standard errors, and the Cholesky and
+  eigen-decomposition of the smooth-term tests - goes through LAPACK and
+  BLAS where this build has both (HAVE_LAPACKE and HAVE_BLAS in
+  newVMConfig.inc) and the program has called InitializeCBLAS. Set this
+  False for the plain-Pascal routines, which every other build uses
+  anyway. The two agree to rounding. StatsLibrariesInUse reports which
+  a fit made now would use. }
+var
+  StatsUseLibraries: Boolean = True;
+function StatsLibrariesInUse: Boolean;
+
 implementation
+
+{$IFDEF STATS_LIB}
+uses
+  cblas, OneAPI;
+{$ENDIF}
 
 const
   UnitName_ = 'newVMstats : ';
@@ -329,6 +352,19 @@ type
   TBoolArray = array of Boolean;
 
 { ---- small helpers -------------------------------------------------------- }
+
+{ Math.Max and Math.Min pick their SINGLE overloads when one argument is a
+  Double and the other a literal a Single holds exactly (0, 1, 3.5), and
+  the result then carries seven digits. These cannot. }
+function MaxD(A, B: Double): Double; inline;
+begin
+  if A > B then Result := A else Result := B;
+end;
+
+function MinD(A, B: Double): Double; inline;
+begin
+  if A < B then Result := A else Result := B;
+end;
 
 function VecLen(const V: TVMobj): Integer;
 begin
@@ -621,7 +657,7 @@ begin
   for i := 1 to 200 do begin
     Mid := 0.5 * (Lo + Hi);
     if StudentTCDF(Mid, DF) < Prob then Lo := Mid else Hi := Mid;
-    if Hi - Lo < 1e-14 * Max(1, Abs(Mid)) then Break;
+    if Hi - Lo < 1e-14 * MaxD(1, Abs(Mid)) then Break;
   end;
   Result := 0.5 * (Lo + Hi);
 end;
@@ -1033,6 +1069,41 @@ end;
 
 { ---- dense kernels -------------------------------------------------------- }
 
+function StatsLibrariesInUse: Boolean;
+begin
+  {$IFDEF STATS_LIB}
+  Result := StatsUseLibraries and Assigned(cblas_dgemm);
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
+{$IFDEF STATS_LIB}
+procedure LibCheck(Info: Integer; const What: string);
+begin
+  if Info <> 0 then
+    raise EVMStats.CreateFmt(UnitName_ + '%s failed with code %d', [What, Info]);
+end;
+
+{ QR by LAPACK of the M x P COLUMN-major matrix Ac (destroyed), M >= P:
+  R gets the P x P triangle, row-major with zeros below, and B (M values)
+  becomes Q'B. The role HouseQR plays, without LAPACKE's transposing a
+  row-major matrix first. }
+procedure ColQR(Ac: PDouble; M, P: Integer; B, R: PDouble);
+var
+  Tau: TVector;
+  i, j: Integer;
+begin
+  SetLength(Tau, P);
+  LibCheck(lapacke_dgeqrf(CblasColMajor, M, P, Ac, M, @Tau[0]), 'LAPACKE_dgeqrf');
+  LibCheck(lapacke_dormqr(CblasColMajor, 'L', 'T', M, 1, P, Ac, M, @Tau[0], B, M), 'LAPACKE_dormqr');
+  for i := 0 to P - 1 do begin
+    for j := 0 to i - 1 do R[i * P + j] := 0;
+    for j := i to P - 1 do R[i * P + j] := Ac[j * M + i];
+  end;
+end;
+{$ENDIF}
+
 { Householder QR of the M x P row-major matrix A, in place: on return its
   upper triangle is R and the rest is zero; B (M values) becomes Q'B. }
 procedure HouseQR(A: PDouble; M, P: Integer; B: PDouble);
@@ -1082,6 +1153,13 @@ var
   i, j, k: Integer;
   S: Double;
 begin
+  {$IFDEF STATS_LIB}
+  if StatsLibrariesInUse then begin
+    RInv := Copy(R, 0, P * P);
+    LibCheck(lapacke_dtrtri(CblasRowMajor, 'U', 'N', P, @RInv[0], P), 'LAPACKE_dtrtri');
+    Exit;
+  end;
+  {$ENDIF}
   SetLength(RInv, P * P);
   for i := 0 to P * P - 1 do RInv[i] := 0;
   for j := 0 to P - 1 do begin
@@ -1101,6 +1179,15 @@ var
   Sweep, p, q, k: Integer;
   Off, Theta, T, C, Sn, Tau, A, B: Double;
 begin
+  {$IFDEF STATS_LIB}
+  if StatsLibrariesInUse then begin
+    //dsyev leaves the vectors in S's place, a column to each eigenvalue
+    SetLength(EVal, N);
+    LibCheck(lapacke_dsyev(CblasRowMajor, 'V', 'U', N, @S[0], N, @EVal[0]), 'LAPACKE_dsyev');
+    EVec := Copy(S, 0, N * N);
+    Exit;
+  end;
+  {$ENDIF}
   SetLength(EVec, N * N);
   for k := 0 to N * N - 1 do EVec[k] := 0;
   for k := 0 to N - 1 do EVec[k * N + k] := 1;
@@ -1438,7 +1525,8 @@ begin
             S := S + Ln(Wv[i]);
             Inc(NPos);
           end;
-        Result := 0.5 * S - 0.5 * NPos * (Ln(2 * Pi * Dev / NPos) + 1);
+        if Dev <= 0 then Result := Infinity      //a fit with no residual at all
+        else Result := 0.5 * S - 0.5 * NPos * (Ln(2 * Pi * Dev / NPos) + 1);
       end;
     famBinomial:
       begin
@@ -1479,7 +1567,8 @@ var
   Lnk: TVMLink;
   GaussId, HaveR0, Valid, Done: Boolean;
   Eta, Mu, WA, Zb, R0, F0, Aug, BAug, R, RInv, Beta, BetaOld, WorkW, T0, G, GtG,
-    EdfDiag, LamNew, BSb, TrVS, Blk, EVal, EVec, Hat, Ch, Bf, Tmp: TVector;
+    EdfDiag, LamNew, BSb, TrVS, Blk, EVal, EVec, Hat, Ch, Bf, Tmp, AugC, Scr: TVector;
+  UseLib, CholDone: Boolean;
   Gp, Vr, Wt, Sw, Dev, DevNull, PenSum, PDev, PDevOld, EdfTot, EdfOld, Pearson, Phi,
     S, RMax, MaxDL, Num, Mu0, SumW, SumWY, RSS, TSS, LL, NPar, Proj, Tst: Double;
 
@@ -1495,14 +1584,23 @@ var
       Wt := Wv[i] * Gp * Gp / Vr;
       WorkW[i] := Wt;
       Sw := System.Sqrt(Wt);
-      for j := 0 to p - 1 do WA[i * p + j] := Sw * XP[i * p + j];
+      if UseLib then
+        for j := 0 to p - 1 do WA[j * n + i] := Sw * XP[i * p + j]   //column-major for LAPACK
+      else
+        for j := 0 to p - 1 do WA[i * p + j] := Sw * XP[i * p + j];
       Zb[i] := Sw * (Eta[i] + (Yv[i] - Mu[i]) / Gp);
     end;
-    HouseQR(@WA[0], n, p, @Zb[0]);
-    for i := 0 to p - 1 do begin
-      for j := 0 to p - 1 do R0[i * p + j] := WA[i * p + j];
-      F0[i] := Zb[i];
+    {$IFDEF STATS_LIB}
+    if UseLib then
+      ColQR(@WA[0], n, p, @Zb[0], @R0[0])
+    else
+    {$ENDIF}
+    begin
+      HouseQR(@WA[0], n, p, @Zb[0]);
+      for i := 0 to p - 1 do
+        for j := 0 to p - 1 do R0[i * p + j] := WA[i * p + j];
     end;
+    for i := 0 to p - 1 do F0[i] := Zb[i];
     HaveR0 := True;
   end;
 
@@ -1525,6 +1623,15 @@ var
           Aug[(RowAt + ri) * p + Pen[t].First + j] := Sw * Pen[t].D[ri * Pen[t].NCols + j];
       Inc(RowAt, Pen[t].NRows);
     end;
+    {$IFDEF STATS_LIB}
+    if UseLib and (NPenRows > 0) then begin
+      SetLength(AugC, (p + NPenRows) * p);
+      for i := 0 to p + NPenRows - 1 do
+        for j := 0 to p - 1 do AugC[j * (p + NPenRows) + i] := Aug[i * p + j];
+      ColQR(@AugC[0], p + NPenRows, p, @BAug[0], @R[0]);
+      Exit;
+    end;
+    {$ENDIF}
     if NPenRows > 0 then HouseQR(@Aug[0], p + NPenRows, p, @BAug[0]);
     for i := 0 to p * p - 1 do R[i] := Aug[i];
   end;
@@ -1542,6 +1649,7 @@ begin
     raise EVMStats.CreateFmt(UnitName_ + '%d observations are too few for %d coefficients', [n, p]);
   CheckResponse(Fam, Yv, Wv);
   GaussId := (Fam = famGaussian) and (Lnk = lnkIdentity);
+  UseLib := StatsLibrariesInUse;
   M.ScaleKnown := Fam in [famBinomial, famPoisson];
 
   //starting values
@@ -1600,9 +1708,16 @@ begin
     repeat
       Valid := True;
       Dev := 0;
+      {$IFDEF STATS_LIB}
+      if UseLib then
+        cblas_dgemv(CblasRowMajor, CblasNoTrans, n, p, 1, XP, p, @Beta[0], 1, 0, @Eta[0], 1);
+      {$ENDIF}
       for i := 0 to n - 1 do begin
-        S := 0;
-        for j := 0 to p - 1 do S := S + XP[i * p + j] * Beta[j];
+        if UseLib then S := Eta[i]
+        else begin
+          S := 0;
+          for j := 0 to p - 1 do S := S + XP[i * p + j] * Beta[j];
+        end;
         Eta[i] := S;
         Mu[i] := LinkInv(Lnk, S);
         if not MuValid(Fam, Mu[i]) then begin
@@ -1639,6 +1754,14 @@ begin
       UpperInverse(R, p, RInv);
       //effective degrees of freedom: |R0 RInv|^2
       EdfTot := 0;
+      {$IFDEF STATS_LIB}
+      if UseLib then begin
+        Scr := Copy(RInv, 0, p * p);
+        cblas_dtrmm(CblasRowMajor, CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, p, p, 1,
+          @R0[0], p, @Scr[0], p);
+        EdfTot := cblas_ddot(p * p, @Scr[0], 1, @Scr[0], 1);
+      end else
+      {$ENDIF}
       for i := 0 to p - 1 do
         for j := i to p - 1 do begin
           S := 0;
@@ -1656,6 +1779,14 @@ begin
         //tr(V S) = |D RInv[block rows]|^2
         S := 0;
         nc := Pen[t].NCols;
+        {$IFDEF STATS_LIB}
+        if UseLib then begin
+          SetLength(Scr, Pen[t].NRows * p);
+          cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, Pen[t].NRows, p, nc, 1,
+            @Pen[t].D[0], nc, @RInv[Pen[t].First * p], p, 0, @Scr[0], p);
+          S := cblas_ddot(Pen[t].NRows * p, @Scr[0], 1, @Scr[0], 1);
+        end else
+        {$ENDIF}
         for ri := 0 to Pen[t].NRows - 1 do
           for j := 0 to p - 1 do begin
             Proj := 0;
@@ -1700,27 +1831,41 @@ begin
   UpperInverse(R, p, RInv);
   //G = R0 RInv; F = RInv (G'G) R has the coefficients' degrees of freedom on its diagonal
   SetLength(G, p * p);
-  for i := 0 to p - 1 do
-    for j := 0 to p - 1 do begin
-      S := 0;
-      if j >= i then
-        for k := i to j do S := S + R0[i * p + k] * RInv[k * p + j];
-      G[i * p + j] := S;
-    end;
   SetLength(GtG, p * p);
-  for a := 0 to p - 1 do
-    for b := 0 to p - 1 do begin
-      S := 0;
-      for k := 0 to p - 1 do S := S + G[k * p + a] * G[k * p + b];
-      GtG[a * p + b] := S;
-    end;
   SetLength(T0, p * p);   //GtG R
-  for a := 0 to p - 1 do
-    for b := 0 to p - 1 do begin
-      S := 0;
-      for k := 0 to b do S := S + GtG[a * p + k] * R[k * p + b];
-      T0[a * p + b] := S;
-    end;
+  {$IFDEF STATS_LIB}
+  if UseLib then begin
+    for i := 0 to p * p - 1 do G[i] := RInv[i];
+    cblas_dtrmm(CblasRowMajor, CblasLeft, CblasUpper, CblasNoTrans, CblasNonUnit, p, p, 1,
+      @R0[0], p, @G[0], p);
+    cblas_dgemm(CblasRowMajor, CblasTrans, CblasNoTrans, p, p, p, 1, @G[0], p, @G[0], p, 0,
+      @GtG[0], p);
+    for i := 0 to p * p - 1 do T0[i] := GtG[i];
+    cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, p, p, 1,
+      @R[0], p, @T0[0], p);
+  end else
+  {$ENDIF}
+  begin
+    for i := 0 to p - 1 do
+      for j := 0 to p - 1 do begin
+        S := 0;
+        if j >= i then
+          for k := i to j do S := S + R0[i * p + k] * RInv[k * p + j];
+        G[i * p + j] := S;
+      end;
+    for a := 0 to p - 1 do
+      for b := 0 to p - 1 do begin
+        S := 0;
+        for k := 0 to p - 1 do S := S + G[k * p + a] * G[k * p + b];
+        GtG[a * p + b] := S;
+      end;
+    for a := 0 to p - 1 do
+      for b := 0 to p - 1 do begin
+        S := 0;
+        for k := 0 to b do S := S + GtG[a * p + k] * R[k * p + b];
+        T0[a * p + b] := S;
+      end;
+  end;
   SetLength(EdfDiag, p);
   EdfTot := 0;
   for j := 0 to p - 1 do begin
@@ -1733,11 +1878,24 @@ begin
   //leverage, with the working weights at the solution
   SetLength(Hat, n);
   Pearson := 0;
+  {$IFDEF STATS_LIB}
+  if UseLib then begin
+    //X RInv for every row at once, in WA, which the QR has finished with
+    Move(XP^, WA[0], SizeOf(Double) * n * p);
+    cblas_dtrmm(CblasRowMajor, CblasRight, CblasUpper, CblasNoTrans, CblasNonUnit, n, p, 1,
+      @RInv[0], p, @WA[0], p);
+  end;
+  {$ENDIF}
   for i := 0 to n - 1 do begin
     Gp := MuEta(Lnk, Eta[i], Mu[i]);
     Vr := VarFun(Fam, Mu[i]);
     Wt := Wv[i] * Gp * Gp / Vr;
     S := 0;
+    {$IFDEF STATS_LIB}
+    if UseLib then
+      S := cblas_ddot(p, @WA[i * p], 1, @WA[i * p], 1)
+    else
+    {$ENDIF}
     for j := 0 to p - 1 do begin
       Proj := 0;
       for k := 0 to j do Proj := Proj + XP[i * p + k] * RInv[k * p + j];
@@ -1759,6 +1917,13 @@ begin
   M.Coef := ToColumn(Beta);
   M.Cov := TVMobj.Create(p, p);
   CP := M.Cov.DataPtr;
+  {$IFDEF STATS_LIB}
+  if UseLib then begin
+    cblas_dsyrk(CblasRowMajor, CblasUpper, CblasNoTrans, p, p, Phi, @RInv[0], p, 0, CP, p);
+    for a := 0 to p - 1 do
+      for b := a + 1 to p - 1 do CP[b * p + a] := CP[a * p + b];
+  end else
+  {$ENDIF}
   for a := 0 to p - 1 do
     for b := a to p - 1 do begin
       S := 0;
@@ -1770,7 +1935,13 @@ begin
   M.Stat := TVMobj.Create(p, 1);
   M.PValue := TVMobj.Create(p, 1);
   for j := 0 to p - 1 do begin
-    M.StdErr[j, 0] := System.Sqrt(CP[j * p + j]);
+    M.StdErr[j, 0] := System.Sqrt(MaxD(CP[j * p + j], 0));
+    if M.StdErr[j, 0] = 0 then begin
+      //a fit with no residual at all: nothing to test against
+      M.Stat[j, 0] := NaN;
+      M.PValue[j, 0] := NaN;
+      Continue;
+    end;
     M.Stat[j, 0] := Beta[j] / M.StdErr[j, 0];
     if M.ScaleKnown then M.PValue[j, 0] := NormalTwoSidedP(M.Stat[j, 0])
     else M.PValue[j, 0] := StudentTTwoSidedP(M.Stat[j, 0], M.DFResidual);
@@ -1836,6 +2007,15 @@ begin
     //Cutting in the coefficients' own space would keep the wiggliest
     //directions and throw the trend away.
     SetLength(Ch, nc * nc);
+    {$IFDEF STATS_LIB}
+    if UseLib then begin
+      //Xj'Xj straight from the term's columns of X, no copy
+      cblas_dsyrk(CblasRowMajor, CblasLower, CblasTrans, nc, n, 1, XP + Pen[t].First, p, 0,
+        @Ch[0], nc);
+      for a := 0 to nc - 1 do
+        for b := 0 to a - 1 do Ch[b * nc + a] := Ch[a * nc + b];
+    end else
+    {$ENDIF}
     for a := 0 to nc - 1 do
       for b := 0 to a do begin
         Proj := 0;
@@ -1847,6 +2027,20 @@ begin
     Num := 0;                               //floor for a pivot of a nearly empty basis function
     for a := 0 to nc - 1 do Num := Max(Num, Ch[a * nc + a]);
     Num := 1e-12 * Num;
+    CholDone := False;
+    {$IFDEF STATS_LIB}
+    if UseLib then begin
+      //LAPACK's Cholesky, unless a pivot would need the floor below
+      Scr := Copy(Ch, 0, nc * nc);
+      if lapacke_dpotrf(CblasRowMajor, 'L', nc, @Scr[0], nc) = 0 then begin
+        CholDone := True;
+        for a := 0 to nc - 1 do
+          if System.Sqr(Scr[a * nc + a]) <= Num then CholDone := False;
+        if CholDone then Ch := Scr;
+      end;
+    end;
+    {$ENDIF}
+    if not CholDone then
     for a := 0 to nc - 1 do begin          //Cholesky: lower triangle becomes L
       for b := 0 to a do begin
         Proj := Ch[a * nc + b];
@@ -2633,8 +2827,10 @@ var
   n, r, a, b, p: Integer;
   XP, CP, BP: PDouble;
   Eta, Vr, S, Mu: Double;
+  XC: TVector;
 begin
   assert(M.N > 0, UnitName_ + 'Predict : the model has not been fitted');
+  XC := nil;
   FillDesign(M, T, X, Ok);
   n := T.RowCount;
   p := M.P;
@@ -2643,6 +2839,12 @@ begin
   BP := M.Coef.DataPtr;
   Result := TVMobj.Create(n, 1);
   SE := TVMobj.Create(n, 1);
+  {$IFDEF STATS_LIB}
+  if StatsLibrariesInUse then begin
+    SetLength(XC, n * p);    //X Cov; the variance of row r is its dot product with X's row
+    cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, n, p, p, 1, XP, p, CP, p, 0, @XC[0], p);
+  end;
+  {$ENDIF}
   for r := 0 to n - 1 do begin
     if not Ok[r] then begin
       Result[r, 0] := NaN;
@@ -2652,6 +2854,11 @@ begin
     Eta := 0;
     for a := 0 to p - 1 do Eta := Eta + XP[r * p + a] * BP[a];
     Vr := 0;
+    {$IFDEF STATS_LIB}
+    if XC <> nil then
+      Vr := cblas_ddot(p, @XC[r * p], 1, XP + r * p, 1)
+    else
+    {$ENDIF}
     for a := 0 to p - 1 do begin
       if XP[r * p + a] = 0 then Continue;
       S := 0;
@@ -2661,10 +2868,10 @@ begin
     if OnResponseScale then begin
       Mu := LinkInv(M.Link, Eta);
       Result[r, 0] := Mu;
-      SE[r, 0] := System.Sqrt(Max(Vr, 0)) * Abs(MuEta(M.Link, Eta, Mu));
+      SE[r, 0] := System.Sqrt(MaxD(Vr, 0)) * Abs(MuEta(M.Link, Eta, Mu));
     end else begin
       Result[r, 0] := Eta;
-      SE[r, 0] := System.Sqrt(Max(Vr, 0));
+      SE[r, 0] := System.Sqrt(MaxD(Vr, 0));
     end;
   end;
 end;
@@ -2773,7 +2980,7 @@ begin
     SmoothAt(M, Trm, XV, B, Bc, F, Vr);
     X[i, 0] := XV;
     Fit[i, 0] := F;
-    SE[i, 0] := System.Sqrt(Max(Vr, 0));
+    SE[i, 0] := System.Sqrt(MaxD(Vr, 0));
   end;
 end;
 
@@ -3061,7 +3268,7 @@ end;
 
 function LoessQ(N: Integer; Span: Double; Degree: Integer): Integer;
 begin
-  Result := Trunc(N * Min(Span, 1) + 1e-9);
+  Result := Trunc(N * MinD(Span, 1) + 1e-9);
   Result := EnsureRange(Result, Min(N, Degree + 2), N);
 end;
 

@@ -11,6 +11,8 @@ newvmconfigure
 newvmconfigure.exe
 newVMbench
 newVMbench.exe
+newVMstatsbench
+newVMstatsbench.exe
 newVMbench_purepascal
 newVMbench_purepascal.exe
 newVMCLbench

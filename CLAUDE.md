@@ -1167,10 +1167,43 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
   - On the A&E data, `s(Respiratory Rate):Conscious Level` gives
     deviance 4360.5, AIC 4400.4 (GAM 4401.1), edf 20.0, ROC area 0.749.
 - **One engine** (`FitEngine`) does LM, GLM and GAM. Each IRLS step is a
-  Householder QR of `sqrt(W) X`, written in plain Pascal (`HouseQR`):
-  newVM binds no LAPACKE QR that returns R, and this way it is the same
-  on every backend. The n x p problem is reduced to the p x p `R0`, and
-  the penalties go underneath as extra rows for a second, small QR.
+  Householder QR of `sqrt(W) X`. The n x p problem is reduced to the
+  p x p `R0`, and the penalties go underneath as extra rows for a
+  second, small QR.
+- **LAPACK/BLAS path** (added 2026-12-06, `STATS_LIB` = `HAVE_LAPACKE`
+  and `HAVE_BLAS`; run-time switch `StatsUseLibraries`, default True;
+  `StatsLibrariesInUse` also needs `InitializeCBLAS` to have been
+  called). Every step keeps its plain-Pascal body beside it, which other
+  builds (a Mac on Accelerate) use.
+  - QR: `LAPACKE_dgeqrf` + `dormqr` (`ColQR`). The weighted design is
+    filled **column-major** for it, so LAPACKE has no n x p transpose to
+    make.
+  - `dtrtri` for the inverse of R; `dtrmm`/`dgemm`/`dsyrk`/`dgemv`/
+    `ddot` for the edf, tr(V S), covariance, leverages (X RInv in one
+    `dtrmm`), the linear predictor and `Predict`'s standard errors.
+  - Smooth tests: `dsyrk` on the term's columns of X in place, `dpotrf`
+    (falling back to the Pascal Cholesky when a pivot needs its floor)
+    and `dsyev` in place of Jacobi.
+  - Five new LAPACKE bindings in `oneapi.pas`, in all five places:
+    `dgeqrf`, `dormqr`, `dtrtri`, `dpotrf`, `dsyev` (28 now).
+  - **Timings** (`newVMstatsbench.lpr`, plain `fpc -O2 -Fu. -Fi.`; P620,
+    32 threads, MKL LAPACK + OpenBLAS; Pascal s / library s):
+    LM 200,000 x 51: 1.75 / 0.47. LM 200,000 x 201: 24.3 / 1.79.
+    Logistic 100,000 x 51: 2.02 / 0.41. Gaussian GAM 50,000 rows, 77
+    coefficients: 1.01 / 0.15. Binomial GAM, same: 3.65 / 0.44.
+    Binomial GAM 20,000 rows, 233 coefficients: 12.7 / 0.49. `Predict`
+    with standard errors, 20,000 x 233: 3.20 / 0.05. The two paths'
+    coefficients and standard errors agree to 4e-14. The A&E GAM goes
+    from 220 to 114 ms.
+  - Loess, the distributions and the sample statistics are unchanged.
+- **`Math.Max`/`Min` return a Single** when one argument is a Double and
+  the other a literal a Single holds exactly (`Max(x, 0)`, `Min(s, 1)`).
+  Found here: `Sqrt(Max(Vr, 0))` had left `Predict`'s and `SmoothCurve`'s
+  standard errors with seven digits, and `Min(Span, 1)` could change a
+  loess window by a point. `MaxD`/`MinD` replace them.
+- **A fit with no residual at all** (deviance exactly 0, which the
+  library QR produces where the Pascal one left 1e-30): standard errors
+  0, `Stat` and `PValue` NaN, log-likelihood +Infinity.
 - **Smooths** are P-splines: cubic B-splines on K equally spaced knots, a
   second-difference penalty, and a sum-to-zero constraint absorbed with
   a Householder reflector (`HouseV`, kept in the term for prediction).
@@ -1211,11 +1244,12 @@ gained **`SetSeriesData(Index, X, Y)`**: one series' own X and Y in bulk,
 leaving the others alone (`SetData` shares one X; `PlotXY` refits the
 bounds per point).
 
-**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (33) in
+**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (35) in
 `newVMTests.pas`, every expected value a closed form or an identity
 (group means, a 2x2 table's log odds ratio and its standard error, a
 polynomial a local fit must reproduce, leverages summing to the edf).
-375/375 with all libraries; not run with `PUREPASCAL` forced on.
+377/377 with all libraries (one test fits with both paths and
+compares them); not run with `PUREPASCAL` forced on.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 
