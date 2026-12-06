@@ -34,8 +34,16 @@ unit newVMstats;
      (first level the reference), s() is a smooth (FitGAM only), '.'
      means every other column, and '- 1' or '+ 0' drops the intercept.
      'a:b' is the interaction of two or more columns (products of
-     their design columns), and 'a*b' is short for 'a + b + a:b'. A
-     smooth cannot be in an interaction, and '^' is not supported.
+     their design columns), and 'a*b' is short for 'a + b + a:b'.
+     '^' is not supported.
+     One of the columns of an interaction may be a smooth (FitGAM):
+     's(x):g' with a factor g is a separate smooth of x for each level
+     of g, each with its own smoothing parameter, and 's(x):z' with a
+     continuous z is z times a smooth of x (a coefficient of z that
+     varies with x). Every such smooth is centred, so the model wants
+     the plain term beside it: 'g + s(x):g', 'z + s(x):z'. With s(x)
+     itself in the model, as 's(x)*g' gives, the levels after the
+     first get a smooth each, of the difference from s(x).
      A factor in an interaction is treatment-coded when the term
      without it is also in the model, and has a column for every
      level otherwise (R's rule), so 'g + g:x' is a slope for each
@@ -110,7 +118,11 @@ type
     FirstCol, NCols: Integer;  //its coefficients are FirstCol .. FirstCol+NCols-1
     Levels: TVMStringArray;    //factor: every level seen, reference included
     FirstLevel: Integer;       //factor: the first level that has a column (1 = treatment coding)
-    Vars: TVMStringArray;      //interaction: its variables; the first varies fastest over the columns
+    Vars: TVMStringArray;      //interaction: its variables; the first varies fastest over the columns.
+                               //smooth in an interaction: the other variables
+    VarLevel: TVMIntArray;     //smooth in an interaction: per factor, the level this smooth is for
+    ByName: string;            //smooth in an interaction: what multiplies it, e.g. 'gb'; else ''
+    ByData: TVMobj;            //smooth in an interaction: that multiplier, (N,1)
     VarIsFactor: array of Boolean;        //interaction: per variable
     VarLevels: array of TVMStringArray;   //interaction: a factor's levels, as Levels
     VarFirstLevel: TVMIntArray;           //interaction: a factor's FirstLevel
@@ -216,7 +228,9 @@ function Predict(const L: TVMLoess; const X0: TVMobj; out SE: TVMobj): TVMobj; o
 
 { Smooth terms of a GAM, numbered from 0 in formula order }
 function SmoothCount(const M: TVMModel): Integer;
-function SmoothName(const M: TVMModel; Index: Integer): string;
+function SmoothName(const M: TVMModel; Index: Integer): string;    //its covariate
+function SmoothLabel(const M: TVMModel; Index: Integer): string; overload;  //'s(x)' or 's(x):gb'
+function SmoothLabel(const Trm: TVMTerm): string; overload;
 function SmoothTerm(const M: TVMModel; Index: Integer): TVMTerm;
 { The smooth's estimated effect (centred on zero, on the scale of the
   linear predictor) at NPoints evenly spaced values across its data,
@@ -294,8 +308,15 @@ type
     Name: string;              //the column; 'a:b' for an interaction
     K: Integer;
     Vars: TVMStringArray;      //the columns: one, or several for an interaction
+    SVar: Integer;             //which of Vars is the smooth; -1 if none
   end;
   TFormulaTerms = array of TFormulaTerm;
+  TFormulaPart = record
+    Name: string;
+    Smooth: Boolean;
+    K: Integer;
+  end;
+  TFormulaParts = array of TFormulaPart;
 
   TPenBlock = record
     TermIdx: Integer;
@@ -1179,16 +1200,16 @@ var
     raise EVMStats.CreateFmt(UnitName_ + 'formula "%s" : %s', [Formula, Why]);
   end;
 
-  { One column or s(column). Quiet: it came from expanding a '*', where
-    meeting a term already in the formula is not a mistake }
-  procedure AddSingle(const S: string; Quiet: Boolean);
+  { One column name, or s(column) / s(column, k=n) }
+  function ParsePart(const Raw: string): TFormulaPart;
   var
+    S: string;
     j: Integer;
-    T: TFormulaTerm;
   begin
-    T.K := 10;
+    S := Trim(Raw);
+    Result.K := 10;
     if (LowerCase(Copy(S, 1, 2)) = 's(') and (S[Length(S)] = ')') then begin
-      T.IsSmooth := True;
+      Result.Smooth := True;
       Inner := Copy(S, 3, Length(S) - 3);
       PC := Pos(',', Inner);
       if PC > 0 then begin
@@ -1200,81 +1221,90 @@ var
             Bad('the only option of s() is k');
           Arg := Trim(Copy(Arg, j + 1, MaxInt));
         end;
-        if not TryStrToInt(Arg, T.K) then Bad('k must be a whole number');
+        if not TryStrToInt(Arg, Result.K) then Bad('k must be a whole number');
       end;
-      T.Name := Trim(Inner);
+      Result.Name := Trim(Inner);
     end else begin
       if (Pos('(', S) > 0) or (Pos(')', S) > 0) then
         Bad('"' + S + '" is not a column name or s(name)');
-      T.IsSmooth := False;
-      T.Name := S;
+      Result.Smooth := False;
+      Result.Name := S;
     end;
-    if T.Name = '' then Bad('empty term');
-    for j := 0 to NT - 1 do
-      if (Length(Terms[j].Vars) = 1) and SameText(Terms[j].Name, T.Name) then begin
-        if Quiet and not (Terms[j].IsSmooth or T.IsSmooth) then Exit;
+    if Result.Name = '' then Bad('empty term');
+  end;
+
+  function SamePart(const A, B: TFormulaPart): Boolean;
+  begin
+    Result := (A.Smooth = B.Smooth) and SameText(A.Name, B.Name);
+  end;
+
+  { The term of the parts in V: a column, a smooth, or their interaction.
+    Quiet: it came from expanding a '*', where meeting a term already in
+    the formula is not a mistake }
+  procedure AddProduct(const V: TFormulaParts; Quiet: Boolean);
+  var
+    j, a, b, Hits, NSmooth: Integer;
+    T: TFormulaTerm;
+    Other: TFormulaPart;
+  begin
+    NSmooth := 0;
+    for a := 0 to High(V) do
+      if V[a].Smooth then Inc(NSmooth);
+    if NSmooth > 1 then Bad('an interaction can have only one smooth');
+    T.IsSmooth := NSmooth = 1;
+    T.K := 10;
+    T.SVar := -1;
+    T.Name := '';
+    SetLength(T.Vars, Length(V));
+    for a := 0 to High(V) do begin
+      T.Vars[a] := V[a].Name;
+      if a > 0 then T.Name := T.Name + ':';
+      if V[a].Smooth then begin
+        T.SVar := a;
+        T.K := V[a].K;
+        if Length(V) > 1 then T.Name := T.Name + 's(' + V[a].Name + ')'
+        else T.Name := V[a].Name;
+      end else
+        T.Name := T.Name + V[a].Name;
+    end;
+    for j := 0 to NT - 1 do begin
+      if Length(Terms[j].Vars) <> Length(V) then Continue;
+      //the same parts in any order are the same term
+      Hits := 0;
+      for a := 0 to High(V) do
+        for b := 0 to High(V) do begin
+          Other.Name := Terms[j].Vars[b];
+          Other.Smooth := b = Terms[j].SVar;
+          if SamePart(Other, V[a]) then Inc(Hits);
+        end;
+      if Hits = Length(V) then begin
+        if Quiet then Exit;
         Bad('"' + T.Name + '" appears twice');
       end;
-    SetLength(T.Vars, 1);
-    T.Vars[0] := T.Name;
-    SetLength(Terms, NT + 1);
-    Terms[NT] := T;
-    Inc(NT);
-  end;
-
-  { The interaction of the columns in V (or the column itself, if one) }
-  procedure AddProduct(const V: TVMStringArray; Quiet: Boolean);
-  var
-    j, a, b, Hits: Integer;
-    T: TFormulaTerm;
-  begin
-    if Length(V) = 1 then begin
-      AddSingle(V[0], Quiet);
-      Exit;
+      //a column cannot be both a linear term and a smooth
+      if (Length(V) = 1) and SameText(Terms[j].Vars[0], V[0].Name) then
+        Bad('"' + V[0].Name + '" appears twice');
     end;
-    for a := 0 to High(V) do
-      for b := a + 1 to High(V) do
-        if SameText(V[a], V[b]) then
-          Bad('"' + V[a] + '" appears twice in an interaction');
-    T.IsSmooth := False;
-    T.K := 10;
-    T.Vars := Copy(V, 0, Length(V));
-    T.Name := V[0];
-    for a := 1 to High(V) do T.Name := T.Name + ':' + V[a];
-    //the same columns in any order are the same term
-    for j := 0 to NT - 1 do
-      if Length(Terms[j].Vars) = Length(V) then begin
-        Hits := 0;
-        for a := 0 to High(V) do
-          for b := 0 to High(V) do
-            if SameText(Terms[j].Vars[b], V[a]) then Inc(Hits);
-        if Hits = Length(V) then begin
-          if Quiet then Exit;
-          Bad('"' + T.Name + '" appears twice');
-        end;
-      end;
     SetLength(Terms, NT + 1);
     Terms[NT] := T;
     Inc(NT);
   end;
 
-  { 'a:b' -> its column names }
-  function SplitColons(const S: string): TVMStringArray;
+  { 'a:s(b)' -> its parts }
+  function SplitColons(const S: string): TFormulaParts;
   var
-    j, From: Integer;
-    Part: string;
+    j, q, From: Integer;
+    Part: TFormulaPart;
   begin
     Result := nil;
     From := 1;
     for j := 1 to Length(S) + 1 do
       if (j > Length(S)) or (S[j] = ':') then begin
-        Part := Trim(Copy(S, From, j - From));
-        if Part = '' then Bad('empty term in an interaction');
-        if Pos('(', Part) > 0 then
-          Bad('a smooth cannot be in an interaction');
-        for From := 0 to High(Result) do
-          if SameText(Result[From], Part) then
-            Bad('"' + Part + '" appears twice in an interaction');
+        if Trim(Copy(S, From, j - From)) = '' then Bad('empty term in an interaction');
+        Part := ParsePart(Copy(S, From, j - From));
+        for q := 0 to High(Result) do
+          if SamePart(Result[q], Part) then
+            Bad('"' + Part.Name + '" appears twice in an interaction');
         SetLength(Result, Length(Result) + 1);
         Result[High(Result)] := Part;
         From := j + 1;
@@ -1285,8 +1315,8 @@ var
   var
     S: string;
     j, From, m, Mask, Size, Bits, a, b: Integer;
-    Ops: array of TVMStringArray;
-    V: TVMStringArray;
+    Ops: array of TFormulaParts;
+    V: TFormulaParts;
     Have: Boolean;
   begin
     S := Trim(Raw);
@@ -1302,10 +1332,6 @@ var
     end;
     if Pos('^', S) > 0 then
       Bad('"^" is not supported; write the interactions out with ":" or "*"');
-    if (Pos(':', S) = 0) and (Pos('*', S) = 0) then begin
-      AddSingle(S, False);
-      Exit;
-    end;
     //a*b*c: every product of one or more of the operands, lowest order first
     Ops := nil;
     From := 1;
@@ -1327,10 +1353,10 @@ var
         for a := 0 to m - 1 do
           if (Mask shr a) and 1 = 1 then
             for b := 0 to High(Ops[a]) do begin
-              //a column in two of the operands counts once
+              //a part in two of the operands counts once
               Have := False;
               for j := 0 to High(V) do
-                if SameText(V[j], Ops[a][b]) then Have := True;
+                if SamePart(V[j], Ops[a][b]) then Have := True;
               if Have then Continue;
               SetLength(V, Length(V) + 1);
               V[High(V)] := Ops[a][b];
@@ -1996,6 +2022,30 @@ begin
             BSplineRow(V, M.Terms[ti].XMin, M.Terms[ti].XMax, M.Terms[ti].K, B);
             ConstrainRow(B, M.Terms[ti].HouseV, M.Terms[ti].K,
               XP + r * M.P + M.Terms[ti].FirstCol);
+            if Length(M.Terms[ti].Vars) = 0 then Continue;
+            //in an interaction: times its factors' indicators and continuous values
+            V := 1;
+            for kv := 0 to High(M.Terms[ti].Vars) do begin
+              nc := T.ColIndex(M.Terms[ti].Vars[kv]);
+              if nc < 0 then
+                raise EVMStats.CreateFmt(UnitName_ + 'the table has no column "%s"',
+                  [M.Terms[ti].Vars[kv]]);
+              if T.IsMissing(r, nc) then begin
+                Ok[r] := False;
+                Break;
+              end;
+              if M.Terms[ti].VarIsFactor[kv] then begin
+                L := FindLevel(M.Terms[ti].VarLevels[kv], T.Text(r, nc));
+                if L < 0 then begin
+                  Ok[r] := False;
+                  Break;
+                end;
+                if L <> M.Terms[ti].VarLevel[kv] then V := 0;
+              end else
+                V := V * T.Value[r, nc];
+            end;
+            for j := 0 to M.Terms[ti].NCols - 1 do
+              XP[r * M.P + M.Terms[ti].FirstCol + j] := XP[r * M.P + M.Terms[ti].FirstCol + j] * V;
           end;
         end;
     end;
@@ -2067,13 +2117,171 @@ var
   begin
     Result := False;
     for q := 0 to High(FT) do begin
-      if (q = Idx) or FT[q].IsSmooth or
+      if (q = Idx) or (FT[q].IsSmooth <> FT[Idx].IsSmooth) or
          (Length(FT[q].Vars) <> Length(FT[Idx].Vars) - 1) then Continue;
       Hits := 0;
       for u := 0 to High(FT[q].Vars) do
         for w := 0 to High(FT[Idx].Vars) do
-          if (w <> Skip) and SameText(FT[q].Vars[u], FT[Idx].Vars[w]) then Inc(Hits);
+          if (w <> Skip) and SameText(FT[q].Vars[u], FT[Idx].Vars[w]) and
+             ((u = FT[q].SVar) = (w = FT[Idx].SVar)) then Inc(Hits);
       if Hits = Length(FT[q].Vars) then Exit(True);
+    end;
+  end;
+
+  { Makes Result.Terms[NT] a smooth of column XName starting at coefficient
+    P: its basis size, constraint and penalty. ByW, if given, is what
+    multiplies the smooth in each row. }
+  procedure BuildSmooth(const XName: string; KWant: Integer; const ByW: TVector);
+  var
+    r, j, a, kk: Integer;
+    B, Cm, V, TmpD: TVector;
+    XCol: TVMobj;
+    Nrm, S, VV: Double;
+    Delta: array[0..2] of Double;
+  begin
+    Result.Terms[NT].Kind := tkSmooth;
+    XCol := TC.Numeric(XName);
+    kk := Min(KWant, CountDistinct(XCol));
+    if kk < 4 then
+      raise EVMStats.CreateFmt(UnitName_ + 's(%s) : a smooth needs k >= 4 and at least 4 ' +
+        'distinct values', [XName]);
+    Result.Terms[NT].K := kk;
+    Result.Terms[NT].NCols := kk - 1;
+    Result.Terms[NT].XData := XCol;
+    MaxMinValues(XCol, Result.Terms[NT].XMax, Result.Terms[NT].XMin);
+    //column means of the basis over the data give the constraint
+    SetLength(B, kk);
+    SetLength(Cm, kk);
+    for j := 0 to kk - 1 do Cm[j] := 0;
+    for r := 0 to n - 1 do begin
+      //in an interaction the smooth is centred over the rows it acts on
+      if (ByW <> nil) and (ByW[r] = 0) then Continue;
+      BSplineRow(XCol[r, 0], Result.Terms[NT].XMin, Result.Terms[NT].XMax, kk, B);
+      for j := 0 to kk - 1 do Cm[j] := Cm[j] + B[j];
+    end;
+    Nrm := 0;
+    for j := 0 to kk - 1 do begin
+      Cm[j] := Cm[j] / n;
+      Nrm := Nrm + Cm[j] * Cm[j];
+    end;
+    Nrm := System.Sqrt(Nrm);
+    V := Copy(Cm, 0, kk);
+    if V[0] >= 0 then V[0] := V[0] + Nrm else V[0] := V[0] - Nrm;
+    Result.Terms[NT].HouseV := V;
+    //second-difference penalty in the constrained coefficients
+    SetLength(Pen, Length(Pen) + 1);
+    a := High(Pen);
+    Pen[a].TermIdx := NT;
+    Pen[a].First := P;
+    Pen[a].NCols := kk - 1;
+    Pen[a].NRows := kk - 2;
+    Pen[a].Rank := kk - 2;
+    Pen[a].Lambda := 1;
+    SetLength(Pen[a].D, (kk - 2) * (kk - 1));
+    Delta[0] := 1; Delta[1] := -2; Delta[2] := 1;
+    VV := 0;
+    for j := 0 to kk - 1 do VV := VV + V[j] * V[j];
+    SetLength(TmpD, kk);
+    for r := 0 to kk - 3 do begin
+      for j := 0 to kk - 1 do TmpD[j] := 0;
+      for j := 0 to 2 do TmpD[r + j] := Delta[j];
+      S := 0;
+      for j := 0 to kk - 1 do S := S + TmpD[j] * V[j];
+      S := 2 * S / VV;
+      for j := 1 to kk - 1 do
+        Pen[a].D[r * (kk - 1) + j - 1] := TmpD[j] - S * V[j];
+    end;
+  end;
+
+  { 's(x):g:z': a smooth of x for each combination of its factors' levels,
+    each times the continuous columns. Appends one term for each. }
+  procedure SmoothInteraction(Idx: Integer);
+  var
+    nb, kv, q, r, c, Combo, Total, Rest, Lev, NLive: Integer;
+    ByCol: TVMIntArray;
+    ByVars: TVMStringArray;
+    IsFac: array of Boolean;
+    Levs: array of TVMStringArray;
+    First, Pick: TVMIntArray;
+    ByW: TVector;
+    XName, Lbl: string;
+  begin
+    c := TC.Col(FT[Idx].Vars[FT[Idx].SVar]);
+    XName := TC.ColName[c];
+    if TC.ColKind[c] <> ckContinuous then
+      raise EVMStats.CreateFmt(UnitName_ + 's(%s) : a smooth needs a continuous column', [XName]);
+    nb := Length(FT[Idx].Vars) - 1;
+    SetLength(ByCol, nb);
+    SetLength(ByVars, nb);
+    SetLength(IsFac, nb);
+    SetLength(Levs, nb);
+    SetLength(First, nb);
+    SetLength(Pick, nb);
+    Total := 1;
+    q := 0;
+    for kv := 0 to High(FT[Idx].Vars) do begin
+      if kv = FT[Idx].SVar then Continue;
+      ByCol[q] := TC.Col(FT[Idx].Vars[kv]);
+      ByVars[q] := TC.ColName[ByCol[q]];
+      IsFac[q] := TC.ColKind[ByCol[q]] = ckCategorical;
+      First[q] := 0;
+      if IsFac[q] then begin
+        Levs[q] := SeenLevels(ByCol[q]);
+        //the first level has no smooth of its own when the term without
+        //this factor is in the model: the others are differences from it
+        First[q] := Ord(MarginPresent(Idx, kv));
+        if Length(Levs[q]) - First[q] = 0 then
+          raise EVMStats.CreateFmt(UnitName_ + 'factor "%s" has only one level in the rows used',
+            [ByVars[q]]);
+        Total := Total * (Length(Levs[q]) - First[q]);
+      end;
+      Inc(q);
+    end;
+    SetLength(ByW, n);
+    for Combo := 0 to Total - 1 do begin
+      Rest := Combo;
+      Lbl := '';
+      for q := 0 to nb - 1 do begin
+        if q > 0 then Lbl := Lbl + ':';
+        Lbl := Lbl + ByVars[q];
+        Pick[q] := -1;
+        if IsFac[q] then begin
+          Lev := Length(Levs[q]) - First[q];
+          Pick[q] := First[q] + Rest mod Lev;
+          Rest := Rest div Lev;
+          Lbl := Lbl + Levs[q][Pick[q]];
+        end;
+      end;
+      NLive := 0;
+      for r := 0 to n - 1 do begin
+        ByW[r] := 1;
+        for q := 0 to nb - 1 do
+          if IsFac[q] then begin
+            if TC.Text(r, ByCol[q]) <> Levs[q][Pick[q]] then ByW[r] := 0;
+          end else
+            ByW[r] := ByW[r] * TC.Value[r, ByCol[q]];
+        if ByW[r] <> 0 then Inc(NLive);
+      end;
+      if NLive = 0 then
+        raise EVMStats.CreateFmt(UnitName_ + 's(%s):%s has no rows', [XName, Lbl]);
+      if NT + 1 > Length(Result.Terms) then SetLength(Result.Terms, NT + 16);
+      Result.Terms[NT] := Default(TVMTerm);
+      Result.Terms[NT].FirstCol := P;
+      Result.Terms[NT].Name := XName;
+      Result.Terms[NT].Vars := Copy(ByVars, 0, nb);
+      SetLength(Result.Terms[NT].VarIsFactor, nb);
+      SetLength(Result.Terms[NT].VarLevels, nb);
+      for q := 0 to nb - 1 do begin
+        Result.Terms[NT].VarIsFactor[q] := IsFac[q];
+        Result.Terms[NT].VarLevels[q] := Levs[q];
+      end;
+      Result.Terms[NT].VarFirstLevel := Copy(First, 0, nb);
+      Result.Terms[NT].VarLevel := Copy(Pick, 0, nb);
+      Result.Terms[NT].ByName := Lbl;
+      Result.Terms[NT].ByData := ToColumn(ByW);
+      BuildSmooth(XName, FT[Idx].K, ByW);
+      Inc(P, Result.Terms[NT].NCols);
+      Inc(NT);
     end;
   end;
 
@@ -2091,7 +2299,7 @@ begin
       if SameText(T.ColName[i], Result.Response) or SameText(T.ColName[i], WeightsCol) then Continue;
       a := -1;
       for j := 0 to High(FT) do
-        if SameText(FT[j].Name, T.ColName[i]) then a := j;
+        if (Length(FT[j].Vars) = 1) and SameText(FT[j].Name, T.ColName[i]) then a := j;
       if a >= 0 then Continue;
       SetLength(FT, Length(FT) + 1);
       FT[High(FT)].IsSmooth := False;
@@ -2099,6 +2307,7 @@ begin
       FT[High(FT)].K := 10;
       SetLength(FT[High(FT)].Vars, 1);
       FT[High(FT)].Vars[0] := T.ColName[i];
+      FT[High(FT)].SVar := -1;
     end;
   //lower-order terms first, otherwise in the order written
   for i := 1 to High(FT) do begin
@@ -2169,8 +2378,13 @@ begin
     P := 1;
   end;
   for i := 0 to High(FT) do begin
+    if NT + 1 > Length(Result.Terms) then SetLength(Result.Terms, NT + 16);
     Result.Terms[NT] := Default(TVMTerm);
     Result.Terms[NT].FirstCol := P;
+    if FT[i].IsSmooth and (Length(FT[i].Vars) > 1) then begin
+      SmoothInteraction(i);
+      Continue;
+    end;
     if Length(FT[i].Vars) > 1 then begin
       Result.Terms[NT].Kind := tkInteraction;
       nv := Length(FT[i].Vars);
@@ -2231,56 +2445,7 @@ begin
           [FT[i].Name]);
     end
     else if FT[i].IsSmooth then begin
-      Result.Terms[NT].Kind := tkSmooth;
-      XCol := TC.Numeric(FT[i].Name);
-      kk := Min(FT[i].K, CountDistinct(XCol));
-      if kk < 4 then
-        raise EVMStats.CreateFmt(UnitName_ + 's(%s) : a smooth needs k >= 4 and at least 4 ' +
-          'distinct values', [FT[i].Name]);
-      Result.Terms[NT].K := kk;
-      Result.Terms[NT].NCols := kk - 1;
-      Result.Terms[NT].XData := XCol;
-      MaxMinValues(XCol, Result.Terms[NT].XMax, Result.Terms[NT].XMin);
-      //column means of the basis over the data give the constraint
-      SetLength(B, kk);
-      SetLength(Cm, kk);
-      for j := 0 to kk - 1 do Cm[j] := 0;
-      for r := 0 to n - 1 do begin
-        BSplineRow(XCol[r, 0], Result.Terms[NT].XMin, Result.Terms[NT].XMax, kk, B);
-        for j := 0 to kk - 1 do Cm[j] := Cm[j] + B[j];
-      end;
-      Nrm := 0;
-      for j := 0 to kk - 1 do begin
-        Cm[j] := Cm[j] / n;
-        Nrm := Nrm + Cm[j] * Cm[j];
-      end;
-      Nrm := System.Sqrt(Nrm);
-      V := Copy(Cm, 0, kk);
-      if V[0] >= 0 then V[0] := V[0] + Nrm else V[0] := V[0] - Nrm;
-      Result.Terms[NT].HouseV := V;
-      //second-difference penalty in the constrained coefficients
-      SetLength(Pen, Length(Pen) + 1);
-      a := High(Pen);
-      Pen[a].TermIdx := NT;
-      Pen[a].First := P;
-      Pen[a].NCols := kk - 1;
-      Pen[a].NRows := kk - 2;
-      Pen[a].Rank := kk - 2;
-      Pen[a].Lambda := 1;
-      SetLength(Pen[a].D, (kk - 2) * (kk - 1));
-      Delta[0] := 1; Delta[1] := -2; Delta[2] := 1;
-      VV := 0;
-      for j := 0 to kk - 1 do VV := VV + V[j] * V[j];
-      SetLength(TmpD, kk);
-      for r := 0 to kk - 3 do begin
-        for j := 0 to kk - 1 do TmpD[j] := 0;
-        for j := 0 to 2 do TmpD[r + j] := Delta[j];
-        S := 0;
-        for j := 0 to kk - 1 do S := S + TmpD[j] * V[j];
-        S := 2 * S / VV;
-        for j := 1 to kk - 1 do
-          Pen[a].D[r * (kk - 1) + j - 1] := TmpD[j] - S * V[j];
-      end;
+      BuildSmooth(FT[i].Name, FT[i].K, nil);
     end
     else begin
       Result.Terms[NT].Kind := tkLinear;
@@ -2311,7 +2476,7 @@ begin
         end;
       tkSmooth:
         for j := 1 to Result.Terms[i].NCols do begin
-          Result.CoefNames[NCoef] := Format('s(%s).%d', [Result.Terms[i].Name, j]);
+          Result.CoefNames[NCoef] := Format('%s.%d', [SmoothLabel(Result.Terms[i]), j]);
           Inc(NCoef);
         end;
       tkInteraction:
@@ -2547,6 +2712,17 @@ begin
   Result := M.Terms[SmoothTermIndex(M, Index)].Name;
 end;
 
+function SmoothLabel(const Trm: TVMTerm): string;
+begin
+  Result := 's(' + Trm.Name + ')';
+  if Trm.ByName <> '' then Result := Result + ':' + Trm.ByName;
+end;
+
+function SmoothLabel(const M: TVMModel; Index: Integer): string;
+begin
+  Result := SmoothLabel(M.Terms[SmoothTermIndex(M, Index)]);
+end;
+
 function SmoothTerm(const M: TVMModel; Index: Integer): TVMTerm;
 begin
   Result := M.Terms[SmoothTermIndex(M, Index)];
@@ -2601,25 +2777,37 @@ begin
   end;
 end;
 
+{ In an interaction only the rows the smooth acts on are returned, and
+  the residual is divided by what multiplies the smooth there }
 procedure SmoothPartialResiduals(const M: TVMModel; Index: Integer;
   out X, PartialResid: TVMobj);
 var
   Trm: TVMTerm;
-  i: Integer;
-  B, Bc: TVector;
-  F, Vr: Double;
+  i, Cnt: Integer;
+  B, Bc, XV, PV: TVector;
+  F, Vr, By: Double;
   WR: TVMobj;
 begin
   Trm := M.Terms[SmoothTermIndex(M, Index)];
   SetLength(B, Trm.K);
   SetLength(Bc, Trm.NCols);
   WR := Residuals(M, rtWorking);
-  X := CopyObj(Trm.XData);
-  PartialResid := TVMobj.Create(M.N, 1);
+  SetLength(XV, M.N);
+  SetLength(PV, M.N);
+  Cnt := 0;
   for i := 0 to M.N - 1 do begin
+    By := 1;
+    if Trm.ByName <> '' then By := Trm.ByData[i, 0];
+    if By = 0 then Continue;
     SmoothAt(M, Trm, Trm.XData[i, 0], B, Bc, F, Vr);
-    PartialResid[i, 0] := F + WR[i, 0];
+    XV[Cnt] := Trm.XData[i, 0];
+    PV[Cnt] := F + WR[i, 0] / By;
+    Inc(Cnt);
   end;
+  SetLength(XV, Cnt);
+  SetLength(PV, Cnt);
+  X := ToColumn(XV);
+  PartialResid := ToColumn(PV);
 end;
 
 { ---- summaries ------------------------------------------------------------ }
@@ -2672,6 +2860,8 @@ begin
     if M.Terms[i].Kind = tkSmooth then
       for j := 0 to M.Terms[i].NCols - 1 do IsSmoothCoef[M.Terms[i].FirstCol + j] := True;
   W := 12;
+  for i := 0 to High(M.Terms) do
+    if M.Terms[i].Kind = tkSmooth then W := Max(W, Length(SmoothLabel(M.Terms[i])) + 1);
   NPar := 0;
   for i := 0 to M.P - 1 do
     if not IsSmoothCoef[i] then begin
@@ -2695,7 +2885,7 @@ begin
     Result.Add(Format('%-*s %8s %7s %10s %10s %10s', [W, '', 'edf', 'Ref.df', StatName, 'p-value', 'lambda']));
     for i := 0 to High(M.Terms) do
       if M.Terms[i].Kind = tkSmooth then
-        Result.Add(Format('%-*s %8.3f %7.0f %10.4g %10s %10.4g %s', [W, 's(' + M.Terms[i].Name + ')',
+        Result.Add(Format('%-*s %8.3f %7.0f %10.4g %10s %10.4g %s', [W, SmoothLabel(M.Terms[i]),
           M.Terms[i].EDF, M.Terms[i].RefDF, M.Terms[i].Stat, PText(M.Terms[i].PValue),
           M.Terms[i].Lambda, Stars(M.Terms[i].PValue)]));
     Result.Add('');

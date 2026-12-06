@@ -1144,10 +1144,28 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
   treatment-coded when the term without it is in the model and gets a
   column for every level otherwise (R's rule): `g*x` gives a slope and
   its differences, `g + g:x` a slope for each group. Coefficients are
-  named `gb:x`; the first variable varies fastest. No smooths in an
-  interaction, and no `^`. `y ~ a:b` alone, or a factor combination
-  with no rows, is rank deficient and raises, where R would drop a
-  column.
+  named `gb:x`; the first variable varies fastest. No `^`. `y ~ a:b`
+  alone, or a factor combination with no rows, is rank deficient and
+  raises, where R would drop a column.
+- **Smooths in interactions** (same day, `FitGAM`): one part of an
+  interaction may be `s()`. `s(x):g` is a smooth of x for each level of
+  factor g (mgcv's `by=`), and `s(x):z` is z times a smooth of x.
+  - Each is its own `tkSmooth` term with its own penalty, `Lambda`,
+    edf and test, so `SmoothCurve`, `PlotSmooth` and `Summary` treat
+    it like any smooth. `Vars`/`VarLevel`/`ByData` hold what multiplies
+    it; `SmoothLabel` gives `s(x):gb` (`SmoothName` is still `x`).
+  - Every one is centred over the rows it acts on, so the plain term
+    must be beside it: `g + s(x):g`, `z + s(x):z`. That differs from
+    mgcv, which leaves a continuous-`by` smooth uncentred.
+  - The factor rule is the same as above with `s(x)` as the margin:
+    `s(x)*g` is `s(x) + g + s(x):g`, where only the levels after the
+    first get a smooth, of the difference from `s(x)`.
+  - All levels share knots over x's whole range. Only one smooth in an
+    interaction (no tensor products).
+  - Partial residuals for such a smooth are its own rows only, with the
+    residual divided by the multiplier.
+  - On the A&E data, `s(Respiratory Rate):Conscious Level` gives
+    deviance 4360.5, AIC 4400.4 (GAM 4401.1), edf 20.0, ROC area 0.749.
 - **One engine** (`FitEngine`) does LM, GLM and GAM. Each IRLS step is a
   Householder QR of `sqrt(W) X`, written in plain Pascal (`HouseQR`):
   newVM binds no LAPACKE QR that returns R, and this way it is the same
@@ -1193,11 +1211,11 @@ gained **`SetSeriesData(Index, X, Y)`**: one series' own X and Y in bulk,
 leaving the others alone (`SetData` shares one X; `PlotXY` refits the
 bounds per point).
 
-**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (29) in
+**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (33) in
 `newVMTests.pas`, every expected value a closed form or an identity
 (group means, a 2x2 table's log odds ratio and its standard error, a
 polynomial a local fit must reproduce, leverages summing to the edf).
-371/371 with all libraries; not run with `PUREPASCAL` forced on.
+375/375 with all libraries; not run with `PUREPASCAL` forced on.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 

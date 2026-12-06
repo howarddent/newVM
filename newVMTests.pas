@@ -701,6 +701,10 @@ type
     procedure TestInteractionTwoFactorsCellMeans;
     procedure TestInteractionContinuousAndThreeWay;
     procedure TestInteractionPredictAndLogistic;
+    procedure TestSmoothByFactor;
+    procedure TestSmoothTimesFactorIsDifference;
+    procedure TestSmoothByContinuous;
+    procedure TestSmoothInteractionPredictAndPartials;
     procedure TestLogisticTwoByTwoTable;
     procedure TestBinomialProportionsMatchBinaryRows;
     procedure TestPoissonFactorGivesGroupRates;
@@ -5757,7 +5761,7 @@ end;
 
 procedure TVMStatsTests.Raise_SmoothInInteraction;
 begin
-  FitGAM(LineTable, 'y ~ s(x):x');
+  FitGAM(LineTable, 'y ~ s(x):s(x, k=5)');
 end;
 
 procedure TVMStatsTests.Raise_InteractionTwice;
@@ -5915,6 +5919,129 @@ begin
   AssertEquals('interaction', Ln((9 / 1) / (4 / 6)) - Ln((5 / 5) / (2 / 8)), M.Coef[3, 0], 1e-6);
   AssertEquals('its standard error', Sqrt(1 / 2 + 1 / 8 + 1 / 5 + 1 / 5 + 1 / 4 + 1 / 6 + 1 / 9 + 1),
     M.StdErr[3, 0], 1e-5);
+end;
+
+{ Two groups on [0, 1]: a follows sin(2 pi x), b the line 1 + x }
+function TwoCurvesTable(N: Integer; Amp: Double): TVMDataTable;
+var XV, YV, ZV: array of Double; G: array of string; i: Integer;
+begin
+  Result := Default(TVMDataTable);
+  SetLength(XV, N); SetLength(YV, N); SetLength(ZV, N); SetLength(G, N);
+  for i := 0 to N - 1 do begin
+    XV[i] := (i div 2) / (N div 2 - 1);
+    ZV[i] := 1 + 2 * Frac(i * 0.61803398875);
+    if i mod 2 = 0 then begin
+      G[i] := 'a';
+      YV[i] := Sin(2 * Pi * XV[i]);
+    end else begin
+      G[i] := 'b';
+      YV[i] := 1 + XV[i];
+    end;
+    YV[i] := YV[i] + Amp * StatsNoise(i);
+  end;
+  Result.AddCategorical('g', G);
+  Result.AddContinuous('x', XV);
+  Result.AddContinuous('z', ZV);
+  Result.AddContinuous('y', YV);
+end;
+
+procedure TVMStatsTests.TestSmoothByFactor;
+var T: TVMDataTable; M: TVMModel; i: Integer; Err, SumA, SumB, Truth: Double;
+begin
+  T := TwoCurvesTable(400, 0.2);
+  M := FitGAM(T, 'y ~ g + s(x):g');
+  AssertTrue('converged', M.Converged);
+  AssertEquals('a smooth for each level', 2, SmoothCount(M));
+  AssertEquals('s(x):ga', SmoothLabel(M, 0));
+  AssertEquals('s(x):gb', SmoothLabel(M, 1));
+  AssertEquals('covariate', 'x', SmoothName(M, 1));
+  AssertEquals('P', 2 + 9 + 9, M.P);
+  AssertEquals('s(x):gb.1', M.CoefNames[11]);
+  AssertTrue(Format('a is a curve (edf %.2f)', [SmoothTerm(M, 0).EDF]), SmoothTerm(M, 0).EDF > 3);
+  AssertTrue(Format('b is a line (edf %.2f)', [SmoothTerm(M, 1).EDF]), SmoothTerm(M, 1).EDF < 1.6);
+  AssertTrue('own smoothing parameters', SmoothTerm(M, 1).Lambda > 100 * SmoothTerm(M, 0).Lambda);
+  Err := 0; SumA := 0; SumB := 0;
+  for i := 0 to 399 do begin
+    if i mod 2 = 0 then Truth := Sin(2 * Pi * T.Value[i, 1]) else Truth := 1 + T.Value[i, 1];
+    Err := Max(Err, Abs(M.Fitted[i, 0] - Truth));
+    //the residuals of each group sum to zero: g is unpenalised
+    if i mod 2 = 0 then SumA := SumA + M.Y[i, 0] - M.Fitted[i, 0]
+    else SumB := SumB + M.Y[i, 0] - M.Fitted[i, 0];
+  end;
+  AssertTrue(Format('within 0.08 of both curves (%.4f)', [Err]), Err < 0.08);
+  AssertEquals('group a residuals', 0.0, SumA, 1e-6);
+  AssertEquals('group b residuals', 0.0, SumB, 1e-6);
+end;
+
+procedure TVMStatsTests.TestSmoothTimesFactorIsDifference;
+var T: TVMDataTable; M, M2: TVMModel; i: Integer; Err, Truth: Double; X, F, SE: TVMobj;
+begin
+  T := TwoCurvesTable(400, 0.2);
+  //s(x)*g is g + s(x) + s(x):g, and with s(x) there only b gets its own smooth
+  M := FitGAM(T, 'y ~ s(x)*g');
+  AssertEquals('two smooths', 2, SmoothCount(M));
+  AssertEquals('s(x)', SmoothLabel(M, 0));
+  AssertEquals('s(x):gb', SmoothLabel(M, 1));
+  AssertEquals('terms in the order written', 'gb', M.CoefNames[10]);
+  Err := 0;
+  for i := 0 to 399 do begin
+    if i mod 2 = 0 then Truth := Sin(2 * Pi * T.Value[i, 1]) else Truth := 1 + T.Value[i, 1];
+    Err := Max(Err, Abs(M.Fitted[i, 0] - Truth));
+  end;
+  AssertTrue(Format('within 0.1 of both curves (%.4f)', [Err]), Err < 0.1);
+  //the second smooth is b's curve less a's: centred (x - 1/2) - sin(2 pi x)
+  SmoothCurve(M, 1, 50, X, F, SE);
+  Err := 0;
+  for i := 0 to 49 do
+    Err := Max(Err, Abs(F[i, 0] - (X[i, 0] - 0.5 - Sin(2 * Pi * X[i, 0]))));
+  AssertTrue(Format('the difference curve (%.4f)', [Err]), Err < 0.12);
+  M2 := FitGAM(T, 'y ~ g + s(x) + g:s(x)');
+  AssertEquals('written out, in either order', M.Deviance, M2.Deviance, 1e-8);
+end;
+
+procedure TVMStatsTests.TestSmoothByContinuous;
+var T: TVMDataTable; M: TVMModel; XV, ZV, YV: array[0..299] of Double; i: Integer;
+    X, F, SE: TVMobj; Err: Double;
+begin
+  //y = z (1 + sin(2 pi x)): the coefficient of z varies with x
+  for i := 0 to 299 do begin
+    XV[i] := i / 299;
+    ZV[i] := 1 + 2 * Frac(i * 0.61803398875);
+    YV[i] := ZV[i] * (1 + Sin(2 * Pi * XV[i])) + 0.2 * StatsNoise(i);
+  end;
+  T.AddContinuous('x', XV);
+  T.AddContinuous('z', ZV);
+  T.AddContinuous('y', YV);
+  M := FitGAM(T, 'y ~ z + s(x):z');
+  AssertEquals('s(x):z', SmoothLabel(M, 0));
+  AssertEquals('mean coefficient of z', 1.0, M.Coef[1, 0], 0.03);
+  AssertEquals('no intercept in the truth', 0.0, M.Coef[0, 0], 0.08);
+  SmoothCurve(M, 0, 60, X, F, SE);
+  Err := 0;
+  for i := 0 to 59 do Err := Max(Err, Abs(F[i, 0] - Sin(2 * Pi * X[i, 0])));
+  AssertTrue(Format('the varying part (%.4f)', [Err]), Err < 0.08);
+end;
+
+procedure TVMStatsTests.TestSmoothInteractionPredictAndPartials;
+var T, U: TVMDataTable; M: TVMModel; P, PX, PR: TVMobj; i: Integer;
+begin
+  T := TwoCurvesTable(200, 0.2);
+  M := FitGAM(T, 'y ~ g + s(x, k=8):g');
+  AssertEquals('k', 8, SmoothTerm(M, 1).K);
+  P := Predict(M, T);
+  for i := 0 to 199 do AssertEquals('fitted', M.Fitted[i, 0], P[i, 0], 1e-8);
+  U.AddCategorical('g', ['b', 'a', 'q']);
+  U.AddContinuous('x', [0.25, 0.25, 0.5]);
+  P := Predict(M, U);
+  AssertEquals('b at 0.25', 1.25, P[0, 0], 0.08);
+  AssertEquals('a at 0.25', 1.0, P[1, 0], 0.1);
+  AssertTrue('unknown level', IsNan(P[2, 0]));
+  //partial residuals: only the rows of that smooth's level
+  SmoothPartialResiduals(M, 1, PX, PR);
+  AssertEquals('rows of b', 100, PX.Rows);
+  AssertEquals('first b row', T.Value[1, 1], PX[0, 0], DblTol);
+  //group b's fitted value is intercept + gb + its smooth
+  AssertEquals('partial residual', M.Y[1, 0] - M.Coef[0, 0] - M.Coef[1, 0], PR[0, 0], 1e-8);
 end;
 
 procedure TVMStatsTests.TestDistributionsKnownValues;
@@ -6080,7 +6207,7 @@ procedure TVMStatsTests.TestModelBadInputRaises;
 begin
   AssertException('rank', EVMStats, @Raise_RankDeficient);
   AssertException('a column twice in an interaction', EVMStats, @Raise_Interaction);
-  AssertException('s() in an interaction', EVMStats, @Raise_SmoothInInteraction);
+  AssertException('two smooths in an interaction', EVMStats, @Raise_SmoothInInteraction);
   AssertException('the same interaction twice', EVMStats, @Raise_InteractionTwice);
   AssertException('^', EVMStats, @Raise_Power);
   AssertException('s() in LM', EVMStats, @Raise_SmoothInLM);

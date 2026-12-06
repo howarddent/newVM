@@ -305,8 +305,8 @@ begin
     Upper[i, 0] := Fit[i, 0] + Z * SE[i, 0];
     Lower[i, 0] := Fit[i, 0] - Z * SE[i, 0];
   end;
-  Reset(Plot, Format('s(%s), edf %.2f, with %.0f%% band', [Trm.Name, Trm.EDF, 100 * Level]), Trm.Name,
-    Format('s(%s)', [Trm.Name]));
+  Reset(Plot, Format('%s, edf %.2f, with %.0f%% band', [SmoothLabel(Trm), Trm.EDF, 100 * Level]), Trm.Name,
+    SmoothLabel(Trm));
   k := 0;
   if ShowPartialResiduals then begin
     SmoothPartialResiduals(M, Index, PX, PR);
