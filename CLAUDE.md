@@ -3308,8 +3308,20 @@ packages. Compiled binaries and each demo's own `lib/` output are
     pressure (edf 3.8) are clearly non-linear: risk rises with
     respiratory rate up to about 40 and with blood pressure falling
     below about 120. Heart rate and sex add nothing in either model.
-  - `--snapshot=<prefix>` saves every plot of both models and the
-    window, prints both summaries and exits; `--model=<0|1>`.
+  - **Interaction model** (same day, a third choice between the two):
+    `Conscious Level*Respiratory Rate` in the logistic regression.
+    Deviance 4442.9, AIC 4464.9, ROC area 0.738; against the plain
+    model 12.05 on 3 df, p = 0.007. It was the readable one of the two
+    pairs out of ten with p < 0.01 (the other is respiratory rate x
+    heart rate, p = 0.002), so the p is not strong evidence. The odds
+    ratio per 10 breaths/min is 2.15 (1.87 to 2.47) at level 4 against
+    1.55-1.62 at levels 1-3. The memo gives these (`AddInteractionInfo`,
+    through `M.Cov`) and the second tab plots the fitted probability
+    against respiratory rate, a line a level (`PlotInteraction`, by
+    `Predict` on a made-up table).
+  - `--snapshot=<prefix>` saves every plot of the three models and the
+    window, prints the summaries and exits; `--model=<0..2>` (0
+    logistic, 1 interaction, 2 GAM, the default).
     Build with `--ws=gtk2`.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),

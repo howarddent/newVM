@@ -27,15 +27,26 @@ unit uaemain;
      with a blood pressure of 0, and its rate rises from 21 % at
      conscious level 4 to 60 % at level 1.
 
-     TWO MODELS of the probability of death, both binomial with a logit
+     THREE MODELS of the probability of death, all binomial with a logit
      link:
        logistic   Outcome ~ Sex + Conscious Level + Respiratory Rate
                             + Heart Rate + Blood Pressure
-       GAM        the same with the three vital signs as smooths s()
+       with an interaction
+                  the same with Conscious Level*Respiratory Rate: the
+                  respiratory rate has its own slope at each conscious
+                  level. Of the ten pairs of predictors this is the
+                  clinically readable one with a clear effect (deviance
+                  down 12.0 on 3 degrees of freedom, p = 0.007 - one of
+                  ten looked at, so not strong evidence on its own).
+                  Its memo has the likelihood-ratio test against the
+                  plain model and the odds ratio per 10 breaths/min at
+                  each level, and the second tab plots the fitted
+                  probability against respiratory rate, a line a level.
+       GAM        the first with the three vital signs as smooths s()
      Sex and Conscious Level are made categorical (TVMDataTable.
      AsCategorical), so each level has its own coefficient against the
      first. Both are fitted whenever the data change; the radio group
-     picks which one is shown, and the memo ends with the two side by
+     picks which one is shown, and the memo ends with the three side by
      side (AIC and area under the ROC curve).
 
      The file has two heart rates over 600, which can only be slips of
@@ -48,16 +59,17 @@ unit uaemain;
                          a 0/1 response the points lie in two bands; read
                          the loess trend, which should stay near zero.
        ROC and smooths   the ROC curve and, for the GAM, each smooth
-                         with its 95 % band on the logit scale
+                         with its 95 % band on the logit scale; for the
+                         interaction model, the fitted lines
        Calibration       observed outcome against fitted probability
                          with a loess trend (a calibrated model follows
                          y = x), Cook's distance, and the residual
                          histogram
 
-     COMMAND LINE: --data=<file>, --model=<0|1>, and
-     --snapshot=<prefix>, which saves every plot of both models as
-     <prefix>_<logit|gam>_<tab><n>.png and the window as a BMP, prints
-     both summaries and exits.
+     COMMAND LINE: --data=<file>, --model=<0..2>, and
+     --snapshot=<prefix>, which saves every plot of each model as
+     <prefix>_<logit|inter|gam>_<tab><n>.png and the window as a BMP, prints
+     the summaries and exits.
 
 *******************************************************************************}
 
@@ -80,9 +92,10 @@ type
     FRaw: TVMDataTable;          //as loaded
     FHaveData: Boolean;
     FFileName: string;
-    FModels: array[0..1] of TVMModel;   //0 logistic, 1 GAM
-    FAUC: array[0..1] of Double;
-    FFitMs: array[0..1] of Integer;
+    FTbl: TVMDataTable;          //the rows the models were fitted to
+    FModels: array[0..2] of TVMModel;   //0 logistic, 1 with the interaction, 2 GAM
+    FAUC: array[0..2] of Double;
+    FFitMs: array[0..2] of Integer;
     FNExcluded: Integer;
     FSnapshot: string;
     FStarted: Boolean;
@@ -99,6 +112,8 @@ type
     procedure LoadFile(const AFileName: string);
     procedure FitModels;
     procedure ShowModel;
+    procedure AddInteractionInfo(const M: TVMModel);
+    procedure PlotInteraction(Plot: TVMPlot2D; const M: TVMModel);
     procedure LayoutTab(Tab: Integer);
     procedure TabResize(Sender: TObject);
     procedure ModelChanged(Sender: TObject);
@@ -118,7 +133,9 @@ implementation
 const
   LogitFormula = 'Outcome ~ Sex + Conscious Level + Respiratory Rate + Heart Rate + Blood Pressure';
   GamFormula   = 'Outcome ~ Sex + Conscious Level + s(Respiratory Rate) + s(Heart Rate) + s(Blood Pressure)';
-  ModelTag: array[0..1] of string = ('logit', 'gam');
+  InterFormula = 'Outcome ~ Sex + Conscious Level*Respiratory Rate + Heart Rate + Blood Pressure';
+  ModelTag: array[0..2] of string = ('logit', 'inter', 'gam');
+  GamModel = 2;
   TabTag: array[0..2] of string = ('diag', 'terms', 'calib');
   MaxHeartRate = 300;
 
@@ -139,11 +156,12 @@ begin
 
   rgModel := TRadioGroup.Create(Self);
   rgModel.Parent := pnlLeft;
-  rgModel.SetBounds(8, 8, 300, 76);
+  rgModel.SetBounds(8, 8, 300, 96);
   rgModel.Caption := 'Model shown';
   rgModel.Items.Add('Logistic regression');
+  rgModel.Items.Add('Logistic with an interaction');
   rgModel.Items.Add('Generalised additive model');
-  rgModel.ItemIndex := StrToIntDef(Application.GetOptionValue('model'), 1);
+  rgModel.ItemIndex := EnsureRange(StrToIntDef(Application.GetOptionValue('model'), GamModel), 0, 2);
 
   cbOutliers := TCheckBox.Create(Self);
   cbOutliers.Parent := pnlLeft;
@@ -163,12 +181,12 @@ begin
 
   lblFile := TLabel.Create(Self);
   lblFile.Parent := pnlLeft;
-  lblFile.SetBounds(8, 92, 580, 18);
+  lblFile.SetBounds(8, 110, 580, 18);
   lblFile.Caption := 'No data loaded';
 
   memSummary := TMemo.Create(Self);
   memSummary.Parent := pnlLeft;
-  memSummary.SetBounds(8, 114, 584, 100);
+  memSummary.SetBounds(8, 132, 584, 100);
   memSummary.Anchors := [akLeft, akTop, akRight, akBottom];
   memSummary.Height := pnlLeft.ClientHeight - 122;
   memSummary.ReadOnly := True;
@@ -272,10 +290,14 @@ begin
       Tbl := FRaw.SelectRows(Find(FRaw.Numeric('Heart Rate'), cmpLE, MaxHeartRate));
       FNExcluded := FRaw.RowCount - Tbl.RowCount;
     end;
-    for k := 0 to 1 do begin
+    FTbl := Tbl;
+    for k := 0 to 2 do begin
       T0 := GetTickCount64;
-      if k = 0 then FModels[k] := FitGLM(Tbl, LogitFormula, famBinomial)
+      case k of
+        0: FModels[k] := FitGLM(Tbl, LogitFormula, famBinomial);
+        1: FModels[k] := FitGLM(Tbl, InterFormula, famBinomial);
       else FModels[k] := FitGAM(Tbl, GamFormula, famBinomial);
+      end;
       FFitMs[k] := GetTickCount64 - T0;
       FAUC[k] := ROCCurve(FModels[k], FPR, TPR);
     end;
@@ -319,10 +341,10 @@ begin
       SL.Free;
     end;
     memSummary.Lines.Add('');
-    memSummary.Lines.Add('THE TWO MODELS');
+    memSummary.Lines.Add('THE THREE MODELS');
     memSummary.Lines.Add(Format('%-28s %10s %10s %8s %8s %8s',
       ['', 'deviance', 'AIC', 'edf', 'ROC area', 'fit ms']));
-    for k := 0 to 1 do
+    for k := 0 to 2 do
       memSummary.Lines.Add(Format('%-28s %10.1f %10.1f %8.2f %8.4f %8d',
         [rgModel.Items[k], FModels[k].Deviance, FModels[k].AIC, FModels[k].EDF,
          FAUC[k], FFitMs[k]]));
@@ -334,6 +356,7 @@ begin
           Exp(M.Coef[k, 0]), Exp(M.Coef[k, 0] - 1.96 * M.StdErr[k, 0]),
           Exp(M.Coef[k, 0] + 1.96 * M.StdErr[k, 0])]));
     end;
+    if Idx = 1 then AddInteractionInfo(M);
   finally
     memSummary.Lines.EndUpdate;
   end;
@@ -346,6 +369,10 @@ begin
     FPlots[1, k].Visible := k <= NS;
     if k <= NS then PlotSmooth(FPlots[1, k], M, k - 1, cbPartial.Checked);
   end;
+  if Idx = 1 then begin
+    FPlots[1, 1].Visible := True;
+    PlotInteraction(FPlots[1, 1], M);
+  end;
   cbPartial.Enabled := NS > 0;
 
   PlotObservedVsFitted(FPlots[2, 0], M);
@@ -357,6 +384,106 @@ begin
   PlotResidualHistogram(FPlots[2, 2], M);
 
   for k := 0 to 2 do LayoutTab(k);
+end;
+
+function CoefIndex(const M: TVMModel; const AName: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to M.P - 1 do
+    if M.CoefNames[i] = AName then Exit(i);
+  raise Exception.CreateFmt('no coefficient "%s"', [AName]);
+end;
+
+{ What the interaction says: the likelihood-ratio test against the model
+  without it, and the respiratory rate's odds ratio at each conscious
+  level. At the first level that is the main effect; at the others the
+  main effect plus that level's interaction coefficient, whose variance
+  needs their covariance. }
+procedure TForm1.AddInteractionInfo(const M: TVMModel);
+var
+  Lv: TVMStringArray;
+  L, a, b, DF: Integer;
+  B10, SE, DDev: Double;
+begin
+  DDev := FModels[0].Deviance - M.Deviance;
+  DF := M.P - FModels[0].P;
+  memSummary.Lines.Add('');
+  memSummary.Lines.Add('THE INTERACTION');
+  memSummary.Lines.Add(Format('Against the logistic regression without it: deviance down %.2f on ' +
+    '%d degrees of freedom, p = %.2g (likelihood-ratio test).', [DDev, DF, ChiSqUpperP(DDev, DF)]));
+  memSummary.Lines.Add('It was picked from the ten pairs of predictors, so read that p with care.');
+  memSummary.Lines.Add('');
+  memSummary.Lines.Add('Odds ratio of death per 10 breaths/min more, by conscious level (95% interval):');
+  Lv := FTbl.Levels('Conscious Level');
+  a := CoefIndex(M, 'Respiratory Rate');
+  for L := 0 to High(Lv) do begin
+    B10 := M.Coef[a, 0];
+    SE := M.Cov[a, a];
+    if L > 0 then begin
+      b := CoefIndex(M, 'Conscious Level' + Lv[L] + ':Respiratory Rate');
+      B10 := B10 + M.Coef[b, 0];
+      SE := SE + M.Cov[b, b] + 2 * M.Cov[a, b];
+    end;
+    B10 := 10 * B10;
+    SE := 10 * Sqrt(SE);
+    memSummary.Lines.Add(Format('  level %-4s %8.2f  (%.2f to %.2f)', [Lv[L], Exp(B10),
+      Exp(B10 - 1.96 * SE), Exp(B10 + 1.96 * SE)]));
+  end;
+end;
+
+{ The interaction model's fitted probability of death against respiratory
+  rate, one line for each conscious level, by Predict on a made-up table:
+  the first sex, and the median heart rate and blood pressure }
+procedure TForm1.PlotInteraction(Plot: TVMPlot2D; const M: TVMModel);
+const
+  NG = 60;
+  Cols: array[0..3] of TColor = ($002020C0, $000080E0, $00A08000, $00A03030);
+var
+  Lv: TVMStringArray;
+  U: TVMDataTable;
+  X, RR: TVMobj;
+  Ys: array of TVMobj;
+  Lab: array of string;
+  Lo, Hi, HR, BP: Double;
+  L, i: Integer;
+begin
+  Lv := FTbl.Levels('Conscious Level');
+  RR := FTbl.Numeric('Respiratory Rate');
+  Lo := SampleQuantile(RR, 0.01);
+  Hi := SampleQuantile(RR, 0.99);
+  HR := SampleMedian(FTbl.Numeric('Heart Rate'));
+  BP := SampleMedian(FTbl.Numeric('Blood Pressure'));
+  X := TVMobj.Create(NG, 1);
+  for i := 0 to NG - 1 do X[i, 0] := Lo + (Hi - Lo) * i / (NG - 1);
+  SetLength(Ys, Length(Lv));
+  SetLength(Lab, NG);
+  for L := 0 to High(Lv) do begin
+    U := Default(TVMDataTable);
+    U.AddContinuous('Respiratory Rate', X);
+    for i := 0 to NG - 1 do Lab[i] := FTbl.Levels('Sex')[0];
+    U.AddCategorical('Sex', Lab);
+    for i := 0 to NG - 1 do Lab[i] := Lv[L];
+    U.AddCategorical('Conscious Level', Lab);
+    U.AddContinuous('Heart Rate', X * 0.0);
+    U.AddContinuous('Blood Pressure', X * 0.0);
+    for i := 0 to NG - 1 do begin
+      U.Value[i, U.Col('Heart Rate')] := HR;
+      U.Value[i, U.Col('Blood Pressure')] := BP;
+    end;
+    Ys[L] := Predict(M, U);
+  end;
+  Plot.ClearSeries;
+  Plot.ClearXBands;
+  Plot.ClearXMarkers;
+  Plot.ClearXTickLabels;
+  Plot.Title := 'Fitted probability of death by conscious level';
+  Plot.XAxisTitle := 'Respiratory Rate';
+  Plot.YAxisTitle := Format('Probability (sex %s, median heart rate and BP)', [FTbl.Levels('Sex')[0]]);
+  Plot.LegendCorner := lcTopLeft;
+  Plot.SetData(X, Ys);
+  for L := 0 to High(Lv) do
+    Plot.SetSeriesStyle(L, Cols[L mod 4], 2.0, plsSolid, 'level ' + Lv[L]);
 end;
 
 { The visible plots of a tab in a grid: one fills it, two sit side by
@@ -424,7 +551,7 @@ var
   F: string;
   Bmp: TBitmap;
 begin
-  for m := 0 to 1 do begin
+  for m := 0 to 2 do begin
     rgModel.ItemIndex := m;
     ShowModel;
     WriteLn(memSummary.Lines.Text);
