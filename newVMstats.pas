@@ -86,6 +86,18 @@ unit newVMstats;
      apart so that this unit needs no LCL or OpenGL and can be used
      from a console program.
 
+     TESTING A MODEL ON DATA IT HAS NOT SEEN: split the table with
+     TVMDataTable.TrainTestSplit, fit to the training rows, and give
+     the model and the test rows to EvaluateModel. The TVMEvaluation
+     it returns has the errors of the predictions (bias, mean absolute
+     and root mean square error, R-squared, deviance) and, for a 0/1
+     outcome, the area under the ROC curve with its interval, the
+     Brier score, the calibration intercept and slope, the
+     Hosmer-Lemeshow table and test, and the 2 x 2 table with
+     sensitivity, specificity and predictive values at a threshold.
+     Summary prints one; EvaluationTable sets several side by side
+     (training against test, or one model against another).
+
      ALSO: sample statistics (SampleMean .. SampleCor, NaN skipped) and
      the normal, t, chi-squared and F distributions.
 
@@ -246,6 +258,83 @@ procedure SmoothCurve(const M: TVMModel; Index: Integer; NPoints: Integer;
   against the covariate - the points drawn on a partial-effect plot }
 procedure SmoothPartialResiduals(const M: TVMModel; Index: Integer;
   out X, PartialResid: TVMobj);
+
+{ ---- Testing a model on other data ---------------------------------------- }
+
+type
+  { How well a set of predictions matched what was observed }
+  TVMEvaluation = record
+    Family: TVMFamily;
+    InSample: Boolean;         //the rows are the ones the model was fitted to
+    N: Integer;                //rows used
+    NDropped: Integer;         //rows left out: no prediction, or no observed value
+    Observed, Predicted: TVMobj;   //(N,1), the rows used
+    MeanObserved, MeanPredicted: Double;
+    Bias: Double;              //mean of predicted - observed
+    MAE, MSE, RMSE: Double;    //mean absolute, mean square and root mean square error
+    RSquared: Double;          //1 - SSE / (sum of squares of Observed about its own mean)
+    Correlation: Double;       //of Observed with Predicted
+    Deviance: Double;          //the family's deviance of Observed about Predicted
+    MeanDeviance: Double;      //Deviance / N; binomial: twice the log loss
+
+    { What follows is filled for the binomial family with a 0/1 outcome
+      (IsBinary), and is NaN or empty otherwise }
+    IsBinary: Boolean;
+    NEvents: Integer;          //observed 1s
+    AUC: Double;               //area under the ROC curve
+    AUCStdErr, AUCLower, AUCUpper: Double;   //Hanley & McNeil (1982); 95 % interval
+    Brier: Double;             //mean (predicted - observed)^2, = MSE
+    LogLoss: Double;           //-mean log-likelihood
+    { Logistic regression of the outcome on the logit of the prediction:
+      0 and 1 for a calibrated model. A slope under 1 says the
+      predictions are too extreme - the mark of an overfitted model. }
+    CalIntercept, CalSlope: Double;
+    { Rows in CalGroups groups of equal size by predicted probability:
+      the number in each, the mean prediction and the observed rate }
+    CalGroups: Integer;
+    CalN, CalPredicted, CalObserved: TVMobj;   //(CalGroups,1)
+    { Hosmer-Lemeshow: chi-squared on CalGroups degrees of freedom for
+      new data, CalGroups - 2 for the data the model was fitted to }
+    HLStat, HLDF, HLPValue: Double;
+    { Calling a prediction >= Threshold a 1 }
+    Threshold: Double;
+    TP, FP, TN, FN: Integer;
+    Accuracy, Sensitivity, Specificity: Double;
+    PPV, NPV: Double;          //positive and negative predictive value
+    F1, BalancedAccuracy: Double;
+  end;
+
+{ Predicted against Observed, both vectors of the same length; a row
+  with NaN in either is left out. Family picks the deviance. For a
+  binomial model Predicted is the probability of a 1. }
+function EvaluatePredictions(const Observed, Predicted: TVMobj;
+  Family: TVMFamily = famGaussian; Threshold: Double = 0.5;
+  CalGroups: Integer = 10): TVMEvaluation;
+{ M's predictions for the rows of Test against Test's own response
+  column. Prior weights are not used. A two-level categorical response
+  must have its levels in the order the model was fitted with, as the
+  two halves of a TrainTestSplit do. }
+function EvaluateModel(const M: TVMModel; const Test: TVMDataTable;
+  Threshold: Double = 0.5; CalGroups: Integer = 10): TVMEvaluation; overload;
+{ For a model fitted with a matrix overload: X as fitted, Y (N,1) }
+function EvaluateModel(const M: TVMModel; const X, Y: TVMobj;
+  Threshold: Double = 0.5; CalGroups: Integer = 10): TVMEvaluation; overload;
+{ On the rows the model was fitted to - its apparent performance, which
+  flatters it; set it beside the test rows' with EvaluationTable }
+function EvaluateModel(const M: TVMModel; Threshold: Double = 0.5;
+  CalGroups: Integer = 10): TVMEvaluation; overload;
+
+{ A printout of one evaluation, and several side by side, a column each
+  under Names. The caller frees them. }
+function Summary(const E: TVMEvaluation): TStringList; overload;
+function EvaluationTable(const Evals: array of TVMEvaluation;
+  const Names: array of string): TStringList;
+
+{ The threshold on Score at which sensitivity + specificity is greatest
+  (Youden's index), calling a score >= threshold a 1. Choose it on the
+  training rows and pass it to EvaluateModel for the test rows. }
+function YoudenThreshold(const Score, Outcome: TVMobj): Double; overload;
+function YoudenThreshold(const M: TVMModel): Double; overload;
 
 { ---- Diagnostic plot data ------------------------------------------------- }
 
@@ -3123,6 +3212,463 @@ begin
   if M.Kind <> mkLM then begin
     if M.Converged then Result.Add(Format('Converged in %d iterations', [M.Iterations]))
     else Result.Add(Format('NOT CONVERGED after %d iterations', [M.Iterations]));
+  end;
+end;
+
+{ ---- testing a model on other data ---------------------------------------- }
+
+function SafeDiv(A, B: Double): Double; inline;
+begin
+  if B = 0 then Result := NaN else Result := A / B;
+end;
+
+{ Idx sorted so that Key[Idx[..]] ascends }
+procedure SortIdxAsc(const Key: TVector; var Idx: TVMIntArray; L, R: Integer);
+var
+  a, b, Tmp: Integer;
+  Piv: Double;
+begin
+  while L < R do begin
+    a := L; b := R;
+    Piv := Key[Idx[(L + R) div 2]];
+    repeat
+      while Key[Idx[a]] < Piv do Inc(a);
+      while Key[Idx[b]] > Piv do Dec(b);
+      if a <= b then begin
+        Tmp := Idx[a]; Idx[a] := Idx[b]; Idx[b] := Tmp;
+        Inc(a); Dec(b);
+      end;
+    until a > b;
+    if b - L < R - a then begin
+      SortIdxAsc(Key, Idx, L, b);
+      L := a;
+    end else begin
+      SortIdxAsc(Key, Idx, a, R);
+      R := b;
+    end;
+  end;
+end;
+
+function EvaluatePredictions(const Observed, Predicted: TVMobj; Family: TVMFamily;
+  Threshold: Double; CalGroups: Integer): TVMEvaluation;
+const
+  Tiny = 1e-15;
+var
+  Ob, Pr, Lg: TVector;
+  OP, PP: PDouble;
+  n, i, g, G0, G1, NG, NPos, NNeg: Integer;
+  SO, SP, SAbs, SSq, SOO, SPP, SOP, Dev, D, Mu, A, Q1, Q2, V, GO, GP, GN, Den: Double;
+  DevOk: Boolean;
+  Idx: TVMIntArray;
+  FPR, TPR: TVMobj;
+  Cal: TVMModel;
+begin
+  assert(VecLen(Observed) = VecLen(Predicted),
+    UnitName_ + 'EvaluatePredictions : Observed and Predicted must be the same length');
+  assert(CalGroups >= 2, UnitName_ + 'EvaluatePredictions : CalGroups must be at least 2');
+  Result := Default(TVMEvaluation);
+  Result.Family := Family;
+  Result.Threshold := Threshold;
+  OP := Observed.DataPtr;
+  PP := Predicted.DataPtr;
+  SetLength(Ob, VecLen(Observed));
+  SetLength(Pr, Length(Ob));
+  n := 0;
+  for i := 0 to High(Ob) do
+    if not (IsNan(OP[i]) or IsNan(PP[i])) then begin
+      Ob[n] := OP[i];
+      Pr[n] := PP[i];
+      Inc(n);
+    end;
+  Result.NDropped := Length(Ob) - n;
+  SetLength(Ob, n);
+  SetLength(Pr, n);
+  if n = 0 then
+    raise EVMStats.Create(UnitName_ + 'EvaluatePredictions : no row has both an observed ' +
+      'value and a prediction');
+  Result.N := n;
+  Result.Observed := ToColumn(Ob);
+  Result.Predicted := ToColumn(Pr);
+
+  SO := 0; SP := 0; SAbs := 0; SSq := 0;
+  for i := 0 to n - 1 do begin
+    SO := SO + Ob[i];
+    SP := SP + Pr[i];
+    SAbs := SAbs + Abs(Pr[i] - Ob[i]);
+    SSq := SSq + System.Sqr(Pr[i] - Ob[i]);
+  end;
+  Result.MeanObserved := SO / n;
+  Result.MeanPredicted := SP / n;
+  Result.Bias := (SP - SO) / n;
+  Result.MAE := SAbs / n;
+  Result.MSE := SSq / n;
+  Result.RMSE := System.Sqrt(Result.MSE);
+  SOO := 0; SPP := 0; SOP := 0;
+  for i := 0 to n - 1 do begin
+    SOO := SOO + System.Sqr(Ob[i] - Result.MeanObserved);
+    SPP := SPP + System.Sqr(Pr[i] - Result.MeanPredicted);
+    SOP := SOP + (Ob[i] - Result.MeanObserved) * (Pr[i] - Result.MeanPredicted);
+  end;
+  Result.RSquared := NaN;
+  if SOO > 0 then Result.RSquared := 1 - SSq / SOO;
+  Result.Correlation := NaN;
+  if (SOO > 0) and (SPP > 0) then Result.Correlation := SOP / System.Sqrt(SOO * SPP);
+
+  //the deviance; NaN when an observation or a prediction is outside the family's range
+  Dev := 0;
+  DevOk := True;
+  Result.IsBinary := Family = famBinomial;
+  NPos := 0;
+  for i := 0 to n - 1 do begin
+    Mu := Pr[i];
+    case Family of
+      famBinomial:
+        begin
+          if (Ob[i] < 0) or (Ob[i] > 1) or (Mu < 0) or (Mu > 1) then DevOk := False;
+          if (Ob[i] <> 0) and (Ob[i] <> 1) then Result.IsBinary := False;
+          if Ob[i] = 1 then Inc(NPos);
+          Mu := MinD(MaxD(Mu, Tiny), 1 - Tiny);
+        end;
+      famPoisson:
+        if (Ob[i] < 0) or (Mu <= 0) then DevOk := False;
+      famGamma:
+        if (Ob[i] <= 0) or (Mu <= 0) then DevOk := False;
+    end;
+    if not DevOk then Break;
+    Dev := Dev + DevUnit(Family, Ob[i], Mu, 1);
+  end;
+  if DevOk then begin
+    Result.Deviance := Dev;
+    Result.MeanDeviance := Dev / n;
+  end else begin
+    Result.Deviance := NaN;
+    Result.MeanDeviance := NaN;
+    Result.IsBinary := False;
+  end;
+
+  Result.AUC := NaN; Result.AUCStdErr := NaN; Result.AUCLower := NaN; Result.AUCUpper := NaN;
+  Result.Brier := NaN; Result.LogLoss := NaN;
+  Result.CalIntercept := NaN; Result.CalSlope := NaN;
+  Result.HLStat := NaN; Result.HLDF := NaN; Result.HLPValue := NaN;
+  Result.Accuracy := NaN; Result.Sensitivity := NaN; Result.Specificity := NaN;
+  Result.PPV := NaN; Result.NPV := NaN; Result.F1 := NaN; Result.BalancedAccuracy := NaN;
+  if not Result.IsBinary then Exit;
+
+  NNeg := n - NPos;
+  Result.NEvents := NPos;
+  Result.Brier := Result.MSE;
+  Result.LogLoss := Dev / (2 * n);
+
+  if (NPos > 0) and (NNeg > 0) then begin
+    A := ROCCurve(Result.Predicted, Result.Observed, FPR, TPR);
+    Result.AUC := A;
+    Q1 := A / (2 - A);
+    Q2 := 2 * A * A / (1 + A);
+    V := (A * (1 - A) + (NPos - 1) * (Q1 - A * A) + (NNeg - 1) * (Q2 - A * A)) / (1.0 * NPos * NNeg);
+    Result.AUCStdErr := System.Sqrt(MaxD(V, 0));
+    Result.AUCLower := MaxD(A - 1.959963984540054 * Result.AUCStdErr, 0);
+    Result.AUCUpper := MinD(A + 1.959963984540054 * Result.AUCStdErr, 1);
+
+    //calibration intercept and slope; left NaN where the regression cannot be fitted
+    SetLength(Lg, n);
+    for i := 0 to n - 1 do begin
+      Mu := MinD(MaxD(Pr[i], Tiny), 1 - Tiny);
+      Lg[i] := Ln(Mu / (1 - Mu));
+    end;
+    try
+      Cal := FitGLM(ToColumn(Lg), Result.Observed, famBinomial);
+      if Cal.Converged then begin
+        Result.CalIntercept := Cal.Coef[0, 0];
+        Result.CalSlope := Cal.Coef[1, 0];
+      end;
+    except
+      on EVMStats do ;
+    end;
+  end;
+
+  //groups of equal size by predicted probability
+  NG := Min(CalGroups, n);
+  Result.CalGroups := NG;
+  Result.CalN := TVMobj.Create(NG, 1);
+  Result.CalPredicted := TVMobj.Create(NG, 1);
+  Result.CalObserved := TVMobj.Create(NG, 1);
+  SetLength(Idx, n);
+  for i := 0 to n - 1 do Idx[i] := i;
+  SortIdxAsc(Pr, Idx, 0, n - 1);
+  Result.HLStat := 0;
+  for g := 0 to NG - 1 do begin
+    G0 := (Int64(g) * n) div NG;
+    G1 := (Int64(g + 1) * n) div NG - 1;
+    GN := G1 - G0 + 1;
+    GO := 0; GP := 0;
+    for i := G0 to G1 do begin
+      GO := GO + Ob[Idx[i]];
+      GP := GP + Pr[Idx[i]];
+    end;
+    Result.CalN[g, 0] := GN;
+    Result.CalPredicted[g, 0] := GP / GN;
+    Result.CalObserved[g, 0] := GO / GN;
+    Den := GP * (1 - GP / GN);
+    if Den > 0 then Result.HLStat := Result.HLStat + System.Sqr(GO - GP) / Den
+    else if GO <> GP then Result.HLStat := Infinity;
+  end;
+  Result.HLDF := NG;   //EvaluateModel takes 2 off for the fitted rows
+  Result.HLPValue := ChiSqUpperP(Result.HLStat, Result.HLDF);
+
+  for i := 0 to n - 1 do
+    if Pr[i] >= Threshold then begin
+      if Ob[i] = 1 then Inc(Result.TP) else Inc(Result.FP);
+    end else begin
+      if Ob[i] = 1 then Inc(Result.FN) else Inc(Result.TN);
+    end;
+  Result.Accuracy := (Result.TP + Result.TN) / n;
+  Result.Sensitivity := SafeDiv(Result.TP, Result.TP + Result.FN);
+  Result.Specificity := SafeDiv(Result.TN, Result.TN + Result.FP);
+  Result.PPV := SafeDiv(Result.TP, Result.TP + Result.FP);
+  Result.NPV := SafeDiv(Result.TN, Result.TN + Result.FN);
+  Result.F1 := SafeDiv(2 * Result.TP, 2 * Result.TP + Result.FP + Result.FN);
+  Result.BalancedAccuracy := (Result.Sensitivity + Result.Specificity) / 2;
+end;
+
+function EvaluateModel(const M: TVMModel; const Test: TVMDataTable; Threshold: Double;
+  CalGroups: Integer): TVMEvaluation;
+var
+  Pred, Obs: TVMobj;
+  c, r: Integer;
+begin
+  assert(M.N > 0, UnitName_ + 'EvaluateModel : the model has not been fitted');
+  if not Test.HasColumn(M.Response) then
+    raise EVMStats.CreateFmt(UnitName_ + 'EvaluateModel : the table has no column "%s"', [M.Response]);
+  Pred := Predict(M, Test);
+  c := Test.Col(M.Response);
+  if Test.ColKind[c] = ckContinuous then Obs := Test.Numeric(M.Response)
+  else begin
+    if (M.Family <> famBinomial) or (Test.LevelCount(M.Response) <> 2) then
+      raise EVMStats.CreateFmt(UnitName_ + 'EvaluateModel : response "%s" is categorical; only a ' +
+        'two-level response with the binomial family can be', [M.Response]);
+    Obs := TVMobj.Create(Test.RowCount, 1);
+    for r := 0 to Test.RowCount - 1 do
+      if Test.Code[r, c] < 0 then Obs[r, 0] := NaN else Obs[r, 0] := Test.Code[r, c];
+  end;
+  Result := EvaluatePredictions(Obs, Pred, M.Family, Threshold, CalGroups);
+end;
+
+function EvaluateModel(const M: TVMModel; const X, Y: TVMobj; Threshold: Double;
+  CalGroups: Integer): TVMEvaluation;
+begin
+  assert(M.N > 0, UnitName_ + 'EvaluateModel : the model has not been fitted');
+  assert(VecLen(Y) = X.Rows, UnitName_ + 'EvaluateModel : Y needs one element per row of X');
+  Result := EvaluatePredictions(Y, Predict(M, X), M.Family, Threshold, CalGroups);
+end;
+
+function EvaluateModel(const M: TVMModel; Threshold: Double; CalGroups: Integer): TVMEvaluation;
+begin
+  assert(M.N > 0, UnitName_ + 'EvaluateModel : the model has not been fitted');
+  Result := EvaluatePredictions(M.Y, M.Fitted, M.Family, Threshold, CalGroups);
+  Result.InSample := True;
+  if Result.IsBinary and (Result.CalGroups > 2) then begin
+    Result.HLDF := Result.CalGroups - 2;
+    Result.HLPValue := ChiSqUpperP(Result.HLStat, Result.HLDF);
+  end;
+end;
+
+function YoudenThreshold(const Score, Outcome: TVMobj): Double;
+var
+  Sc, Oc: TVector;
+  Idx: TVMIntArray;
+  n, i, k, NPos, NNeg, TP, FP: Integer;
+  J, Best: Double;
+begin
+  assert(VecLen(Score) = VecLen(Outcome), UnitName_ + 'YoudenThreshold : Score and Outcome must be the same length');
+  Sc := ToArray(Score);
+  Oc := ToArray(Outcome);
+  n := Length(Sc);
+  SetLength(Idx, n);
+  NPos := 0;
+  for i := 0 to n - 1 do begin
+    if IsNan(Sc[i]) or IsNan(Oc[i]) then
+      raise EVMStats.Create(UnitName_ + 'YoudenThreshold : the data have a missing value');
+    Idx[i] := i;
+    if Oc[i] > 0.5 then Inc(NPos);
+  end;
+  NNeg := n - NPos;
+  if (NPos = 0) or (NNeg = 0) then
+    raise EVMStats.Create(UnitName_ + 'YoudenThreshold : the outcome needs both 0s and 1s');
+  SortIdxAsc(Sc, Idx, 0, n - 1);
+  //down through the distinct scores, each in turn the lowest one called a 1
+  TP := 0; FP := 0;
+  Best := -1;
+  Result := Sc[Idx[n - 1]];
+  k := n - 1;
+  while k >= 0 do begin
+    i := k;
+    while (i >= 0) and (Sc[Idx[i]] = Sc[Idx[k]]) do begin
+      if Oc[Idx[i]] > 0.5 then Inc(TP) else Inc(FP);
+      Dec(i);
+    end;
+    J := TP / NPos - FP / NNeg;
+    if J > Best then begin
+      Best := J;
+      Result := Sc[Idx[k]];
+    end;
+    k := i;
+  end;
+end;
+
+function YoudenThreshold(const M: TVMModel): Double;
+begin
+  if M.Family <> famBinomial then
+    raise EVMStats.Create(UnitName_ + 'YoudenThreshold : the model is not binomial');
+  Result := YoudenThreshold(M.Fitted, M.Y);
+end;
+
+function NumOrNA(const Fmt: string; V: Double): string;
+begin
+  if IsNan(V) then Result := 'NA' else Result := Format(Fmt, [V]);
+end;
+
+function Summary(const E: TVMEvaluation): TStringList;
+var
+  g: Integer;
+begin
+  assert(E.N > 0, UnitName_ + 'Summary : nothing has been evaluated');
+  Result := TStringList.Create;
+  if E.InSample then Result.Add(Format('Performance on the %d rows the model was fitted to', [E.N]))
+  else Result.Add(Format('Performance on %d rows', [E.N]));
+  if E.NDropped > 0 then
+    Result.Add(Format('(%d rows left out: no prediction or no observed value)', [E.NDropped]));
+  Result.Add(Format('Family: %s', [FamilyName(E.Family)]));
+  Result.Add('');
+  if E.IsBinary then begin
+    Result.Add(Format('Observed rate        %8.4f   (%d of %d)', [E.MeanObserved, E.NEvents, E.N]));
+    Result.Add(Format('Mean prediction      %8.4f', [E.MeanPredicted]));
+    Result.Add(Format('ROC area             %8s   (95%% interval %s to %s)',
+      [NumOrNA('%.4f', E.AUC), NumOrNA('%.4f', E.AUCLower), NumOrNA('%.4f', E.AUCUpper)]));
+    Result.Add(Format('Brier score          %8.4f', [E.Brier]));
+    Result.Add(Format('Log loss             %8.4f   (deviance %.5g)', [E.LogLoss, E.Deviance]));
+    Result.Add(Format('Calibration          intercept %s, slope %s',
+      [NumOrNA('%.3f', E.CalIntercept), NumOrNA('%.3f', E.CalSlope)]));
+    Result.Add(Format('Hosmer-Lemeshow      chi-squared %.4g on %.0f df, p = %s',
+      [E.HLStat, E.HLDF, PText(E.HLPValue)]));
+    Result.Add('');
+    Result.Add(Format('Calling a prediction of %.3g or more a 1:', [E.Threshold]));
+    Result.Add(Format('%14s %12s %12s', ['', 'predicted 0', 'predicted 1']));
+    Result.Add(Format('%14s %12d %12d', ['observed 0', E.TN, E.FP]));
+    Result.Add(Format('%14s %12d %12d', ['observed 1', E.FN, E.TP]));
+    Result.Add(Format('Accuracy %s,  sensitivity %s,  specificity %s',
+      [NumOrNA('%.4f', E.Accuracy), NumOrNA('%.4f', E.Sensitivity), NumOrNA('%.4f', E.Specificity)]));
+    Result.Add(Format('Positive predictive value %s,  negative %s,  F1 %s',
+      [NumOrNA('%.4f', E.PPV), NumOrNA('%.4f', E.NPV), NumOrNA('%.4f', E.F1)]));
+    Result.Add('');
+    Result.Add('By predicted probability, in groups of equal size:');
+    Result.Add(Format('%6s %7s %11s %10s', ['group', 'n', 'predicted', 'observed']));
+    for g := 0 to E.CalGroups - 1 do
+      Result.Add(Format('%6d %7.0f %11.4f %10.4f',
+        [g + 1, E.CalN[g, 0], E.CalPredicted[g, 0], E.CalObserved[g, 0]]));
+  end else begin
+    Result.Add(Format('Mean observed        %10.5g', [E.MeanObserved]));
+    Result.Add(Format('Mean prediction      %10.5g', [E.MeanPredicted]));
+    Result.Add(Format('Bias (pred - obs)    %10.5g', [E.Bias]));
+    Result.Add(Format('Mean absolute error  %10.5g', [E.MAE]));
+    Result.Add(Format('Root mean sq. error  %10.5g', [E.RMSE]));
+    Result.Add(Format('R-squared            %10s', [NumOrNA('%.4f', E.RSquared)]));
+    Result.Add(Format('Correlation          %10s', [NumOrNA('%.4f', E.Correlation)]));
+    if E.Family <> famGaussian then
+      Result.Add(Format('Deviance             %10s   (%s a row)',
+        [NumOrNA('%.5g', E.Deviance), NumOrNA('%.5g', E.MeanDeviance)]));
+  end;
+end;
+
+function EvaluationTable(const Evals: array of TVMEvaluation;
+  const Names: array of string): TStringList;
+const
+  LW = 24;
+var
+  W, k: Integer;
+  Binary: Boolean;
+
+  procedure Row(const ALabel: string; Which: Integer; const Fmt: string);
+  var
+    q: Integer;
+    Line: string;
+    V: Double;
+  begin
+    Line := Format('%-*s', [LW, ALabel]);
+    for q := 0 to High(Evals) do begin
+      case Which of
+        0: V := Evals[q].N;
+        1: V := Evals[q].MeanObserved;
+        2: V := Evals[q].MeanPredicted;
+        3: V := Evals[q].AUC;
+        4: V := Evals[q].AUCLower;
+        5: V := Evals[q].AUCUpper;
+        6: V := Evals[q].Brier;
+        7: V := Evals[q].LogLoss;
+        8: V := Evals[q].CalIntercept;
+        9: V := Evals[q].CalSlope;
+        10: V := Evals[q].HLPValue;
+        11: V := Evals[q].Threshold;
+        12: V := Evals[q].Accuracy;
+        13: V := Evals[q].Sensitivity;
+        14: V := Evals[q].Specificity;
+        15: V := Evals[q].PPV;
+        16: V := Evals[q].NPV;
+        17: V := Evals[q].F1;
+        18: V := Evals[q].Bias;
+        19: V := Evals[q].MAE;
+        20: V := Evals[q].RMSE;
+        21: V := Evals[q].RSquared;
+        22: V := Evals[q].Correlation;
+        23: V := Evals[q].MeanDeviance;
+      else V := NaN;
+      end;
+      Line := Line + Format(' %*s', [W, NumOrNA(Fmt, V)]);
+    end;
+    Result.Add(Line);
+  end;
+
+begin
+  assert(Length(Evals) > 0, UnitName_ + 'EvaluationTable : nothing to tabulate');
+  assert(Length(Names) = Length(Evals), UnitName_ + 'EvaluationTable : one name for each evaluation');
+  Result := TStringList.Create;
+  W := 10;
+  Binary := True;
+  for k := 0 to High(Evals) do begin
+    assert(Evals[k].N > 0, UnitName_ + 'EvaluationTable : an evaluation is empty');
+    W := Max(W, Length(Names[k]));
+    Binary := Binary and Evals[k].IsBinary;
+  end;
+  Result.Add(Format('%-*s', [LW, '']));
+  for k := 0 to High(Evals) do
+    Result[0] := Result[0] + Format(' %*s', [W, Names[k]]);
+  Row('Rows', 0, '%.0f');
+  if Binary then begin
+    Row('Observed rate', 1, '%.4f');
+    Row('Mean prediction', 2, '%.4f');
+    Row('ROC area', 3, '%.4f');
+    Row('  95% from', 4, '%.4f');
+    Row('  to', 5, '%.4f');
+    Row('Brier score', 6, '%.4f');
+    Row('Log loss', 7, '%.4f');
+    Row('Calibration intercept', 8, '%.3f');
+    Row('Calibration slope', 9, '%.3f');
+    Row('Hosmer-Lemeshow p', 10, '%.3g');
+    Row('Threshold', 11, '%.3g');
+    Row('  accuracy', 12, '%.4f');
+    Row('  sensitivity', 13, '%.4f');
+    Row('  specificity', 14, '%.4f');
+    Row('  pos. pred. value', 15, '%.4f');
+    Row('  neg. pred. value', 16, '%.4f');
+    Row('  F1', 17, '%.4f');
+  end else begin
+    Row('Mean observed', 1, '%.5g');
+    Row('Mean prediction', 2, '%.5g');
+    Row('Bias (pred - obs)', 18, '%.5g');
+    Row('Mean absolute error', 19, '%.5g');
+    Row('Root mean sq. error', 20, '%.5g');
+    Row('R-squared', 21, '%.4f');
+    Row('Correlation', 22, '%.4f');
+    Row('Deviance a row', 23, '%.5g');
   end;
 end;
 

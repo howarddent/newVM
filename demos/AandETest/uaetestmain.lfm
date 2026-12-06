@@ -1,0 +1,11 @@
+object Form1: TForm1
+  Left = 200
+  Height = 900
+  Top = 100
+  Width = 1500
+  Caption = 'newVM statistics demo: A&E models tested on rows held back'
+  Position = poScreenCenter
+  LCLVersion = '4.99.0.0'
+  OnCreate = FormCreate
+  OnShow = FormShow
+end

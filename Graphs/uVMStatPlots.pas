@@ -32,6 +32,12 @@ unit uVMStatPlots;
                                optionally, the partial residuals
        PlotLoess               data, loess curve and confidence band
        PlotROC                 ROC curve of a binomial model
+       PlotROCCompare          the ROC curves of several evaluations
+                               (training and test rows, or several
+                               models) on one plot
+       PlotCalibration         observed rate against mean predicted
+                               probability, by groups of predicted
+                               probability, for one or more evaluations
        PlotDiagnostics         the first four on four plots, as R's
                                plot(lm) lays them out
 
@@ -72,6 +78,13 @@ procedure PlotSmooth(Plot: TVMPlot2D; const M: TVMModel; Index: Integer;
 procedure PlotLoess(Plot: TVMPlot2D; const L: TVMLoess; const XTitle, YTitle: string;
   Level: Double = 0.95);
 procedure PlotROC(Plot: TVMPlot2D; const M: TVMModel);
+{ What EvaluateModel returned, one series each, named by Names with the
+  area under the curve added. Up to eight. }
+procedure PlotROCCompare(Plot: TVMPlot2D; const Evals: array of TVMEvaluation;
+  const Names: array of string);
+{ The evaluations' calibration groups against the line y = x }
+procedure PlotCalibration(Plot: TVMPlot2D; const Evals: array of TVMEvaluation;
+  const Names: array of string);
 procedure PlotDiagnostics(ResidPlot, QQPlot, ScalePlot, LeveragePlot: TVMPlot2D;
   const M: TVMModel);
 
@@ -370,6 +383,48 @@ begin
   Plot.SetSeriesData(0, FPR, TPR);
   Line2(Plot, 1, 0, 0, 1, 1, StatRefColor, plsDash, 'chance');
   Plot.LegendCorner := lcBottomRight;
+end;
+
+const
+  CompareColors: array[0..7] of TColor = (clRed, TColor($00B48246), TColor($00309030),
+    TColor($00A03090), TColor($000080E0), TColor($00808000), clBlack, TColor($004040A0));
+
+procedure PlotROCCompare(Plot: TVMPlot2D; const Evals: array of TVMEvaluation;
+  const Names: array of string);
+var
+  k: Integer;
+  FPR, TPR: TVMobj;
+  AUC: Double;
+begin
+  assert((Length(Evals) >= 1) and (Length(Evals) <= 8), 'PlotROCCompare : one to eight evaluations');
+  assert(Length(Names) = Length(Evals), 'PlotROCCompare : one name for each evaluation');
+  Reset(Plot, 'ROC curves', 'False positive rate (1 - specificity)',
+    'True positive rate (sensitivity)');
+  for k := 0 to High(Evals) do begin
+    AUC := ROCCurve(Evals[k].Predicted, Evals[k].Observed, FPR, TPR);
+    Plot.SetSeriesStyle(k, CompareColors[k], 2.0, plsSolid, Format('%s, area %.3f', [Names[k], AUC]));
+    Plot.SetSeriesData(k, FPR, TPR);
+  end;
+  Line2(Plot, Length(Evals), 0, 0, 1, 1, StatRefColor, plsDash, 'chance');
+  Plot.LegendCorner := lcBottomRight;
+end;
+
+procedure PlotCalibration(Plot: TVMPlot2D; const Evals: array of TVMEvaluation;
+  const Names: array of string);
+var
+  k: Integer;
+begin
+  assert((Length(Evals) >= 1) and (Length(Evals) <= 8), 'PlotCalibration : one to eight evaluations');
+  assert(Length(Names) = Length(Evals), 'PlotCalibration : one name for each evaluation');
+  Reset(Plot, 'Calibration by groups of predicted probability', 'Mean predicted probability',
+    'Observed rate');
+  for k := 0 to High(Evals) do begin
+    assert(Evals[k].IsBinary, 'PlotCalibration : the evaluation is not of a 0/1 outcome');
+    Plot.SetSeriesStyle(k, CompareColors[k], 1.5, plsSolid, Names[k], pmsCircle, 7.0);
+    Plot.SetSeriesData(k, Evals[k].CalPredicted, Evals[k].CalObserved);
+  end;
+  Line2(Plot, Length(Evals), 0, 0, 1, 1, StatRefColor, plsDash, 'y = x');
+  Plot.LegendCorner := lcTopLeft;
 end;
 
 procedure PlotDiagnostics(ResidPlot, QQPlot, ScalePlot, LeveragePlot: TVMPlot2D;

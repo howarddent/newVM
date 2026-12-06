@@ -671,6 +671,8 @@ type
     procedure TestDesignMatrixTreatmentCoding;
     procedure TestCSVRoundTrip;
     procedure TestCloneIsIndependent;
+    procedure TestTrainTestSplitSizesAndSeed;
+    procedure TestTrainTestSplitStratified;
   end;
 
   { TVMStatsTests - newVMstats.pas. Every expected value is a closed form
@@ -723,6 +725,11 @@ type
     procedure TestQQNormalAndLine;
     procedure TestHistogramCountsEverything;
     procedure TestROCKnownArea;
+    procedure TestEvaluatePredictionsBinaryKnownValues;
+    procedure TestEvaluatePredictionsGaussianKnownValues;
+    procedure TestEvaluateModelInSampleIdentities;
+    procedure TestEvaluateModelOnTestRows;
+    procedure TestYoudenThreshold;
   end;
 
 implementation
@@ -6599,6 +6606,253 @@ begin
   for i := 0 to N.Rows - 1 do Total := Total + N[i, 0];
   AssertEquals('every value counted', 500.0, Total, DblTol);
   AssertTrue('a sensible number of bins', (N.Rows >= 5) and (N.Rows <= 100));
+end;
+
+procedure TVMDataTests.TestTrainTestSplitSizesAndSeed;
+var T, Tr, Te, Tr2, Te2: TVMDataTable; V: array[0..29] of Double; i, a, b: Integer;
+    M1, M2: TVMobjI; Same: Boolean;
+begin
+  for i := 0 to 29 do V[i] := i;
+  T.AddContinuous('id', V);
+  T.TrainTestSplit(Tr, Te);
+  AssertEquals('two thirds train', 20, Tr.RowCount);
+  AssertEquals('one third test', 10, Te.RowCount);
+  //every row in exactly one of the two, each still in the table's order
+  a := 0; b := 0;
+  for i := 0 to 29 do
+    if (a < 20) and (Tr.Value[a, 0] = i) then Inc(a)
+    else if (b < 10) and (Te.Value[b, 0] = i) then Inc(b)
+    else Fail('a row is in neither set, or out of order');
+  AssertEquals('original untouched', 30, T.RowCount);
+
+  T.TrainTestSplit(Tr, Te, 0.5, 12345);
+  AssertEquals('half', 15, Tr.RowCount);
+  T.TrainTestSplit(Tr2, Te2, 0.5, 12345);
+  for i := 0 to 14 do
+    AssertEquals('a seed repeats its split', Tr.Value[i, 0], Tr2.Value[i, 0], 0);
+  T.TrainTestSplit(Tr2, Te2, 0.5, 54321);
+  Same := True;
+  for i := 0 to 14 do Same := Same and (Tr.Value[i, 0] = Tr2.Value[i, 0]);
+  AssertFalse('another seed, another split', Same);
+
+  //unseeded: a new split each call (the same one by chance: 1 in 30 million)
+  M1 := T.TrainTestMask;
+  M2 := T.TrainTestMask;
+  Same := True;
+  a := 0;
+  for i := 0 to 29 do begin
+    Same := Same and (M1[i, 0] = M2[i, 0]);
+    Inc(a, M1[i, 0]);
+  end;
+  AssertFalse('unseeded splits differ', Same);
+  AssertEquals('the mask marks the training rows', 20, a);
+  AssertEquals('the mask selects them', 20, T.SelectRows(M1).RowCount);
+
+  //never an empty set
+  T.TrainTestSplit(Tr, Te, 0.999);
+  AssertEquals('one row kept for testing', 1, Te.RowCount);
+  T.TrainTestSplit(Tr, Te, 0.001);
+  AssertEquals('one row kept for training', 1, Tr.RowCount);
+end;
+
+procedure TVMDataTests.TestTrainTestSplitStratified;
+var T, Tr, Te: TVMDataTable; G: array[0..20] of string; V: array[0..20] of Double;
+    i, k, NA, NB, NM: Integer;
+begin
+  //12 a, 6 b and 3 missing, interleaved
+  for i := 0 to 20 do begin
+    V[i] := i;
+    case i mod 7 of
+      0, 1, 2, 3: G[i] := 'a';
+      4, 5: G[i] := 'b';
+    else G[i] := '';
+    end;
+  end;
+  T.AddContinuous('id', V);
+  T.AddCategorical('g', G);
+  for k := 1 to 5 do begin
+    T.TrainTestSplit(Tr, Te, 2 / 3, k, 'g');
+    NA := 0; NB := 0; NM := 0;
+    for i := 0 to Tr.RowCount - 1 do
+      if Tr.IsMissing(i, 1) then Inc(NM)
+      else if Tr.Text(i, 1) = 'a' then Inc(NA)
+      else Inc(NB);
+    AssertEquals('two thirds of a', 8, NA);
+    AssertEquals('two thirds of b', 4, NB);
+    AssertEquals('two thirds of the missing', 2, NM);
+    AssertEquals('the rest tested', 7, Te.RowCount);
+  end;
+  //a continuous column's distinct values are strata too
+  T.TrainTestSplit(Tr, Te, 0.5, 3, 'id');
+  AssertEquals('one row a stratum: the total is still right', 10, Tr.RowCount);
+end;
+
+procedure TVMStatsTests.TestEvaluatePredictionsBinaryKnownValues;
+var E: TVMEvaluation; SL: TStringList;
+begin
+  E := EvaluatePredictions(ColOf([1, 1, 0, 0]), ColOf([0.9, 0.8, 0.8, 0.1]), famBinomial);
+  AssertTrue('0/1 outcome', E.IsBinary);
+  AssertEquals('rows', 4, E.N);
+  AssertEquals('events', 2, E.NEvents);
+  AssertEquals('TP', 2, E.TP);
+  AssertEquals('FP', 1, E.FP);
+  AssertEquals('TN', 1, E.TN);
+  AssertEquals('FN', 0, E.FN);
+  AssertEquals('accuracy', 3 / 4, E.Accuracy, DblTol);
+  AssertEquals('sensitivity', 1.0, E.Sensitivity, DblTol);
+  AssertEquals('specificity', 1 / 2, E.Specificity, DblTol);
+  AssertEquals('PPV', 2 / 3, E.PPV, DblTol);
+  AssertEquals('NPV', 1.0, E.NPV, DblTol);
+  AssertEquals('F1', 4 / 5, E.F1, DblTol);
+  AssertEquals('balanced accuracy', 3 / 4, E.BalancedAccuracy, DblTol);
+  AssertEquals('ROC area', 7 / 8, E.AUC, DblTol);
+  AssertEquals('Brier', (0.01 + 0.04 + 0.64 + 0.01) / 4, E.Brier, DblTol);
+  AssertEquals('log loss', -(Ln(0.9) + Ln(0.8) + Ln(0.2) + Ln(0.9)) / 4, E.LogLoss, DblTol);
+  AssertEquals('deviance is 2 n log loss', 8 * E.LogLoss, E.Deviance, DblTol);
+  AssertEquals('bias', (2.6 - 2) / 4, E.Bias, DblTol);
+  AssertTrue('interval holds the area', (E.AUCLower <= E.AUC) and (E.AUC <= E.AUCUpper));
+  //a higher threshold
+  E := EvaluatePredictions(ColOf([1, 1, 0, 0]), ColOf([0.9, 0.8, 0.8, 0.1]), famBinomial, 0.85);
+  AssertEquals('TP at 0.85', 1, E.TP);
+  AssertEquals('FP at 0.85', 0, E.FP);
+  AssertEquals('specificity at 0.85', 1.0, E.Specificity, DblTol);
+  //two groups of two by prediction: (0.1, 0.8) and (0.8, 0.9), one event each or 0 and 2
+  E := EvaluatePredictions(ColOf([1, 1, 0, 0]), ColOf([0.9, 0.8, 0.7, 0.1]), famBinomial, 0.5, 2);
+  AssertEquals('groups', 2, E.CalGroups);
+  AssertEquals('low group predicted', 0.4, E.CalPredicted[0, 0], DblTol);
+  AssertEquals('low group observed', 0.0, E.CalObserved[0, 0], DblTol);
+  AssertEquals('high group predicted', 0.85, E.CalPredicted[1, 0], DblTol);
+  AssertEquals('high group observed', 1.0, E.CalObserved[1, 0], DblTol);
+  //sum (O - E)^2 / (E (1 - E/n)): 0.64/(0.8 x 0.6) + 0.09/(1.7 x 0.15)
+  AssertEquals('Hosmer-Lemeshow', 0.64 / 0.48 + 0.09 / 0.255, E.HLStat, DblTol);
+  AssertEquals('df for new data', 2.0, E.HLDF, DblTol);
+  //proportions, not 0/1: errors and deviance, no classification
+  E := EvaluatePredictions(ColOf([0.5, 0.25]), ColOf([0.5, 0.5]), famBinomial);
+  AssertFalse('not 0/1', E.IsBinary);
+  AssertTrue('no ROC area', IsNan(E.AUC));
+  AssertEquals('MAE', 0.125, E.MAE, DblTol);
+  SL := Summary(E);
+  try AssertTrue('prints', SL.Count > 5); finally SL.Free; end;
+end;
+
+procedure TVMStatsTests.TestEvaluatePredictionsGaussianKnownValues;
+var E: TVMEvaluation;
+begin
+  E := EvaluatePredictions(ColOf([1, 2, NaN, 3, 4, 9]), ColOf([1.5, 2, 7, 2.5, 5, NaN]));
+  AssertEquals('rows used', 4, E.N);
+  AssertEquals('rows dropped', 2, E.NDropped);
+  AssertEquals('bias', 1 / 4, E.Bias, DblTol);
+  AssertEquals('MAE', 1 / 2, E.MAE, DblTol);
+  AssertEquals('MSE', 3 / 8, E.MSE, DblTol);
+  AssertEquals('RMSE', Sqrt(3 / 8), E.RMSE, DblTol);
+  AssertEquals('R-squared', 7 / 10, E.RSquared, DblTol);
+  AssertEquals('deviance is the sum of squares', 1.5, E.Deviance, DblTol);
+  AssertFalse('not binary', E.IsBinary);
+  //Poisson: 2 sum (y ln(y/mu) - (y - mu))
+  E := EvaluatePredictions(ColOf([2, 0]), ColOf([1, 3]), famPoisson);
+  AssertEquals('Poisson deviance', 2 * (2 * Ln(2) - 1) + 2 * 3, E.Deviance, DblTol);
+  //a prediction the family cannot have: errors still, no deviance
+  E := EvaluatePredictions(ColOf([2, 1]), ColOf([1, -3]), famPoisson);
+  AssertTrue('no deviance', IsNan(E.Deviance));
+  AssertEquals('MAE', 2.5, E.MAE, DblTol);
+end;
+
+procedure TVMStatsTests.TestEvaluateModelInSampleIdentities;
+var T: TVMDataTable; M: TVMModel; XV, YV: array[0..299] of Double; i: Integer;
+    E, E2, E3: TVMEvaluation; FPR, TPR, X: TVMobj; SL: TStringList;
+begin
+  for i := 0 to 299 do begin
+    XV[i] := i / 299;
+    YV[i] := Ord(StatsNoise(i) + 0.5 < 1 / (1 + Exp(2 - 4 * XV[i])));
+  end;
+  T.AddContinuous('x', XV);
+  T.AddContinuous('y', YV);
+  M := FitGLM(T, 'y ~ x', famBinomial);
+  E := EvaluateModel(M);
+  AssertTrue('fitted rows', E.InSample);
+  AssertEquals('rows', 300, E.N);
+  //a maximum-likelihood logistic fit with an intercept: the score equations
+  AssertEquals('mean prediction is the observed rate', E.MeanObserved, E.MeanPredicted, 1e-9);
+  AssertEquals('calibration intercept', 0.0, E.CalIntercept, 1e-6);
+  AssertEquals('calibration slope', 1.0, E.CalSlope, 1e-6);
+  AssertEquals('deviance', M.Deviance, E.Deviance, 1e-8);
+  AssertEquals('log loss', -M.LogLik / 300, E.LogLoss, 1e-10);
+  AssertEquals('ROC area', ROCCurve(M, FPR, TPR), E.AUC, DblTol);
+  AssertEquals('Hosmer-Lemeshow df', 8.0, E.HLDF, DblTol);
+  AssertEquals('confusion table adds up', 300, E.TP + E.FP + E.TN + E.FN);
+  AssertEquals('ten groups of thirty', 30.0, E.CalN[4, 0], DblTol);
+  //the same rows as a table: the same figures, but treated as new data
+  E2 := EvaluateModel(M, T);
+  AssertFalse('new data', E2.InSample);
+  AssertEquals('same area', E.AUC, E2.AUC, 1e-10);
+  AssertEquals('same Brier score', E.Brier, E2.Brier, 1e-10);
+  AssertEquals('same statistic', E.HLStat, E2.HLStat, 1e-8);
+  AssertEquals('df for new data', 10.0, E2.HLDF, DblTol);
+  //and by the matrix overloads
+  X := T.Numeric('x');
+  M := FitGLM(X, T.Numeric('y'), famBinomial);
+  E3 := EvaluateModel(M, X, T.Numeric('y'));
+  AssertEquals('matrix model', E.AUC, E3.AUC, 1e-10);
+  SL := EvaluationTable([E, E2], ['train', 'the same again']);
+  try
+    AssertTrue('names in the heading', Pos('the same again', SL[0]) > 0);
+    AssertEquals('a heading and eighteen rows', 19, SL.Count);
+  finally
+    SL.Free;
+  end;
+  SL := Summary(E);
+  try AssertTrue('prints the groups', SL.Count > 20); finally SL.Free; end;
+end;
+
+procedure TVMStatsTests.TestEvaluateModelOnTestRows;
+var Tr, Te: TVMDataTable; M: TVMModel; E: TVMEvaluation; SL: TStringList;
+begin
+  Tr.AddContinuous('x', [0, 1, 2, 3, 4]);
+  Tr.AddContinuous('y', [2, 5, 8, 11, 14]);       //y = 2 + 3x
+  Tr.AddCategorical('g', ['a', 'b', 'a', 'b', 'a']);
+  M := FitLM(Tr, 'y ~ x');
+  //new rows on the line: no error
+  Te.AddContinuous('x', [10, 20, 30]);
+  Te.AddContinuous('y', [32, 62, 92]);
+  E := EvaluateModel(M, Te);
+  AssertEquals('rows', 3, E.N);
+  AssertEquals('RMSE', 0.0, E.RMSE, 1e-9);
+  AssertEquals('R-squared', 1.0, E.RSquared, 1e-12);
+  //new rows one above it: bias -1, and a missing response is left out
+  Te := Default(TVMDataTable);
+  Te.AddContinuous('x', [10, 20, 30, 40]);
+  Te.AddContinuous('y', [33, 63, 93, NaN]);
+  E := EvaluateModel(M, Te);
+  AssertEquals('rows used', 3, E.N);
+  AssertEquals('row dropped', 1, E.NDropped);
+  AssertEquals('bias', -1.0, E.Bias, 1e-9);
+  AssertEquals('MAE', 1.0, E.MAE, 1e-9);
+  AssertEquals('RMSE', 1.0, E.RMSE, 1e-9);
+  AssertEquals('R-squared', 1 - 3 / 1800, E.RSquared, 1e-12);
+  AssertEquals('correlation', 1.0, E.Correlation, 1e-12);
+  //a level the model never saw has no prediction
+  M := FitLM(Tr, 'y ~ x + g');
+  Te := Default(TVMDataTable);
+  Te.AddContinuous('x', [1, 2, 3]);
+  Te.AddContinuous('y', [5, 8, 11]);
+  Te.AddCategorical('g', ['a', 'c', 'b']);
+  E := EvaluateModel(M, Te);
+  AssertEquals('unknown level dropped', 1, E.NDropped);
+  AssertEquals('the others on the line', 0.0, E.RMSE, 1e-9);
+  SL := EvaluationTable([EvaluateModel(M), E], ['train', 'test']);
+  try AssertEquals('a heading and nine rows', 10, SL.Count); finally SL.Free; end;
+end;
+
+procedure TVMStatsTests.TestYoudenThreshold;
+var Thr: Double; E: TVMEvaluation;
+begin
+  //sensitivity - (1 - specificity) calling >= t a 1:
+  //0.9: 1/3   0.8: 2/3   0.7: 2/3 - 1/2   0.3: 1 - 1/2   0.2: 0
+  Thr := YoudenThreshold(ColOf([0.9, 0.8, 0.7, 0.3, 0.2]), ColOf([1, 1, 0, 1, 0]));
+  AssertEquals('threshold', 0.8, Thr, 0);
+  E := EvaluatePredictions(ColOf([1, 1, 0, 1, 0]), ColOf([0.9, 0.8, 0.7, 0.3, 0.2]), famBinomial, Thr);
+  AssertEquals('sensitivity there', 2 / 3, E.Sensitivity, DblTol);
+  AssertEquals('specificity there', 1.0, E.Specificity, DblTol);
 end;
 
 procedure TVMStatsTests.TestROCKnownArea;

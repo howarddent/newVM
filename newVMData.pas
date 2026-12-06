@@ -41,6 +41,12 @@ unit newVMData;
      empty or one of NA, N/A, NaN, null (any case). A column of integer
      codes therefore loads as continuous - call AsCategorical on it.
 
+     TRAINING AND TEST SETS: TrainTestSplit shares the rows out at
+     random into two tables, two thirds and one third unless told
+     otherwise, a different split on every call unless given a seed.
+     newVMstats' EvaluateModel then measures a model fitted to the
+     first on the second.
+
      ERRORS: a bad index or a shape mismatch is a programmer error and
      asserts, as everywhere in newVM. Anything that depends on the data
      or the file - a missing file, a ragged CSV row, an unknown column
@@ -147,6 +153,22 @@ type
       function CompleteCases: TVMDataTable; overload;
       function CompleteCases(const Names: array of string): TVMDataTable; overload;
       function SortBy(const AName: string; Ascending: Boolean = True): TVMDataTable;
+
+      { Training and test sets: the rows are shared out at random,
+        TrainFraction of them (two thirds unless given) to Train and
+        the rest to Test, each keeping the table's row order. With
+        Seed = 0 the split is a new one on every call; any other Seed
+        gives the same split every time, on every platform. StratifyBy
+        names a column - typically the outcome - whose every value is
+        then shared out in the same proportion, so that both sets have
+        the same mix of it (missing values count as a value).
+        TrainTestMask is the same split as a mask, 1 = training row,
+        for SelectRows. Needs at least two rows. }
+      procedure TrainTestSplit(out Train, Test: TVMDataTable;
+        TrainFraction: Double = 2 / 3; Seed: Cardinal = 0;
+        const StratifyBy: string = '');
+      function TrainTestMask(TrainFraction: Double = 2 / 3; Seed: Cardinal = 0;
+        const StratifyBy: string = ''): TVMobjI;
 
       { Regression design matrix from the named columns. Continuous
         columns go in as they are. A categorical column with L levels
@@ -865,6 +887,128 @@ begin
     Idx := Rev;
   end;
   Result := TakeRows(Idx);
+end;
+
+{ The generator behind TrainTestSplit: Knuth's 64-bit linear congruential
+  one, its own so that a seeded split is the same on every platform and
+  does not disturb, or depend on, the program's RandSeed. Unseeded splits
+  share one stream, started from the clock on first use. }
+var
+  SplitStream: QWord = 0;
+  SplitStreamStarted: Boolean = False;
+
+{$PUSH}{$Q-}{$R-}
+function SplitNext(var State: QWord; N: Integer): Integer;   //uniform on 0 .. N-1
+begin
+  State := State * QWord(6364136223846793005) + QWord(1442695040888963407);
+  Result := Integer((State shr 33) mod QWord(N));
+end;
+
+procedure SplitSeed(out State: QWord; Seed: Cardinal);
+var
+  i: Integer;
+begin
+  State := QWord(Seed) * QWord($9E3779B97F4A7C15) + 1;
+  for i := 1 to 4 do SplitNext(State, 2);
+end;
+{$POP}
+
+function TVMDataTable.TrainTestMask(TrainFraction: Double; Seed: Cardinal;
+  const StratifyBy: string): TVMobjI;
+var
+  n, r, g0, g1, k, j, Tmp, Done, Want, Take, c: Integer;
+  Idx: TVMIntArray;
+  Key: TVector;
+  State: QWord;
+  P: PInteger;
+
+  function SameKey(A, B: Double): Boolean;
+  begin
+    //a comparison with NaN traps
+    if IsNan(A) or IsNan(B) then Result := IsNan(A) and IsNan(B)
+    else Result := A = B;
+  end;
+
+begin
+  assert((TrainFraction > 0) and (TrainFraction < 1),
+    UnitName_ + 'TrainTestMask : TrainFraction must be between 0 and 1');
+  n := RowCount;
+  if n < 2 then
+    raise EVMData.Create(UnitName_ + 'a training and a test set need at least two rows');
+  if Seed <> 0 then SplitSeed(State, Seed)
+  else begin
+    if not SplitStreamStarted then begin
+      SplitStream := QWord(GetTickCount64) xor (QWord(Trunc(Frac(Now) * 8.64e10)) shl 20)
+        xor (QWord(GetProcessID) shl 44);
+      for k := 1 to 4 do SplitNext(SplitStream, 2);
+      SplitStreamStarted := True;
+    end;
+    State := SplitStream;
+  end;
+
+  SetLength(Idx, n);
+  SetLength(Key, n);
+  for r := 0 to n - 1 do begin
+    Idx[r] := r;
+    Key[r] := 0;
+  end;
+  if StratifyBy <> '' then begin
+    c := Col(StratifyBy);
+    for r := 0 to n - 1 do
+      if FCols[c].Kind = ckContinuous then Key[r] := FCols[c].Values[r]
+      else if FCols[c].Codes[r] < 0 then Key[r] := NaN
+      else Key[r] := FCols[c].Codes[r];
+    SortIndex(Key, Idx);   //each value's rows together
+  end;
+
+  Result := TVMobjI.Create(n, 1);
+  P := Result.DataPtr;
+  Done := 0;
+  g0 := 0;
+  while g0 < n do begin
+    g1 := g0;
+    while (g1 + 1 < n) and SameKey(Key[Idx[g1 + 1]], Key[Idx[g0]]) do Inc(g1);
+    //the running total is kept at TrainFraction of the rows so far, so the
+    //whole comes out right and no group is more than a row from its share
+    Want := Round(TrainFraction * (g1 + 1));
+    if g1 = n - 1 then Want := EnsureRange(Want, 1, n - 1);
+    Take := EnsureRange(Want - Done, 0, g1 - g0 + 1);
+    //the first Take of a shuffle of this group
+    for k := 0 to Take - 1 do begin
+      j := g0 + k + SplitNext(State, g1 - g0 + 1 - k);
+      Tmp := Idx[g0 + k]; Idx[g0 + k] := Idx[j]; Idx[j] := Tmp;
+      P[Idx[g0 + k]] := 1;
+    end;
+    Inc(Done, Take);
+    g0 := g1 + 1;
+  end;
+  if Seed = 0 then SplitStream := State;
+end;
+
+procedure TVMDataTable.TrainTestSplit(out Train, Test: TVMDataTable;
+  TrainFraction: Double; Seed: Cardinal; const StratifyBy: string);
+var
+  Mask: TVMobjI;
+  ITrain, ITest: TVMIntArray;
+  r, n, a, b: Integer;
+  P: PInteger;
+begin
+  Mask := TrainTestMask(TrainFraction, Seed, StratifyBy);
+  n := RowCount;
+  P := Mask.DataPtr;
+  SetLength(ITrain, n);
+  SetLength(ITest, n);
+  a := 0; b := 0;
+  for r := 0 to n - 1 do
+    if P[r] <> 0 then begin
+      ITrain[a] := r; Inc(a);
+    end else begin
+      ITest[b] := r; Inc(b);
+    end;
+  SetLength(ITrain, a);
+  SetLength(ITest, b);
+  Train := TakeRows(ITrain);
+  Test := TakeRows(ITest);
 end;
 
 function TVMDataTable.DesignMatrix(const Names: array of string; Intercept: Boolean;

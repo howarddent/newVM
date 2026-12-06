@@ -1123,6 +1123,23 @@ first column's length), so a local needs no constructor.
   `TVMobjI`. Rows: `SelectRows(mask)` takes what `Find` returns;
   `CompleteCases`, `SortBy`, `RowsWhere`. `DesignMatrix` does treatment
   coding. `Relevel` sets the reference level.
+- **Training and test sets** (added 2026-12-06):
+  `TrainTestSplit(out Train, Test, TrainFraction = 2/3, Seed = 0,
+  StratifyBy = '')` shares the rows out at random, each set keeping the
+  table's row order; `TrainTestMask` is the same split as a mask (1 =
+  training) for `SelectRows`.
+  - **Seed 0 is a new split on every call** (the user asked for this):
+    one unit-wide stream, started from the clock and process id on first
+    use. Any other seed repeats its split, on every platform. The
+    generator is the unit's own (Knuth's 64-bit LCG), so it neither
+    reads nor disturbs `RandSeed`.
+  - `StratifyBy` names a column (categorical, or a continuous one's
+    distinct values; missing is a value). Each value's rows are shared
+    out in the same proportion. The running total is held at
+    `TrainFraction` of the rows so far, so the whole is right and no
+    group is more than a row from its share.
+  - Neither set is ever empty. A comparison with NaN traps in FPC, so
+    the group test checks `IsNan` first.
 - Errors: index/shape errors assert; anything that depends on the data or
   the file raises `EVMData`.
 
@@ -1166,6 +1183,35 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
     residual divided by the multiplier.
   - On the A&E data, `s(Respiratory Rate):Conscious Level` gives
     deviance 4360.5, AIC 4400.4 (GAM 4401.1), edf 20.0, ROC area 0.749.
+- **Testing a model on other rows** (added 2026-12-06):
+  `EvaluateModel(M, Test, Threshold = 0.5, CalGroups = 10)` predicts the
+  rows of `Test` and compares them with its response column, returning a
+  `TVMEvaluation`. Overloads: `(M, X, Y)` for a matrix-fitted model,
+  `(M)` for the rows it was fitted to (`InSample`), and
+  `EvaluatePredictions(Observed, Predicted, Family, ...)` underneath.
+  - Every family: bias (predicted - observed), MAE, MSE, RMSE,
+    R-squared about the evaluated rows' own mean, correlation, and the
+    family's deviance (NaN when a value is outside its range).
+  - Binomial with a 0/1 outcome (`IsBinary`): ROC area with Hanley &
+    McNeil's standard error and 95 % interval, Brier score, log loss,
+    calibration intercept and slope (a logistic regression of the
+    outcome on the logit of the prediction, both fitted together, by
+    `FitGLM`), `CalGroups` equal-size groups by predicted probability
+    with the Hosmer-Lemeshow statistic, and the 2 x 2 table with
+    accuracy, sensitivity, specificity, PPV, NPV, F1 at `Threshold`
+    (prediction >= threshold is a 1).
+  - Hosmer-Lemeshow degrees of freedom are the number of groups for new
+    data and two fewer for the fitted rows.
+  - Rows with no prediction (a missing value, an unseen factor level) or
+    no observed value are left out and counted in `NDropped`. Prior
+    weights are not used.
+  - `Summary(E)` prints one; `EvaluationTable(Evals, Names)` sets
+    several side by side. `YoudenThreshold(M)` or `(Score, Outcome)` is
+    the cut with the greatest sensitivity + specificity; choose it on
+    the training rows.
+  - A two-level categorical response is read as its codes, so the test
+    table's levels must be in the model's order, as the halves of one
+    split are.
 - **One engine** (`FitEngine`) does LM, GLM and GAM. Each IRLS step is a
   Householder QR of `sqrt(W) X`. The n x p problem is reduced to the
   p x p `R0`, and the penalties go underneath as extra rows for a
@@ -1238,18 +1284,23 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
 **`Graphs/uVMStatPlots.pas`** draws the modelling plots on a `TVMPlot2D`:
 residuals vs fitted, normal Q-Q, scale-location, residuals vs leverage,
 Cook's distance, residual histogram, observed vs fitted, a GAM smooth
-with its band, loess with its band, ROC. It is apart from `newVMstats`
+with its band, loess with its band, ROC, and for evaluations
+`PlotROCCompare` (several ROC curves on one plot) and `PlotCalibration`
+(observed rate against mean prediction by group). It is apart from `newVMstats`
 so the statistics need neither the LCL nor OpenGL. For it, `TVMPlot2D`
 gained **`SetSeriesData(Index, X, Y)`**: one series' own X and Y in bulk,
 leaving the others alone (`SetData` shares one X; `PlotXY` refits the
 bounds per point).
 
-**Tests**: `TVMDataTests` (12) and `TVMStatsTests` (35) in
+**Tests**: `TVMDataTests` (14) and `TVMStatsTests` (40) in
 `newVMTests.pas`, every expected value a closed form or an identity
 (group means, a 2x2 table's log odds ratio and its standard error, a
 polynomial a local fit must reproduce, leverages summing to the edf).
-377/377 with all libraries (one test fits with both paths and
-compares them). Also 377/377 with `PUREPASCAL` forced on
+384/384 with all libraries (one test fits with both paths and
+compares them). The split and evaluation tests (seven, added later on
+2026-12-06) use closed forms and the score equations: in sample, a
+logistic fit's mean prediction is the observed rate and its calibration
+intercept and slope are 0 and 1. Before those seven, also 377/377 with `PUREPASCAL` forced on
 (newVMstats still on its library path, since `HAVE_LAPACKE` and
 `HAVE_BLAS` stay defined), and with `PUREPASCAL` on and `HAVE_LAPACKE`
 off together, where newVMstats has no library path compiled in and its
@@ -3379,6 +3430,35 @@ packages. Compiled binaries and each demo's own `lib/` output are
     window, prints the summaries and exits; `--model=<0..2>` (0
     logistic, 1 interaction, 2 GAM, the default).
     Build with `--ws=gtk2`.
+- **`AandETest`** (added 2026-12-06) — the A&E data shared out into a
+  training and a test set (`TrainTestSplit`), AandE's three models
+  fitted to the training rows and tested on the rest (`EvaluateModel`).
+  `uaetestmain.pas`; everything is created in code. The data file is
+  found as in `AandE`.
+  - **A new random split at every start and at "New split".** The demo
+    draws the seed itself (`Randomize`, `Random`) and shows it, so
+    `--seed=<n>` or the seed box brings a split back. Changing the
+    share (2/3, 1/2, 3/4, 4/5), the stratify box or the threshold
+    re-does the same seed's split.
+  - The split is stratified by `Outcome` by default.
+  - The threshold is 0.5 or, by default, Youden's from the training
+    rows (never chosen on the test rows).
+  - Memo: the split; the three models on the test rows
+    (`EvaluationTable`); the chosen model, training against test; its
+    full test report; the model's summary.
+  - Plots: the chosen model's training and test ROC; its calibration by
+    tenths; the three models' test ROC; sensitivity and specificity on
+    the test rows against the threshold, the one in use marked.
+  - "Repeat 50 splits" fits and tests on 50 fresh splits (seed 0) and
+    gives the mean, SD and range of each model's test figures, about
+    8 s.
+  - **Results**, seed 1234 (2,667 / 1,333 rows): test ROC area 0.730
+    logistic, 0.731 interaction, 0.734 GAM, against 0.739 / 0.741 /
+    0.753 on the training rows; the GAM's test calibration slope 0.87.
+    Over 20 splits the test ROC area's SD is about 0.012, larger than
+    the differences between the models.
+  - `--snapshot=<prefix>`, `--model=<0..2>`, `--repeats=<n>`. Build with
+    `--ws=gtk2`.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),
   shown on two `TVMPlot2D` components stacked in one form, the fit above
