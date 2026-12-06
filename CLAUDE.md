@@ -1249,7 +1249,11 @@ bounds per point).
 (group means, a 2x2 table's log odds ratio and its standard error, a
 polynomial a local fit must reproduce, leverages summing to the edf).
 377/377 with all libraries (one test fits with both paths and
-compares them); not run with `PUREPASCAL` forced on.
+compares them). Also 377/377 with `PUREPASCAL` forced on
+(newVMstats still on its library path, since `HAVE_LAPACKE` and
+`HAVE_BLAS` stay defined), and with `PUREPASCAL` on and `HAVE_LAPACKE`
+off together, where newVMstats has no library path compiled in and its
+fits run wholly in Pascal (2026-12-06).
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 
