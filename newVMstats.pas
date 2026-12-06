@@ -256,6 +256,11 @@ function SmoothTerm(const M: TVMModel; Index: Integer): TVMTerm;
   with its standard error; all (NPoints,1) }
 procedure SmoothCurve(const M: TVMModel; Index: Integer; NPoints: Integer;
   out X, Fit, SE: TVMobj);
+{ The same at the values in XValues (any shape; Fit and SE are (n,1)),
+  for instance at each observation. A value outside the data the smooth
+  was fitted to gets the smooth's value at the nearer end. }
+procedure SmoothAtValues(const M: TVMModel; Index: Integer; const XValues: TVMobj;
+  out Fit, SE: TVMobj);
 { The smooth's effect at each observation plus the working residual,
   against the covariate - the points drawn on a partial-effect plot }
 procedure SmoothPartialResiduals(const M: TVMModel; Index: Integer;
@@ -3083,6 +3088,36 @@ begin
     XV := Trm.XMin + (Trm.XMax - Trm.XMin) * i / (NPoints - 1);
     SmoothAt(M, Trm, XV, B, Bc, F, Vr);
     X[i, 0] := XV;
+    Fit[i, 0] := F;
+    SE[i, 0] := System.Sqrt(MaxD(Vr, 0));
+  end;
+end;
+
+procedure SmoothAtValues(const M: TVMModel; Index: Integer; const XValues: TVMobj;
+  out Fit, SE: TVMobj);
+var
+  Trm: TVMTerm;
+  i, n: Integer;
+  B, Bc: TVector;
+  F, Vr, XV: Double;
+  XP: PDouble;
+begin
+  Trm := M.Terms[SmoothTermIndex(M, Index)];
+  SetLength(B, Trm.K);
+  SetLength(Bc, Trm.NCols);
+  n := VecLen(XValues);
+  XP := XValues.DataPtr;
+  Fit := TVMobj.Create(n, 1);
+  SE := TVMobj.Create(n, 1);
+  for i := 0 to n - 1 do begin
+    XV := XP[i];
+    if IsNan(XV) then begin
+      Fit[i, 0] := NaN;
+      SE[i, 0] := NaN;
+      Continue;
+    end;
+    XV := MinD(MaxD(XV, Trm.XMin), Trm.XMax);
+    SmoothAt(M, Trm, XV, B, Bc, F, Vr);
     Fit[i, 0] := F;
     SE[i, 0] := System.Sqrt(MaxD(Vr, 0));
   end;

@@ -716,6 +716,7 @@ type
     procedure TestGLMGaussianMatchesLM;
     procedure TestPredictReproducesFittedAndFlagsUnknownLevel;
     procedure TestGAMRecoversSmoothCurve;
+    procedure TestSmoothAtValues;
     procedure TestGAMStraightLineShrinksToLinear;
     procedure TestGAMEdfIsSumOfLeverage;
     procedure TestGAMBinomialConverges;
@@ -6454,6 +6455,31 @@ begin
   //the matrix overload gives the same model
   AssertEquals('matrix overload', M.Deviance,
     FitGAM(T.Numeric('x'), T.Numeric('y')).Deviance, 1e-8);
+end;
+
+procedure TVMStatsTests.TestSmoothAtValues;
+var T: TVMDataTable; M: TVMModel; X, F, SE, F2, SE2, Xd, Fd, SEd: TVMobj; i: Integer;
+begin
+  T := SineTable(200, 0.2);
+  M := FitGAM(T, 'y ~ s(x)');
+  //at SmoothCurve's own grid: the same curve and standard errors
+  SmoothCurve(M, 0, 25, X, F, SE);
+  SmoothAtValues(M, 0, X, F2, SE2);
+  for i := 0 to 24 do begin
+    AssertEquals('fit', F[i, 0], F2[i, 0], 1e-12);
+    AssertEquals('standard error', SE[i, 0], SE2[i, 0], 1e-12);
+  end;
+  //at the data: the intercept and the smooth make the linear predictor
+  Xd := T.Numeric('x');
+  SmoothAtValues(M, 0, Xd, Fd, SEd);
+  AssertEquals('one value a row', 200, Fd.Rows);
+  for i := 0 to 199 do
+    AssertEquals('intercept + smooth', M.LinPred[i, 0], M.Coef[0, 0] + Fd[i, 0], 1e-9);
+  //beyond the data the smooth is held at its end value; NaN stays NaN
+  SmoothAtValues(M, 0, ColOf([X[24, 0] + 5, X[0, 0] - 5, NaN]), F2, SE2);
+  AssertEquals('above the range', F[24, 0], F2[0, 0], 1e-12);
+  AssertEquals('below the range', F[0, 0], F2[1, 0], 1e-12);
+  AssertTrue('missing', IsNan(F2[2, 0]) and IsNan(SE2[2, 0]));
 end;
 
 procedure TVMStatsTests.TestGAMStraightLineShrinksToLinear;

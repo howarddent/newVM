@@ -1219,6 +1219,10 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
   - A two-level categorical response is read as its codes, so the test
     table's levels must be in the model's order, as the halves of one
     split are.
+- **`SmoothAtValues(M, Index, XValues, out Fit, SE)`** (added
+  2026-12-06 for `demos/a&e cutpoints`): a smooth and its standard error
+  at given x values, e.g. at each observation, where `SmoothCurve` only
+  does an even grid. Values outside the fitted range take the end value.
 - **One engine** (`FitEngine`) does LM, GLM and GAM. Each IRLS step is a
   Householder QR of `sqrt(W) X`. The n x p problem is reduced to the
   p x p `R0`, and the penalties go underneath as extra rows for a
@@ -1299,11 +1303,11 @@ gained **`SetSeriesData(Index, X, Y)`**: one series' own X and Y in bulk,
 leaving the others alone (`SetData` shares one X; `PlotXY` refits the
 bounds per point).
 
-**Tests**: `TVMDataTests` (14) and `TVMStatsTests` (40) in
+**Tests**: `TVMDataTests` (14) and `TVMStatsTests` (41) in
 `newVMTests.pas`, every expected value a closed form or an identity
 (group means, a 2x2 table's log odds ratio and its standard error, a
 polynomial a local fit must reproduce, leverages summing to the edf).
-384/384 with all libraries (one test fits with both paths and
+385/385 with all libraries (one test fits with both paths and
 compares them). The split and evaluation tests (seven, added later on
 2026-12-06) use closed forms and the score equations: in sample, a
 logistic fit's mean prediction is the observed rate and its calibration
@@ -3465,6 +3469,37 @@ packages. Compiled binaries and each demo's own `lib/` output are
     Over 20 splits the test ROC area's SD is about 0.012, larger than
     the differences between the models.
   - `--snapshot=<prefix>`, `--model=<0..2>`, `--repeats=<n>`. Build with
+    `--ws=gtk2`.
+- **`a&e cutpoints`** (added 2026-12-06; project `AandECutpoints`,
+  `uaecutmain.pas`; the folder name is the user's, so quote the path) —
+  bin cutpoints for conscious level, respiratory rate and blood pressure
+  in the A&E data: a port of the user's R function `calcbins(response,
+  explan, df = 5)`, which used the `gam` package. The unit's header has
+  the algorithm. `CalcBins` is in the demo unit, not in newVMstats.
+  - **Algorithm**: rows sorted by x; `Outcome ~ s(x)` binomial;
+    `dstar[i+1] = (mu[i+1] - mu[i])^2 / v[i]`, `d = dstar^(1/3)`; the
+    number of bins is `(1/6)^(1/3) sum d`; a new bin starts each time
+    the running share of `sum d` passes `j / k`.
+  - **Kept from the R code**: the row at which a bin starts is in
+    neither bin's size nor mean (the memo prints R's figures and, beside
+    them, every row counted); the step in mu is on the probability scale
+    and the variance on the logit scale.
+  - **Differs from R**: gam's `s(x, 5)` has a fixed 5 df, newVMstats
+    picks the smoothness by REML (edf 4.6 and 4.4 here); gam's `$var`
+    is the variance of the smooth's non-linear part, here it is the
+    whole centred smooth's (`SmoothAtValues`), or with "the whole linear
+    predictor" `Predict`'s. So the bin counts will not match R's
+    exactly. **Not compared with R**: R is not installed on the P620.
+  - **Two bins at one start**: a jump in mu big enough to pass two
+    thresholds starts two bins on consecutive rows, leaving an empty one
+    in R's printout. The demo merges them (`Cuts`).
+  - **Results** (all 4,002 rows, k = 10, the smooth's variance):
+    conscious level 2 bins, cut at 4 (levels 1-3 together, 49.8 % died,
+    against 21.0 % at level 4); respiratory rate 9 bins, cut at 16, 20,
+    22, 25, 27, 30, 35, 48; blood pressure 12 bins, cut at 64, 76, 85,
+    93, 99, 106, 112, 121, 137, 165, 192. With the linear predictor's
+    variance: 2, 8 (16, 21, 24, 27, 30, 35, 50) and 11 bins.
+  - `--snapshot=<prefix>`, `--k=<basis size>`, `--var=<0|1>`. Build with
     `--ws=gtk2`.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),
