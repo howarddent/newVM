@@ -1198,8 +1198,15 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
     outcome on the logit of the prediction, both fitted together, by
     `FitGLM`), `CalGroups` equal-size groups by predicted probability
     with the Hosmer-Lemeshow statistic, and the 2 x 2 table with
-    accuracy, sensitivity, specificity, PPV, NPV, F1 at `Threshold`
-    (prediction >= threshold is a 1).
+    accuracy, sensitivity, specificity, PPV, NPV, precision, recall and
+    F1 at `Threshold` (prediction >= threshold is a 1). `Precision` and
+    `Recall` are PPV and sensitivity under their other names.
+    `Precision0`/`Recall0`/`F10` are the same for class 0 (NPV and
+    specificity), and `Macro...`/`Weighted...` average the two classes
+    as scikit-learn's `classification_report` does (an undefined class
+    figure counts as 0). Default thresholds differ: scikit-learn's
+    `predict` cuts at 0.5, and its weighted averages sit near 0.7 on the
+    A&E data where class 1 alone gives about 0.5-0.6.
   - Hosmer-Lemeshow degrees of freedom are the number of groups for new
     data and two fewer for the fitted rows.
   - Rows with no prediction (a missing value, an unseen factor level) or

@@ -6703,6 +6703,9 @@ begin
   AssertEquals('specificity', 1 / 2, E.Specificity, DblTol);
   AssertEquals('PPV', 2 / 3, E.PPV, DblTol);
   AssertEquals('NPV', 1.0, E.NPV, DblTol);
+  AssertEquals('precision', 2 / 3, E.Precision, DblTol);
+  AssertEquals('recall', 1.0, E.Recall, DblTol);
+  //harmonic mean of 2/3 and 1
   AssertEquals('F1', 4 / 5, E.F1, DblTol);
   AssertEquals('balanced accuracy', 3 / 4, E.BalancedAccuracy, DblTol);
   AssertEquals('ROC area', 7 / 8, E.AUC, DblTol);
@@ -6711,7 +6714,26 @@ begin
   AssertEquals('deviance is 2 n log loss', 8 * E.LogLoss, E.Deviance, DblTol);
   AssertEquals('bias', (2.6 - 2) / 4, E.Bias, DblTol);
   AssertTrue('interval holds the area', (E.AUCLower <= E.AUC) and (E.AUC <= E.AUCUpper));
+  //class 0 as the thing to find: TN 1, FN 0, FP 1
+  AssertEquals('class 0 precision', 1.0, E.Precision0, DblTol);
+  AssertEquals('class 0 recall', 1 / 2, E.Recall0, DblTol);
+  AssertEquals('class 0 F1', 2 / 3, E.F10, DblTol);
+  AssertEquals('macro precision', 5 / 6, E.MacroPrecision, DblTol);
+  AssertEquals('macro recall', 3 / 4, E.MacroRecall, DblTol);
+  AssertEquals('macro F1', 11 / 15, E.MacroF1, DblTol);
+  //one 1 and three 0s: TP 1, FP 1, TN 2, FN 0. Class 1: 1/2, 1, 2/3; class 0: 1, 2/3, 4/5
+  E := EvaluatePredictions(ColOf([1, 0, 0, 0]), ColOf([0.9, 0.8, 0.1, 0.1]), famBinomial);
+  AssertEquals('weighted precision', (1 / 2 + 3 * 1) / 4, E.WeightedPrecision, DblTol);
+  AssertEquals('weighted recall', (1 + 3 * 2 / 3) / 4, E.WeightedRecall, DblTol);
+  AssertEquals('weighted recall is the accuracy', E.Accuracy, E.WeightedRecall, DblTol);
+  AssertEquals('weighted F1', 23 / 30, E.WeightedF1, DblTol);
+  AssertEquals('macro F1, unequal classes', 11 / 15, E.MacroF1, DblTol);
+  //nothing called a 1: class 1's precision is undefined and counts as 0 in the averages
+  E := EvaluatePredictions(ColOf([1, 0, 0, 0]), ColOf([0.4, 0.3, 0.1, 0.1]), famBinomial);
+  AssertTrue('no precision', IsNan(E.Precision));
+  AssertEquals('macro precision with one undefined', (0 + 3 / 4) / 2, E.MacroPrecision, DblTol);
   //a higher threshold
+  E := EvaluatePredictions(ColOf([1, 1, 0, 0]), ColOf([0.9, 0.8, 0.8, 0.1]), famBinomial);
   E := EvaluatePredictions(ColOf([1, 1, 0, 0]), ColOf([0.9, 0.8, 0.8, 0.1]), famBinomial, 0.85);
   AssertEquals('TP at 0.85', 1, E.TP);
   AssertEquals('FP at 0.85', 0, E.FP);
@@ -6796,7 +6818,7 @@ begin
   SL := EvaluationTable([E, E2], ['train', 'the same again']);
   try
     AssertTrue('names in the heading', Pos('the same again', SL[0]) > 0);
-    AssertEquals('a heading and eighteen rows', 19, SL.Count);
+    AssertEquals('a heading and twenty-nine rows', 30, SL.Count);
   finally
     SL.Free;
   end;

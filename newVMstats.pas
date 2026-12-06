@@ -94,7 +94,9 @@ unit newVMstats;
      outcome, the area under the ROC curve with its interval, the
      Brier score, the calibration intercept and slope, the
      Hosmer-Lemeshow table and test, and the 2 x 2 table with
-     sensitivity, specificity and predictive values at a threshold.
+     sensitivity, specificity, predictive values, precision, recall
+     and F1 at a threshold, for each class and as macro and weighted
+     averages.
      Summary prints one; EvaluationTable sets several side by side
      (training against test, or one model against another).
 
@@ -301,7 +303,20 @@ type
     TP, FP, TN, FN: Integer;
     Accuracy, Sensitivity, Specificity: Double;
     PPV, NPV: Double;          //positive and negative predictive value
+    { Precision is PPV and Recall is Sensitivity under their other
+      names; F1 is their harmonic mean, 2 TP / (2 TP + FP + FN) }
+    Precision, Recall: Double;
     F1, BalancedAccuracy: Double;
+    { The same three for class 0, taking a 0 as the thing to be found:
+      Precision0 is NPV and Recall0 is Specificity }
+    Precision0, Recall0, F10: Double;
+    { The two classes' figures averaged, as scikit-learn's
+      classification_report gives them: Macro is the plain mean of the
+      two, Weighted weights each class by its number of rows (weighted
+      recall is therefore the accuracy). A class's figure that cannot be
+      worked out (nothing predicted in it) counts as 0 in the averages. }
+    MacroPrecision, MacroRecall, MacroF1: Double;
+    WeightedPrecision, WeightedRecall, WeightedF1: Double;
   end;
 
 { Predicted against Observed, both vectors of the same length; a row
@@ -3222,6 +3237,11 @@ begin
   if B = 0 then Result := NaN else Result := A / B;
 end;
 
+function NanZero(V: Double): Double; inline;
+begin
+  if IsNan(V) then Result := 0 else Result := V;
+end;
+
 { Idx sorted so that Key[Idx[..]] ascends }
 procedure SortIdxAsc(const Key: TVector; var Idx: TVMIntArray; L, R: Integer);
 var
@@ -3351,7 +3371,11 @@ begin
   Result.CalIntercept := NaN; Result.CalSlope := NaN;
   Result.HLStat := NaN; Result.HLDF := NaN; Result.HLPValue := NaN;
   Result.Accuracy := NaN; Result.Sensitivity := NaN; Result.Specificity := NaN;
-  Result.PPV := NaN; Result.NPV := NaN; Result.F1 := NaN; Result.BalancedAccuracy := NaN;
+  Result.PPV := NaN; Result.NPV := NaN; Result.Precision := NaN; Result.Recall := NaN;
+  Result.F1 := NaN; Result.BalancedAccuracy := NaN;
+  Result.Precision0 := NaN; Result.Recall0 := NaN; Result.F10 := NaN;
+  Result.MacroPrecision := NaN; Result.MacroRecall := NaN; Result.MacroF1 := NaN;
+  Result.WeightedPrecision := NaN; Result.WeightedRecall := NaN; Result.WeightedF1 := NaN;
   if not Result.IsBinary then Exit;
 
   NNeg := n - NPos;
@@ -3426,8 +3450,20 @@ begin
   Result.Specificity := SafeDiv(Result.TN, Result.TN + Result.FP);
   Result.PPV := SafeDiv(Result.TP, Result.TP + Result.FP);
   Result.NPV := SafeDiv(Result.TN, Result.TN + Result.FN);
+  Result.Precision := Result.PPV;
+  Result.Recall := Result.Sensitivity;
   Result.F1 := SafeDiv(2 * Result.TP, 2 * Result.TP + Result.FP + Result.FN);
   Result.BalancedAccuracy := (Result.Sensitivity + Result.Specificity) / 2;
+  Result.Precision0 := Result.NPV;
+  Result.Recall0 := Result.Specificity;
+  Result.F10 := SafeDiv(2 * Result.TN, 2 * Result.TN + Result.FN + Result.FP);
+  A := NPos / n;   //class 1's share of the rows
+  Result.MacroPrecision := (NanZero(Result.Precision) + NanZero(Result.Precision0)) / 2;
+  Result.MacroRecall := (NanZero(Result.Recall) + NanZero(Result.Recall0)) / 2;
+  Result.MacroF1 := (NanZero(Result.F1) + NanZero(Result.F10)) / 2;
+  Result.WeightedPrecision := A * NanZero(Result.Precision) + (1 - A) * NanZero(Result.Precision0);
+  Result.WeightedRecall := A * NanZero(Result.Recall) + (1 - A) * NanZero(Result.Recall0);
+  Result.WeightedF1 := A * NanZero(Result.F1) + (1 - A) * NanZero(Result.F10);
 end;
 
 function EvaluateModel(const M: TVMModel; const Test: TVMDataTable; Threshold: Double;
@@ -3557,8 +3593,18 @@ begin
     Result.Add(Format('%14s %12d %12d', ['observed 1', E.FN, E.TP]));
     Result.Add(Format('Accuracy %s,  sensitivity %s,  specificity %s',
       [NumOrNA('%.4f', E.Accuracy), NumOrNA('%.4f', E.Sensitivity), NumOrNA('%.4f', E.Specificity)]));
-    Result.Add(Format('Positive predictive value %s,  negative %s,  F1 %s',
-      [NumOrNA('%.4f', E.PPV), NumOrNA('%.4f', E.NPV), NumOrNA('%.4f', E.F1)]));
+    Result.Add(Format('Positive predictive value %s,  negative %s',
+      [NumOrNA('%.4f', E.PPV), NumOrNA('%.4f', E.NPV)]));
+    Result.Add('');
+    Result.Add(Format('%-14s %10s %10s %10s %8s', ['', 'precision', 'recall', 'F1', 'rows']));
+    Result.Add(Format('%-14s %10s %10s %10s %8d', ['class 0', NumOrNA('%.4f', E.Precision0),
+      NumOrNA('%.4f', E.Recall0), NumOrNA('%.4f', E.F10), E.N - E.NEvents]));
+    Result.Add(Format('%-14s %10s %10s %10s %8d', ['class 1', NumOrNA('%.4f', E.Precision),
+      NumOrNA('%.4f', E.Recall), NumOrNA('%.4f', E.F1), E.NEvents]));
+    Result.Add(Format('%-14s %10.4f %10.4f %10.4f %8d', ['macro avg', E.MacroPrecision,
+      E.MacroRecall, E.MacroF1, E.N]));
+    Result.Add(Format('%-14s %10.4f %10.4f %10.4f %8d', ['weighted avg', E.WeightedPrecision,
+      E.WeightedRecall, E.WeightedF1, E.N]));
     Result.Add('');
     Result.Add('By predicted probability, in groups of equal size:');
     Result.Add(Format('%6s %7s %11s %10s', ['group', 'n', 'predicted', 'observed']));
@@ -3620,6 +3666,17 @@ var
         21: V := Evals[q].RSquared;
         22: V := Evals[q].Correlation;
         23: V := Evals[q].MeanDeviance;
+        24: V := Evals[q].Precision;
+        25: V := Evals[q].Recall;
+        26: V := Evals[q].Precision0;
+        27: V := Evals[q].Recall0;
+        28: V := Evals[q].F10;
+        29: V := Evals[q].MacroPrecision;
+        30: V := Evals[q].MacroRecall;
+        31: V := Evals[q].MacroF1;
+        32: V := Evals[q].WeightedPrecision;
+        33: V := Evals[q].WeightedRecall;
+        34: V := Evals[q].WeightedF1;
       else V := NaN;
       end;
       Line := Line + Format(' %*s', [W, NumOrNA(Fmt, V)]);
@@ -3659,7 +3716,18 @@ begin
     Row('  specificity', 14, '%.4f');
     Row('  pos. pred. value', 15, '%.4f');
     Row('  neg. pred. value', 16, '%.4f');
-    Row('  F1', 17, '%.4f');
+    Row('  class 1 precision', 24, '%.4f');
+    Row('  class 1 recall', 25, '%.4f');
+    Row('  class 1 F1', 17, '%.4f');
+    Row('  class 0 precision', 26, '%.4f');
+    Row('  class 0 recall', 27, '%.4f');
+    Row('  class 0 F1', 28, '%.4f');
+    Row('  macro precision', 29, '%.4f');
+    Row('  macro recall', 30, '%.4f');
+    Row('  macro F1', 31, '%.4f');
+    Row('  weighted precision', 32, '%.4f');
+    Row('  weighted recall', 33, '%.4f');
+    Row('  weighted F1', 34, '%.4f');
   end else begin
     Row('Mean observed', 1, '%.5g');
     Row('Mean prediction', 2, '%.5g');
