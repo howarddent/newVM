@@ -19,8 +19,9 @@ unit uaecutmain;
      A port to newVMstats of the user's R function calcbins(response,
      explan, df = 5), which used the gam package.
 
-     THE DATA are those of demos/AandE and are not in the repository.
-     The program looks for ~/data/stats data/a_and_e_data.csv, or takes
+     THE DATA are those of demos/AandE. The program reads
+     demos/AandE/a_and_e_data.csv (failing that,
+     ~/data/stats data/a_and_e_data.csv), or takes
      --data=<file>, or the "Open CSV" button.
 
      WHAT calcbins DOES, and CalcBins here after it, for one predictor x
@@ -208,7 +209,13 @@ var
 begin
   F := Application.GetOptionValue('data');
   if F = '' then
-    F := GetUserDir + 'data' + PathDelim + 'stats data' + PathDelim + 'a_and_e_data.csv';
+  begin
+    //the repository's copy, in demos/AandE beside this demo's folder
+    F := ExpandFileName(ExtractFilePath(Application.ExeName) + '..' + PathDelim + 'AandE' +
+      PathDelim + 'a_and_e_data.csv');
+    if not FileExists(F) then
+      F := GetUserDir + 'data' + PathDelim + 'stats data' + PathDelim + 'a_and_e_data.csv';
+  end;
   if FileExists(F) then LoadFile(F)
   else begin
     memSummary.Lines.Text := 'Data file not found:' + LineEnding + '  ' + F + LineEnding +

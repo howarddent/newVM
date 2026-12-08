@@ -3410,8 +3410,11 @@ packages. Compiled binaries and each demo's own `lib/` output are
   the `.lfm` holds only the form). Left: model choice, the summary memo.
   Right, three tabs of `TVMPlot2D`s: the four diagnostics; the ROC curve
   and each smooth; calibration, Cook's distance and residual histogram.
-  - **The data are not in the repository** (patient records). It reads
-    `~/data/stats data/a_and_e_data.csv`, or `--data=<file>`, or Open.
+  - **The data are in the repository** since 2026-12-08,
+    `demos/AandE/a_and_e_data.csv` (81 kB; the user confirmed they are
+    anonymous). All four A&E demos read that copy, found from the exe as
+    `../AandE/a_and_e_data.csv`, then `~/data/stats data/a_and_e_data.csv`,
+    or `--data=<file>`, or Open.
     `Patient ID` is mostly `***` (an Excel column too narrow) and unused.
     The file spells it `Resiratory Rate`; the demo renames the column.
   - **Outcome 1 is death** (confirmed by the user; the file doesn't
