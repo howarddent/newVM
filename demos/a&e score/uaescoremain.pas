@@ -27,7 +27,12 @@ unit uaescoremain;
 
      HOW THE SCORE IS MADE
        1. Each predictor is cut into bins by CalcBins (the R function
-          calcbins; see demos/a&e cutpoints).
+          calcbins; see demos/a&e cutpoints), with the variance chosen
+          in "Bins: variance of" - the smooth's (as calcbins), the
+          linear predictor's, or the binomial mu(1 - mu), the one the
+          bin count is derived for. The binomial gives far fewer bins
+          and can leave conscious level as a single bin, which then
+          scores nothing.
        2. A logistic regression of the outcome on the three sets of bins
           gives each bin's log odds of death against the lowest-risk bin
           of its predictor.
@@ -61,7 +66,8 @@ unit uaescoremain;
        bottom left   ROC curves: the score and the GAM, all rows
        bottom right  sensitivity and specificity of "score at or above"
 
-     COMMAND LINE: --data=<file>, --point=<log odds> (0.35),
+     COMMAND LINE: --data=<file>, --point=<log odds> (0.35), --var=<0|1|2>,
+     --guards=0 (the guards off; see CalcBins), --minrows=<n> (40),
      --repeats=<n> (100), --seed=<n> (the splits use seeds n, n+1, ...;
      without it they are new every time) and --snapshot=<prefix>, which
      runs the splits, saves the plots as <prefix>_<n>.png and the window
@@ -74,8 +80,8 @@ unit uaescoremain;
 interface
 
 uses
-  Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls,
-  newVM, newVMI, newVMData, newVMstats, uVMPlot2D, uVMStatPlots, uaescore;
+  Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, StdCtrls, ExtCtrls, Spin,
+  newVM, newVMI, newVMData, newVMstats, uVMPlot2D, uVMStatPlots, uaebins, uaescore;
 
 type
 
@@ -95,12 +101,17 @@ type
     FSnapshot: string;
     FStarted: Boolean;
     pnlLeft, pnlPlots: TPanel;
-    cmbPoint: TComboBox;
-    lblPoint, lblFile: TLabel;
+    cmbPoint, cmbVar: TComboBox;
+    cbGuards: TCheckBox;
+    seMinRows: TSpinEdit;
+    lblPoint, lblVar, lblFile: TLabel;
     btnOpen, btnRepeat: TButton;
     memSummary: TMemo;
     FPlots: array[0..3] of TVMPlot2D;
     function PointSize: Double;
+    function BinVariance: TBinVariance;
+    function MaxLevels: Integer;
+    function MinRows: Integer;
     procedure Start(Data: PtrInt);
     procedure LoadFile(const AFileName: string);
     procedure Calculate;
@@ -182,16 +193,46 @@ begin
   btnOpen.SetBounds(532, 10, 100, 26);
   btnOpen.Caption := 'Open CSV...';
 
+  lblVar := TLabel.Create(Self);
+  lblVar.Parent := pnlLeft;
+  lblVar.SetBounds(8, 48, 150, 18);
+  lblVar.Caption := 'Bins: variance of';
+
+  cmbVar := TComboBox.Create(Self);
+  cmbVar.Parent := pnlLeft;
+  cmbVar.SetBounds(170, 44, 352, 26);
+  cmbVar.Style := csDropDownList;
+  cmbVar.Items.Add('the smooth s(x)');
+  cmbVar.Items.Add('the whole linear predictor');
+  cmbVar.Items.Add('the outcome, binomial mu(1 - mu)');
+  cmbVar.ItemIndex := EnsureRange(StrToIntDef(Application.GetOptionValue('var'), 0), 0, 2);
+
   lblFile := TLabel.Create(Self);
   lblFile.Parent := pnlLeft;
-  lblFile.SetBounds(8, 44, 620, 18);
+  lblFile.SetBounds(8, 110, 620, 18);
   lblFile.Caption := 'No data loaded';
+
+  cbGuards := TCheckBox.Create(Self);
+  cbGuards.Parent := pnlLeft;
+  cbGuards.SetBounds(8, 80, 155, 22);
+  cbGuards.Caption := 'Guards: min rows';
+  cbGuards.Hint := Format('Keep every level of a predictor with %d values or fewer, and merge a bin ' +
+    'with fewer rows than this into its neighbour', [DefaultMaxLevels]);
+  cbGuards.ShowHint := True;
+  cbGuards.Checked := Application.GetOptionValue('guards') <> '0';
+
+  seMinRows := TSpinEdit.Create(Self);
+  seMinRows.Parent := pnlLeft;
+  seMinRows.SetBounds(170, 78, 70, 26);
+  seMinRows.MinValue := 1;
+  seMinRows.MaxValue := 1000;
+  seMinRows.Value := EnsureRange(StrToIntDef(Application.GetOptionValue('minrows'), DefaultMinRows), 1, 1000);
 
   memSummary := TMemo.Create(Self);
   memSummary.Parent := pnlLeft;
-  memSummary.SetBounds(8, 66, 624, 100);
+  memSummary.SetBounds(8, 132, 624, 100);
   memSummary.Anchors := [akLeft, akTop, akRight, akBottom];
-  memSummary.Height := pnlLeft.ClientHeight - 74;
+  memSummary.Height := pnlLeft.ClientHeight - 140;
   memSummary.ReadOnly := True;
   memSummary.ScrollBars := ssAutoBoth;
   memSummary.WordWrap := False;
@@ -213,6 +254,9 @@ begin
   end;
 
   cmbPoint.OnChange := @PointChanged;
+  cmbVar.OnChange := @PointChanged;
+  cbGuards.OnChange := @PointChanged;
+  seMinRows.OnEditingDone := @PointChanged;
   btnRepeat.OnClick := @RepeatClicked;
   btnOpen.OnClick := @OpenClicked;
 end;
@@ -286,13 +330,29 @@ begin
   Result := PointSizes[EnsureRange(cmbPoint.ItemIndex, 0, High(PointSizes))];
 end;
 
+function TForm1.BinVariance: TBinVariance;
+begin
+  Result := TBinVariance(EnsureRange(cmbVar.ItemIndex, 0, Ord(High(TBinVariance))));
+end;
+
+//the guards' settings for CalcBins, 0 when they are off
+function TForm1.MaxLevels: Integer;
+begin
+  if cbGuards.Checked then Result := DefaultMaxLevels else Result := 0;
+end;
+
+function TForm1.MinRows: Integer;
+begin
+  if cbGuards.Checked then Result := seMinRows.Value else Result := 0;
+end;
+
 procedure TForm1.Calculate;
 begin
   if not FHaveData then Exit;
   Screen.Cursor := crHourGlass;
   try
     FY := FTbl.Numeric(ScoreResponse);
-    DeriveBins(FTbl, FSys);
+    DeriveBins(FTbl, FSys, 10, BinVariance, MaxLevels, MinRows);
     DerivePoints(FTbl, FSys, PointSize);
     FScore := ScoreOf(FTbl, FSys);
     FRisk := ScoreRisk(FScore, FY);
@@ -350,6 +410,12 @@ begin
     L.Add('A RISK SCORE FOR DEATH FROM THE BIN CUTPOINTS');
     L.Add(Format('One point is %.2f of log odds: it multiplies the odds of death by %.2f.',
       [FSys.PointSize, Exp(FSys.PointSize)]));
+    L.Add('Bins from CalcBins with the variance of ' + cmbVar.Items[cmbVar.ItemIndex] + '.');
+    if cbGuards.Checked then
+      L.Add(Format('Guards: every level kept for a predictor with %d values or fewer; ' +
+        'bins of fewer than %d rows merged into a neighbour.', [DefaultMaxLevels, seMinRows.Value]))
+    else
+      L.Add('Guards off: the walk''s bins as they come.');
     L.Add('');
     L.Add('THE POINTS (add the three)');
     AddPointsTable(L, FSys);
@@ -504,7 +570,7 @@ begin
       YTr := Tr.Numeric(ScoreResponse);
       YTe := Te.Numeric(ScoreResponse);
       S := Default(TScoreSystem);
-      DeriveBins(Tr, S);
+      DeriveBins(Tr, S, 10, BinVariance, MaxLevels, MinRows);
       DerivePoints(Tr, S, PointSize);
       NRR[i, 0] := Length(S.Cuts[1]) + 1;
       NBP[i, 0] := Length(S.Cuts[2]) + 1;
@@ -558,7 +624,7 @@ end;
 procedure TForm1.PointChanged(Sender: TObject);
 begin
   if FBusy then Exit;
-  FRepeatText.Clear;   //they were for another size of point
+  FRepeatText.Clear;   //they were for another size of point or other bins
   Calculate;
 end;
 

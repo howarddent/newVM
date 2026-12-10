@@ -3478,7 +3478,10 @@ packages. Compiled binaries and each demo's own `lib/` output are
   bin cutpoints for conscious level, respiratory rate and blood pressure
   in the A&E data: a port of the user's R function `calcbins(response,
   explan, df = 5)`, which used the `gam` package. The unit's header has
-  the algorithm. `CalcBins` is in `uaebins.pas` beside it (no form, so
+  the algorithm. The method is O'Brien's: O'Brien SM, *Cutpoint
+  selection for categorizing a continuous predictor*, Biometrics
+  2004;60(2):504-509, doi:10.1111/j.0006-341X.2004.00196.x, PMID
+  15180677 (found 2026-12-10 from the abstract; full text not read). `CalcBins` is in `uaebins.pas` beside it (no form, so
   `a&e score` uses it too), not in newVMstats.
   - **Algorithm**: rows sorted by x; `Outcome ~ s(x)` binomial;
     `dstar[i+1] = (mu[i+1] - mu[i])^2 / v[i]`, `d = dstar^(1/3)`; the
@@ -3503,7 +3506,35 @@ packages. Compiled binaries and each demo's own `lib/` output are
     22, 25, 27, 30, 35, 48; blood pressure 12 bins, cut at 64, 76, 85,
     93, 99, 106, 112, 121, 137, 165, 192. With the linear predictor's
     variance: 2, 8 (16, 21, 24, 27, 30, 35, 50) and 11 bins.
-  - `--snapshot=<prefix>`, `--k=<basis size>`, `--var=<0|1>`. Build with
+  - **Binomial variance** (2026-12-10, third "Variance of" choice,
+    `--var=2`, `TBinVariance` in `uaebins.pas`; `a&e score` still uses
+    the smooth's): v = mu(1 - mu), on the probability scale with the
+    step. The bin count (1/6)^(1/3) sum d is the bias-variance optimum
+    for a step function - a bin's squared bias f'^2 h^2/12 against its
+    mean's variance sigma^2/(N g h) - with sigma^2 = Var(y | x), so this
+    is the v the formula is derived for; the smooth's variance falls as
+    1/N and depends on the smoothing, which inflates the counts. Results:
+    conscious level 1 bin (k = 0.63), respiratory rate 4 (cut at 21, 38,
+    86), blood pressure 4 (76, 108, 188). Two caveats: the derivation
+    assumes a smooth curve over many distinct x, so a predictor with a
+    few levels (conscious level's one jump of 0.26 between 3 and 4 is a
+    single d) gets too little weight; and the walk can leave a near-empty
+    bin in a sparse tail (respiratory rate >= 86: 2 rows). The guards
+    below deal with both.
+  - **Guards** (2026-12-10, `CalcBins(..., MaxLevels, MinRows)`, both off
+    at 0 in the unit; in both apps a "Guards: min rows" check box, on by
+    default, and a spin edit; `--guards=0`, `--minrows=<n>`). A predictor
+    with at most `DefaultMaxLevels` (8) values keeps one bin a level, the
+    walk set aside; then any bin under `MinRows` (default 40) is merged
+    into the neighbour with the nearer death rate (the only one at an
+    end), smallest first. `Starts`/`RSize`/`RMean` stay the walk's, as R
+    prints them; `Cuts`/`Size`/`Deaths` are after the guards, and
+    `LevelsKept`/`Merged` say what happened. With them on, conscious
+    level is 4 bins (its levels) under every variance; respiratory rate
+    loses its tail bin (>= 48 with the smooth's variance, 8 bins; >= 86
+    with the binomial, 3 bins: 21, 38); blood pressure is unchanged (12
+    and 4). Guards off reproduces the figures above.
+  - `--snapshot=<prefix>`, `--k=<basis size>`, `--var=<0|1|2>`. Build with
     `--ws=gtk2`.
 - **`a&e score`** (added 2026-12-06; project `AandEScore`;
   `uaescore.pas` the arithmetic, `uaescoremain.pas` the form) — a points
@@ -3530,6 +3561,26 @@ packages. Compiled binaries and each demo's own `lib/` output are
   - **Doubtful points**: 48+ breaths scoring 2 rests on 36 patients;
     low respiratory rates get no band of their own; scores 0 and 1 are
     not in order (10.3 %, 8.9 %).
+  - **Bin variance** (2026-12-10, "Bins: variance of" combo, `--var=<0|1|2>`,
+    default the smooth's as before; `DeriveBins` takes a `TBinVariance`):
+    the same three choices as `a&e cutpoints`. A predictor left as one
+    bin is now dropped from the bin GLM (a one-level factor raised
+    "factor CLbin has only one level") and scores 0. With the binomial
+    variance (seed 1, 100 splits): conscious level drops out, respiratory
+    rate 2-4 and blood pressure 3-5 bins, test ROC area 0.664 against
+    0.733 with the smooth's (GAM 0.742, linear logistic 0.735), Brier
+    0.203 against 0.188. On all rows the 2-row respiratory rate >= 86 bin
+    (no deaths) has log odds near -15, so the other bins score 38-42 and
+    the scale runs 0-46. The binomial count is right for the step
+    function the formula assumes; it loses here because a 3-to-4 jump in
+    conscious level counts as one small term and the tail bin is fitted
+    from 2 rows. Those figures are with the guards off (`--guards=0`).
+  - **With the guards** (on by default, as `a&e cutpoints`; seed 1, 100
+    splits, test rows): smooth's variance ROC 0.737, Brier 0.187, score
+    0-14; binomial ROC 0.726, Brier 0.189, calibration slope 0.99, score
+    0-12 with only 2-3 respiratory rate and 3-4 blood pressure bins. GAM
+    0.742, linear logistic 0.735. So the binomial bins, guarded, cost
+    about 0.01 of ROC area for a much simpler score.
   - `--snapshot=<prefix>` (runs the splits first), `--point=<log odds>`,
     `--repeats=<n>`, `--seed=<n>` (without it the splits are new each
     time). Build with `--ws=gtk2`.

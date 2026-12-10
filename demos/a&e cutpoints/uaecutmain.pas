@@ -17,7 +17,10 @@ unit uaecutmain;
      A&E bin cutpoints - where to cut conscious level, respiratory rate
      and blood pressure into bands, from a GAM of the outcome on each.
      A port to newVMstats of the user's R function calcbins(response,
-     explan, df = 5), which used the gam package.
+     explan, df = 5), which used the gam package. The method is from
+     O'Brien SM. Cutpoint selection for categorizing a continuous
+     predictor. Biometrics 2004;60(2):504-509,
+     doi:10.1111/j.0006-341X.2004.00196.x (PMID 15180677).
 
      THE DATA are those of demos/AandE. The program reads
      demos/AandE/a_and_e_data.csv (failing that,
@@ -59,11 +62,19 @@ unit uaecutmain;
          (SmoothAtValues), which is larger, so expect FEWER bins than R
          gives. "Variance of" in the panel switches v to that of the
          whole linear predictor, intercept included (Predict's standard
-         error), which is larger again;
+         error), which is larger again; and "the outcome" uses the
+         binomial variance mu(1 - mu) of one row's 0/1 outcome, on the
+         probability scale like the step. That is the v the formula
+         needs: k = (1/6)^(1/3) sum d is the bias-variance optimum for
+         a step function, which balances a bin's squared bias
+         f'^2 h^2 / 12 against its mean's variance sigma^2 / (N g h)
+         with sigma^2 = Var(y | x) (see TBinVariance in uaebins.pas).
+         The other two are kept to compare with R;
        - conscious level has four values, so its smooth has four basis
          functions and its bins can only be those levels, merged or not.
 
-     COMMAND LINE: --data=<file>, --k=<basis size> (10), --var=<0|1>
+     COMMAND LINE: --data=<file>, --k=<basis size> (10), --var=<0|1|2>,
+     --guards=0 (the guards off; see CalcBins in uaebins.pas), --minrows=<n> (40)
      and --snapshot=<prefix>, which saves the three plots as
      <prefix>_<n>.png and the window as a BMP, prints the memo and exits.
 
@@ -92,7 +103,8 @@ type
     FStarted: Boolean;
     pnlLeft, pnlPlots: TPanel;
     rgVar: TRadioGroup;
-    seK: TSpinEdit;
+    seK, seMinRows: TSpinEdit;
+    cbGuards: TCheckBox;
     lblK, lblFile: TLabel;
     btnOpen: TButton;
     memSummary: TMemo;
@@ -137,11 +149,12 @@ begin
 
   rgVar := TRadioGroup.Create(Self);
   rgVar.Parent := pnlLeft;
-  rgVar.SetBounds(8, 8, 330, 74);
+  rgVar.SetBounds(8, 8, 330, 94);
   rgVar.Caption := 'Variance of';
   rgVar.Items.Add('the smooth s(x)');
   rgVar.Items.Add('the whole linear predictor');
-  rgVar.ItemIndex := EnsureRange(StrToIntDef(Application.GetOptionValue('var'), 0), 0, 1);
+  rgVar.Items.Add('the outcome, binomial mu(1 - mu)');
+  rgVar.ItemIndex := EnsureRange(StrToIntDef(Application.GetOptionValue('var'), 0), 0, 2);
 
   lblK := TLabel.Create(Self);
   lblK.Parent := pnlLeft;
@@ -155,6 +168,22 @@ begin
   seK.MaxValue := 40;
   seK.Value := EnsureRange(StrToIntDef(Application.GetOptionValue('k'), 10), 4, 40);
 
+  cbGuards := TCheckBox.Create(Self);
+  cbGuards.Parent := pnlLeft;
+  cbGuards.SetBounds(352, 82, 155, 22);
+  cbGuards.Caption := 'Guards: min rows';
+  cbGuards.Hint := Format('Keep every level of a predictor with %d values or fewer, and merge a bin ' +
+    'with fewer rows than this into its neighbour', [DefaultMaxLevels]);
+  cbGuards.ShowHint := True;
+  cbGuards.Checked := Application.GetOptionValue('guards') <> '0';
+
+  seMinRows := TSpinEdit.Create(Self);
+  seMinRows.Parent := pnlLeft;
+  seMinRows.SetBounds(510, 80, 70, 26);
+  seMinRows.MinValue := 1;
+  seMinRows.MaxValue := 1000;
+  seMinRows.Value := EnsureRange(StrToIntDef(Application.GetOptionValue('minrows'), DefaultMinRows), 1, 1000);
+
   btnOpen := TButton.Create(Self);
   btnOpen.Parent := pnlLeft;
   btnOpen.SetBounds(352, 50, 110, 26);
@@ -162,14 +191,14 @@ begin
 
   lblFile := TLabel.Create(Self);
   lblFile.Parent := pnlLeft;
-  lblFile.SetBounds(8, 88, 620, 18);
+  lblFile.SetBounds(8, 108, 620, 18);
   lblFile.Caption := 'No data loaded';
 
   memSummary := TMemo.Create(Self);
   memSummary.Parent := pnlLeft;
-  memSummary.SetBounds(8, 110, 624, 100);
+  memSummary.SetBounds(8, 130, 624, 100);
   memSummary.Anchors := [akLeft, akTop, akRight, akBottom];
-  memSummary.Height := pnlLeft.ClientHeight - 118;
+  memSummary.Height := pnlLeft.ClientHeight - 138;
   memSummary.ReadOnly := True;
   memSummary.ScrollBars := ssAutoBoth;
   memSummary.WordWrap := False;
@@ -192,6 +221,8 @@ begin
 
   rgVar.OnSelectionChanged := @SettingChanged;
   seK.OnEditingDone := @SettingChanged;
+  seMinRows.OnEditingDone := @SettingChanged;
+  cbGuards.OnChange := @SettingChanged;
   btnOpen.OnClick := @OpenClicked;
 end;
 
@@ -256,7 +287,11 @@ begin
   Screen.Cursor := crHourGlass;
   try
     for k := 0 to 2 do
-      FRes[k] := CalcBins(FRaw, Response, VarNames[k], seK.Value, rgVar.ItemIndex = 1);
+      if cbGuards.Checked then
+        FRes[k] := CalcBins(FRaw, Response, VarNames[k], seK.Value, TBinVariance(rgVar.ItemIndex),
+          DefaultMaxLevels, seMinRows.Value)
+      else
+        FRes[k] := CalcBins(FRaw, Response, VarNames[k], seK.Value, TBinVariance(rgVar.ItemIndex));
     lblFile.Caption := Format('%s: %d rows', [ExtractFileName(FFileName), FRaw.RowCount]);
   finally
     Screen.Cursor := crDefault;
@@ -310,6 +345,11 @@ begin
     L.Add('BIN CUTPOINTS FROM A GAM OF THE OUTCOME ON EACH PREDICTOR');
     L.Add('(the R function calcbins, with newVMstats''s FitGAM; outcome 1 = died)');
     L.Add('Variance used: that of ' + rgVar.Items[rgVar.ItemIndex] + '.');
+    if cbGuards.Checked then
+      L.Add(Format('Guards: every level kept for a predictor with %d values or fewer; ' +
+        'bins of fewer than %d rows merged into a neighbour.', [DefaultMaxLevels, seMinRows.Value]))
+    else
+      L.Add('Guards off: the walk''s bins as they come.');
     L.Add('');
     L.Add('CUTPOINTS');
     for k := 0 to 2 do begin
@@ -346,6 +386,12 @@ begin
           L.Add(Format('(%d of R''s bins start where another does and are empty: %d bins with rows.)',
             [NBins - NCuts, NCuts]));
         AddValueTable(L, FRes[k]);
+        if LevelsKept then
+          L.Add(Format('Guard: %d values, so every level is a bin (the walk''s bins set aside).',
+            [NLevels]));
+        if Merged > 0 then
+          L.Add(Format('Guard: %d bin(s) of fewer than %d rows merged into a neighbour.',
+            [Merged, seMinRows.Value]));
         L.Add('The bins, with every row counted:');
         L.Add(Format('  %-22s %7s %7s %9s', ['', 'rows', 'died', 'rate']));
         for b := 0 to NCuts - 1 do begin

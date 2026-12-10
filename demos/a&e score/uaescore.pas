@@ -60,7 +60,11 @@ type
 
 { The bin of X: the number of cuts at or below it }
 function BinOf(X: Double; const Cuts: TDoubleArr): Integer;
-procedure DeriveBins(const T: TVMDataTable; var S: TScoreSystem; K: Integer = 10);
+{ Variance: which v CalcBins divides the squared step by (TBinVariance in
+  uaebins.pas); bvBinomial, mu(1 - mu), is the one its bin count is
+  derived for }
+procedure DeriveBins(const T: TVMDataTable; var S: TScoreSystem; K: Integer = 10;
+  Variance: TBinVariance = bvSmooth; MaxLevels: Integer = 0; MinRows: Integer = 0);
 procedure DerivePoints(const T: TVMDataTable; var S: TScoreSystem; PointSize: Double);
 { (RowCount,1). Unrounded gives the sum of the bins' log odds instead:
   the binned model's own linear predictor, less its intercept. }
@@ -85,13 +89,14 @@ begin
     if X >= Cuts[k] then Result := k + 1;
 end;
 
-procedure DeriveBins(const T: TVMDataTable; var S: TScoreSystem; K: Integer);
+procedure DeriveBins(const T: TVMDataTable; var S: TScoreSystem; K: Integer;
+  Variance: TBinVariance; MaxLevels: Integer; MinRows: Integer);
 var
   v, b: Integer;
   R: TBinResult;
 begin
   for v := 0 to ScoreVars - 1 do begin
-    R := CalcBins(T, ScoreResponse, ScoreVarNames[v], K, False);
+    R := CalcBins(T, ScoreResponse, ScoreVarNames[v], K, Variance, MaxLevels, MinRows);
     SetLength(S.Cuts[v], R.NCuts - 1);
     for b := 1 to R.NCuts - 1 do S.Cuts[v][b - 1] := R.Cuts[b];
     S.LogOdds[v] := nil;
@@ -122,11 +127,20 @@ var
   v, b, i, nb, Top: Integer;
   Lo: Double;
   Have: Boolean;
+  Formula: string;
 begin
   assert(PointSize > 0, 'DerivePoints : PointSize must be positive');
   S.PointSize := PointSize;
-  S.BinModel := FitGLM(Binned(T, S), Format('%s ~ %s + %s + %s', [ScoreResponse, BinCol[0],
-    BinCol[1], BinCol[2]]), famBinomial);
+  //a predictor left as one bin (no cuts) is a one-level factor, which a
+  //GLM can't take: it is left out and scores 0 for everyone
+  Formula := '';
+  for v := 0 to ScoreVars - 1 do
+    if Length(S.Cuts[v]) > 0 then begin
+      if Formula <> '' then Formula := Formula + ' + ';
+      Formula := Formula + BinCol[v];
+    end;
+  if Formula = '' then Formula := '1';
+  S.BinModel := FitGLM(Binned(T, S), ScoreResponse + ' ~ ' + Formula, famBinomial);
   S.MaxScore := 0;
   for v := 0 to ScoreVars - 1 do begin
     nb := Length(S.Cuts[v]) + 1;
