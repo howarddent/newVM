@@ -1243,15 +1243,25 @@ would hide a `Mean` here depending on `uses` order), `QQNormal`,
     and `dsyev` in place of Jacobi.
   - Five new LAPACKE bindings in `oneapi.pas`, in all five places:
     `dgeqrf`, `dormqr`, `dtrtri`, `dpotrf`, `dsyev` (28 now).
-  - **Timings** (`newVMstatsbench.lpr`, plain `fpc -O2 -Fu. -Fi.`; P620,
-    32 threads, MKL LAPACK + OpenBLAS; Pascal s / library s):
-    LM 200,000 x 51: 1.75 / 0.47. LM 200,000 x 201: 24.3 / 1.79.
-    Logistic 100,000 x 51: 2.02 / 0.41. Gaussian GAM 50,000 rows, 77
-    coefficients: 1.01 / 0.15. Binomial GAM, same: 3.65 / 0.44.
-    Binomial GAM 20,000 rows, 233 coefficients: 12.7 / 0.49. `Predict`
-    with standard errors, 20,000 x 233: 3.20 / 0.05. The two paths'
-    coefficients and standard errors agree to 4e-14. The A&E GAM goes
-    from 220 to 114 ms.
+  - **Timings** (`newVMstatsbench.lpr`, plain `fpc -O2 -Fu. -Fi.`; P620
+    with the Threadripper PRO 5995WX, 64 cores, fitted by 2026-12-10,
+    boost on, `performance` governor; MKL LAPACK + OpenBLAS, 64 threads
+    each; Pascal s / library s, second of two runs that agreed within a
+    few per cent):
+    LM 200,000 x 51: 1.57 / 0.45. LM 200,000 x 201: 23.2 / 1.61.
+    Logistic 100,000 x 51: 1.84 / 0.41. Gaussian GAM 50,000 rows, 77
+    coefficients: 0.95 / 0.13. Binomial GAM, same: 3.35 / 0.42.
+    Gaussian GAM 20,000 rows, 233 coefficients: 3.19 / 0.19. Binomial
+    GAM, same: 12.1 / 0.51. `Predict` with standard errors, 20,000 x
+    233: 2.84 / 0.04. The two paths' coefficients and standard errors
+    agree to 4e-14.
+  - **Earlier timings** (2026-12-06, "P620, 32 threads"; the processor
+    and settings then were not recorded): 1.75 / 0.47, 24.3 / 1.79,
+    2.02 / 0.41, 1.01 / 0.15, 3.65 / 0.44, binomial GAM 233
+    coefficients 12.7 / 0.49, `Predict` 3.20 / 0.05. So the Pascal path
+    is 4-14 % faster now and the library path much the same: these
+    problems are too small for 64 cores. The A&E GAM went from 220 to
+    114 ms with the library path (not re-timed).
   - Loess, the distributions and the sample statistics are unchanged.
 - **`Math.Max`/`Min` return a Single** when one argument is a Double and
   the other a literal a Single holds exactly (`Max(x, 0)`, `Min(s, 1)`).
@@ -2253,6 +2263,15 @@ first-call split confirmed the cost was per-call clFFT plan baking rather
 than the transform, which is what motivated `newVMCL.pas`'s plan cache
 (commit `e982929`). Measurements live in
 `perf/newVMCUDAvsCLFFTperformance.rtf`.
+
+**`newVMbench` on the P620's 5995WX** (2026-12-10, all libraries, one
+call each, N = 1000, ms; MatMult / LinearSolve / Invert): double real
+8.67 / 9.92 / 25.4; single real 5.25 / 3.95 / 15.5; double complex
+20.6 / 15.1 / 63.9; single complex 15.0 / 6.90 / 32.3. The double
+MatMult is about 230 GFLOP/s, so OpenBLAS (kernel `Zen`, 64 threads) and
+MKL (64 threads) both run their threaded AVX2 paths on this chip. The
+N = 10 and 100 rows are mostly first-call start-up. No figures from the
+earlier processor exist for this program.
 
 One asymmetry to expect in `newVMbench`'s complex results, which is
 correct rather than a bug: `LinearSolveZ`/`LinearSolveC` have **no
