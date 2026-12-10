@@ -554,6 +554,9 @@ procedure vdSqr(const n: Integer; a: PDouble; r: PDouble); cdecl; external;
 procedure vdSqrt(const n: Integer; a: PDouble; r: PDouble); cdecl; external;
 procedure vdExp(const n: Integer; a: PDouble; r: PDouble); cdecl; external;
 procedure vdLn(const n: Integer; a: PDouble; r: PDouble); cdecl; external;
+//elementwise 1/a, for newVM's Reciprocal. VML has vdInv/vsInv only - no
+//complex vzInv/vcInv - so the complex units use vzDiv/vcDiv against ones.
+procedure vdInv(const n: Integer; a: PDouble; r: PDouble); cdecl; external;
 //plain (mode-less) elementwise multiply, for newVM's elementwise '*'
 //operator (mulObj) - deliberately vdMul, not the vmdMul family above (see
 //comment on that block: vmdMul silently reads a missing 5th "mode" stack
@@ -572,6 +575,7 @@ procedure vsSqr(const n: Integer; a: PSingle; r: PSingle); cdecl; external;
 procedure vsSqrt(const n: Integer; a: PSingle; r: PSingle); cdecl; external;
 procedure vsExp(const n: Integer; a: PSingle; r: PSingle); cdecl; external;
 procedure vsLn(const n: Integer; a: PSingle; r: PSingle); cdecl; external;
+procedure vsInv(const n: Integer; a: PSingle; r: PSingle); cdecl; external;
 //single-precision real analogue of vdMul above, for newVMSingle's
 //elementwise '*' operator (MulObjS).
 procedure vsMul(const n: Integer; a: PSingle; b: PSingle; r: PSingle); cdecl; external;
@@ -917,6 +921,7 @@ var
   vdSqrt : Tvd2;
   vdExp  : Tvd2;
   vdLn   : Tvd2;
+  vdInv  : Tvd2;
   vdMul  : Tvd3;
   vdDiv  : Tvd3;
 
@@ -928,6 +933,7 @@ var
   vsSqrt : Tvs2;
   vsExp  : Tvs2;
   vsLn   : Tvs2;
+  vsInv  : Tvs2;
   vsMul  : Tvs3;
   vsDiv  : Tvs3;
 
@@ -1234,6 +1240,7 @@ begin
   pointer(vdSqrt) := MKLProc('vdSqrt');
   pointer(vdExp)  := MKLProc('vdExp');
   pointer(vdLn)   := MKLProc('vdLn');
+  pointer(vdInv)  := MKLProc('vdInv');
   pointer(vdMul)  := MKLProc('vdMul');
   pointer(vdDiv)  := MKLProc('vdDiv');
 
@@ -1245,6 +1252,7 @@ begin
   pointer(vsSqrt) := MKLProc('vsSqrt');
   pointer(vsExp)  := MKLProc('vsExp');
   pointer(vsLn)   := MKLProc('vsLn');
+  pointer(vsInv)  := MKLProc('vsInv');
   pointer(vsMul)  := MKLProc('vsMul');
   pointer(vsDiv)  := MKLProc('vsDiv');
 

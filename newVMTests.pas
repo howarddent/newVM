@@ -151,6 +151,7 @@ type
     procedure TestOperatorEquality;
     procedure TestElementwiseTrig;
     procedure TestElementwiseSqrtSqr;
+    procedure TestElementwiseReciprocal;
     procedure TestElementwiseExpLnRoundTrip;
     procedure TestDCT1SelfInverseRoundTrip;
     procedure TestDCT2DCT3InverseRoundTrip;
@@ -237,6 +238,7 @@ type
     procedure TestOperatorEquality;
     procedure TestElementwiseTrig;
     procedure TestElementwiseSqrtSqr;
+    procedure TestElementwiseReciprocal;
     procedure TestElementwiseExpLnRoundTrip;
     procedure TestDCT1SelfInverseRoundTrip;
     procedure TestDCT2DCT3InverseRoundTrip;
@@ -322,6 +324,7 @@ type
     procedure TestOperatorEquality;
     procedure TestElementwiseTrig;
     procedure TestElementwiseSqrtSqr;
+    procedure TestElementwiseReciprocal;
     procedure TestElementwiseExpLnRoundTrip;
     procedure TestRealToComplexPromotion;
     procedure TestGetRealGetImagSplit;
@@ -413,6 +416,7 @@ type
     procedure TestOperatorEquality;
     procedure TestElementwiseTrig;
     procedure TestElementwiseSqrtSqr;
+    procedure TestElementwiseReciprocal;
     procedure TestElementwiseExpLnRoundTrip;
     procedure TestRealToComplexPromotion;
     procedure TestGetRealGetImagSplit;
@@ -1192,6 +1196,20 @@ begin
   AssertEquals(0.0, Sinh(TVMobj.Create(1,1,[0]))[0, 0], DblTol);
 end;
 
+procedure TVMobjTests.TestElementwiseReciprocal;
+var A, R: TVMobj;
+begin
+  A := TVMobj.Create(2, 2, [2, -4, 0.5, 8]);
+  R := Reciprocal(A);
+  AssertEquals(2, R.Rows);
+  AssertEquals(2, R.Cols);
+  AssertEquals(0.5, R[0, 0], DblTol);
+  AssertEquals(-0.25, R[0, 1], DblTol);
+  AssertEquals(2.0, R[1, 0], DblTol);
+  AssertEquals(0.125, R[1, 1], DblTol);
+  AssertEquals(2.0, A[0, 0], DblTol);   //A itself is left untouched
+end;
+
 procedure TVMobjTests.TestElementwiseExpLnRoundTrip;
 var A, R: TVMobj;
 begin
@@ -1907,6 +1925,20 @@ begin
   AssertEquals(3.0, R[0, 0], SngTol);
   AssertEquals(4.0, R[0, 1], SngTol);
   AssertEquals(0.0, Sinh(TVMobjS.Create(1,1,[0]))[0, 0], SngTol);
+end;
+
+procedure TVMobjSTests.TestElementwiseReciprocal;
+var A, R: TVMobjS;
+begin
+  A := TVMobjS.Create(2, 2, [2, -4, 0.5, 8]);
+  R := Reciprocal(A);
+  AssertEquals(2, R.Rows);
+  AssertEquals(2, R.Cols);
+  AssertEquals(0.5, R[0, 0], SngTol);
+  AssertEquals(-0.25, R[0, 1], SngTol);
+  AssertEquals(2.0, R[1, 0], SngTol);
+  AssertEquals(0.125, R[1, 1], SngTol);
+  AssertEquals(2.0, A[0, 0], SngTol);   //A itself is left untouched
 end;
 
 procedure TVMobjSTests.TestElementwiseExpLnRoundTrip;
@@ -2632,6 +2664,21 @@ begin
   //principal branch: sqrt((3+4i)^2) = 3+4i (already in the right half-plane)
   AssertEquals(3.0, R[0, 0].re, DblTol);
   AssertEquals(4.0, R[0, 0].im, DblTol);
+end;
+
+procedure TVMobjZTests.TestElementwiseReciprocal;
+var A, R: TVMobjZ;
+begin
+  //1/(3+4i) = (3-4i)/25; 1/(2i) = -0.5i; 1/(-4) = -0.25
+  A := TVMobjZ.Create(1, 3, [Cplx(3,4), Cplx(0,2), Cplx(-4,0)]);
+  R := Reciprocal(A);
+  AssertEquals(0.12, R[0, 0].re, DblTol);
+  AssertEquals(-0.16, R[0, 0].im, DblTol);
+  AssertEquals(0.0, R[0, 1].re, DblTol);
+  AssertEquals(-0.5, R[0, 1].im, DblTol);
+  AssertEquals(-0.25, R[0, 2].re, DblTol);
+  AssertEquals(0.0, R[0, 2].im, DblTol);
+  AssertEquals(3.0, A[0, 0].re, DblTol);   //A itself is left untouched
 end;
 
 procedure TVMobjZTests.TestElementwiseExpLnRoundTrip;
@@ -3510,6 +3557,21 @@ begin
   R := Sqrt(Sqr(A));
   AssertEquals(3.0, R[0, 0].re, SngTol);
   AssertEquals(4.0, R[0, 0].im, SngTol);
+end;
+
+procedure TVMobjCTests.TestElementwiseReciprocal;
+var A, R: TVMobjC;
+begin
+  //1/(3+4i) = (3-4i)/25; 1/(2i) = -0.5i; 1/(-4) = -0.25
+  A := TVMobjC.Create(1, 3, [Cplx8(3,4), Cplx8(0,2), Cplx8(-4,0)]);
+  R := Reciprocal(A);
+  AssertEquals(0.12, R[0, 0].re, SngTol);
+  AssertEquals(-0.16, R[0, 0].im, SngTol);
+  AssertEquals(0.0, R[0, 1].re, SngTol);
+  AssertEquals(-0.5, R[0, 1].im, SngTol);
+  AssertEquals(-0.25, R[0, 2].re, SngTol);
+  AssertEquals(0.0, R[0, 2].im, SngTol);
+  AssertEquals(3.0, A[0, 0].re, SngTol);   //A itself is left untouched
 end;
 
 procedure TVMobjCTests.TestElementwiseExpLnRoundTrip;

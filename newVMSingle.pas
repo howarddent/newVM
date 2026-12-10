@@ -164,6 +164,7 @@ function Tan(const A: TVMobjS): TVMobjS; overload;
 function Sinh(const A: TVMobjS): TVMobjS; overload;
 function Sqr(const A: TVMobjS): TVMobjS; overload;
 function Sqrt(const A: TVMobjS): TVMobjS; overload;
+function Reciprocal(const A: TVMobjS): TVMobjS; overload;
 function Exp(const A: TVMobjS): TVMobjS; overload;
 function Ln(const A: TVMobjS): TVMobjS; overload;
 function MulObjS(const A, B: TVMObjS): TVMObjS;
@@ -1195,6 +1196,26 @@ end;
 begin
   result := TVMobjS.Create(A.Rows, A.Cols);
   vsSqrt(A.Rows*A.Cols, A.DataPtr, result.DataPtr);
+end;
+{$ENDIF}
+
+{ Elementwise reciprocal, 1/A[i]. MKL VML's vsInv when MKL is there,
+  a plain loop otherwise (Accelerate included: no vForce/vDSP reciprocal
+  is bound). No check for zero elements: vsInv returns +-infinity for
+  them, while the plain loop raises FPC's EDivByZero/EZeroDivide unless
+  the caller has masked that exception. }
+function Reciprocal(const A: TVMobjS): TVMobjS;
+{$IFDEF PUREPASCAL}
+var
+  i : Integer;
+begin
+  result := TVMobjS.Create(A.Rows, A.Cols);
+  for i := 0 to A.Rows*A.Cols-1 do result.fdata[i] := 1/A.fdata[i];
+end;
+{$ELSE}
+begin
+  result := TVMobjS.Create(A.Rows, A.Cols);
+  vsInv(A.Rows*A.Cols, A.DataPtr, result.DataPtr);
 end;
 {$ENDIF}
 

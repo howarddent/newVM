@@ -486,6 +486,21 @@ argument type, with the plain-numeric `Sin` still reachable too.
 Complex `Sqrt`/`Ln` return principal-branch values (standard for MKL VML);
 there's no attempt to unwrap branch cuts.
 
+**`Reciprocal`** (added 2026-12-10, all four units, `overload` like the
+rest) is the elementwise `1/A[i]`.
+- Real units: MKL VML's `vdInv`/`vsInv`, new bindings in `oneapi.pas`
+  (Unix `external`, and the Windows type/var/loader).
+- Complex units: VML has no `vzInv`/`vcInv`, so they call the existing
+  `vzDiv`/`vcDiv` on a vector of ones.
+- Under `PUREPASCAL` all four are a plain loop. That includes a Mac on
+  Accelerate: no vForce reciprocal is bound, and nothing was tested there.
+- There is no check for zero elements. `vdInv` returns infinity; the
+  plain loop raises FPC's divide-by-zero exception unless it is masked.
+- Tests: `TestElementwiseReciprocal` in each of the four host test
+  cases. 389/389 with all libraries and with `PUREPASCAL` forced on.
+- `demos/BumpFunction` uses it. `demos/Resonance` still writes
+  `Exp(-0.5 * Ln(D))`, which is a power, not a reciprocal.
+
 ### FFT/DCT/DST functions (`fftw3.pas`)
 
 `fftw3.pas` is a runtime (`dlopen`-based) binding to FFTW3, double
@@ -2328,6 +2343,15 @@ packages. Compiled binaries and each demo's own `lib/` output are
   for the same reason `JetVent` does (a varying number of series).
   Verified by screenshot: `zeta = 0.1` peaks at 5.03 near `fn`, matching
   `1/(2 zeta sqrt(1 - zeta^2))`.
+- **`BumpFunction`** (added 2026-12-10) — the smooth bump function
+  `exp(1 - 1/(1 - x^2))` (0 outside -1 .. 1) on a `TVMPlot2D` over
+  -1.5 .. 1.5, with `1 - x^2` and `cos(pi x/2)` cut to 0 outside -1 .. 1
+  for comparison. The inside points are newVM vector expressions
+  (`Exp(AddScalar(-Reciprocal(D), 1))`); the zeros either side are joined
+  on with `MergeLR`. The form is created in code. `--snapshot=<file.png>`
+  saves the plot and exits. **Trap hit**: `V.Create(1, N)` on a `TVMobj`
+  variable leaves its data nil (the first call into MKL then fails);
+  write `V := TVMobj.Create(1, N)`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus

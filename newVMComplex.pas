@@ -238,6 +238,7 @@ function Tan(const A: TVMobjZ): TVMobjZ; overload;
 function Sinh(const A: TVMobjZ): TVMobjZ; overload;
 function Sqr(const A: TVMobjZ): TVMobjZ; overload;
 function Sqrt(const A: TVMobjZ): TVMobjZ; overload;
+function Reciprocal(const A: TVMobjZ): TVMobjZ; overload;
 function Exp(const A: TVMobjZ): TVMobjZ; overload;
 function Ln(const A: TVMobjZ): TVMobjZ; overload;
 function MulObjZ(const A, B: TVMObjZ): TVMobjZ;
@@ -2274,6 +2275,38 @@ end;
 begin
   result := TVMobjZ.Create(A.rows, A.cols);
   vzSqrt(A.rows*A.cols, @A.FData[0], @result.FData[0]);
+end;
+{$ENDIF}
+
+{ Elementwise reciprocal, 1/A[i] = conj(A[i])/|A[i]|^2. MKL VML has no
+  complex Inv (only vsInv/vdInv), so the library body is vzDiv of a
+  vector of ones by A. No check for zero elements, as for the real
+  units' Reciprocal. }
+function Reciprocal(const A: TVMobjZ): TVMobjZ;
+{$IFDEF PUREPASCAL}
+var
+  i : Integer;
+  d : Double;
+begin
+  result := TVMobjZ.Create(A.rows, A.cols);
+  for i := 0 to A.rows*A.cols-1 do begin
+    d := A.fdata[i].re*A.fdata[i].re + A.fdata[i].im*A.fdata[i].im;
+    result.fdata[i].re :=  A.fdata[i].re/d;
+    result.fdata[i].im := -A.fdata[i].im/d;
+  end;
+end;
+{$ELSE}
+var
+  i    : Integer;
+  Ones : array of TComplex16;
+begin
+  result := TVMobjZ.Create(A.rows, A.cols);
+  SetLength(Ones, A.rows*A.cols);
+  for i := 0 to High(Ones) do begin
+    Ones[i].re := 1;
+    Ones[i].im := 0;
+  end;
+  vzDiv(A.rows*A.cols, @Ones[0], @A.FData[0], @result.FData[0]);
 end;
 {$ENDIF}
 
