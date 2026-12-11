@@ -2501,6 +2501,56 @@ packages. Compiled binaries and each demo's own `lib/` output are
     (`FieldAt`): node differences taken through a plate would mix its
     two sides. The lines from the walls to the bottom plate are the
     outer-face lines' images in y = 0, u being odd in y.
+  - **Standard Galerkin for comparison** (2026-12-11,
+    `SolveGalerkin`; a fifth list, `--show=<0..2>`, picks whose
+    equipotentials the centre plot draws: weak, Galerkin, finite
+    differences). Hats as test functions and one integration by parts:
+    `-(Kron(K, M) + Kron(M, K))`, K = tridiag(-1, 2, -1)/dx, M =
+    tridiag(1, 4, 1) dx/6; the plate charge enters as M along the
+    plate's row. Same `SolvePlates`. The memo and the two right-hand
+    plots carry all three.
+    - Nodes an equation: weak 25 (h up to 2 dx; 49 at 3 dx), Galerkin
+      9, finite differences 5. The count ignores entries below 1e-12
+      of the row's largest: a test function ending exactly on a node
+      leaves rounding dust there.
+    - Charge at 41 / 61 / 81 nodes: weak 8.5715 / 8.4838 / 8.4403,
+      Galerkin 8.5826 / 8.4922 / 8.4470, finite differences 8.5504 /
+      8.4689 / 8.4289. All fall about linearly in dx, towards about 8.31
+      (the finite-difference figures extrapolated), so all three are
+      first order here and finite differences are nearest.
+    - u at 61: Galerkin - finite differences 0.027, weak - Galerkin
+      0.008, at the plate ends.
+    - The dense solve times (276 / 541 / 412 ms at 61) say nothing
+      about the stencils; a sparse solver's would.
+  - **FEM4 with a sparse solve** (2026-12-11, `uweaklapfem.pas`,
+    `SolveFEM4`; fourth `--show` choice, a fourth memo column and plot
+    series). One `TFace_Q4V1` a grid cell, `TAssembly.Add` (the overload
+    that eliminates fixed nodes: walls 0, plates +-1), `TripletsToSparse`,
+    `PardisoSolve(.., True)`. The `.lpi` reaches the FEM4 source
+    folders (`../../Delphi OOFEM/FEM4/Development/Source/...`).
+    - **Charge**: the reaction K u at each plate node (the cells
+      touching the plate recomputed after the solve), so a point charge
+      a node. `SolveGalerkin(.., Lumped = True)` takes the charge the
+      same way, densely: its u agrees with FEM4's to 1.4e-12 and the
+      charge to every digit (8.4001 at 61). The hat-density Galerkin
+      gives 8.4922, its end hats reaching a cell beyond the plate.
+    - **Timing at 61 x 61**: PARDISO 7.5 ms for 3,419 unknowns (29,691
+      non-zeros) against 270-520 ms for the dense solves. Assembly
+      73 ms, about 18 us a cell: the element's `Calc` allocates
+      several `TVMobj`s.
+    - **Finer grids** (cached for each separation): 121 / 241 / 481
+      give charge 8.3558 / 8.3337 / 8.3226, assembly 0.30 / 1.1 /
+      4.1 s, solve 25 / 77 / 307 ms (228,959 unknowns). Extrapolated to
+      a grid step of 0: 8.311. So at 61 the errors are FEM4 +1.1 %,
+      finite differences +1.9 %, weak +2.1 %, hat Galerkin +2.2 %.
+    - **heaptrc is off in this `.lpi`** since then: with it the
+      assembly took five times as long (363 ms at 61, 20 s at 481).
+      Start-up is about 8 s for the 481 grid.
+  - **Show the elements / nodes** (2026-12-11, two check boxes, off by
+    default; `--elements`, `--nodes`): the grid's cell edges in light
+    grey under everything (series 0, `Segments`) and its nodes as 3 px
+    markers on top (series 6). One grid serves all four methods; the
+    cells are FEM4's and Galerkin's elements.
   - The form keeps the contour plot's x and y scales about equal by
     setting the right panel's width (`FormResize`).
   - `--grid=<0..2>`, `--test=<0..2>`, `--width=<0..4>`, `--sep=<0..2>`,

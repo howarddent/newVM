@@ -29,11 +29,15 @@ unit uweaklapmain;
      arrowhead half way along each.
      Right: the potential up the centre line x = 0, and the charge
      density along the top plate, each against five-point finite
-     differences on the same grid.
+     differences, the standard Galerkin method and the FEM4 library
+     with a sparse solve (uweaklapfem.pas) on the same grid.
+     The fifth list chooses which of the four solutions the centre
+     plot shows.
 
      COMMAND LINE: --grid=<0..2> (41, 61, 81), --test=<0..2>,
      --width=<0..4> (1.25, 1.5, 2, 3, 4 grid steps), --sep=<0..2>
-     (separation 0.2, 0.4, 0.8), --nofield, --snapshot=<prefix> saves
+     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --nofield, --elements, --nodes (draw the grid's cells and nodes),
+     --snapshot=<prefix> saves
      <prefix>_potential.png, _centre.png and _charge.png, prints the memo
      and exits.
 
@@ -45,7 +49,7 @@ interface
 
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, ExtCtrls, StdCtrls,
-  newVM, uVMPlot2D, uweaklapmodel;
+  newVM, uVMPlot2D, uweaklapmodel, uweaklapfem;
 
 type
   TForm1 = class(TForm)
@@ -54,8 +58,10 @@ type
   private
     FPlotU, FPlotC, FPlotS: TVMPlot2D;
     FLeft, FRight: TPanel;
-    FGrid, FTest, FWidth, FSep: TComboBox;
-    FField: TCheckBox;
+    FGrid, FTest, FWidth, FSep, FShow: TComboBox;
+    FField, FNodes, FElems: TCheckBox;
+    FFineSep: Integer;
+    FFine: array[0..2] of record Q: Double; T: TFemTimes; end;
     FMemo: TMemo;
     function AddCombo(const Items: array of string; const Option: string;
       Default: Integer): TComboBox;
@@ -78,6 +84,7 @@ const
   WidthChoice: array[0..4] of Double = (1.25, 1.5, 2, 3, 4);
   SepChoice: array[0..2] of Double = (0.1, 0.2, 0.4);     { half-separation }
   PlateHalfWidth = 0.5;
+  FineGrid: array[0..2] of Integer = (121, 241, 481);
 
 type
   TSegments = record
@@ -252,10 +259,11 @@ end;
 
 procedure TForm1.FormCreate(Sender: TObject);
 begin
+  FFineSep := -1;
   FLeft := TPanel.Create(Self);
   FLeft.Parent := Self;
   FLeft.Align := alLeft;
-  FLeft.Width := 400;
+  FLeft.Width := 470;
   FLeft.BevelOuter := bvNone;
   FLeft.BorderSpacing.Around := 6;
 
@@ -268,6 +276,11 @@ begin
   FSep := AddCombo(['plate separation 0.2', 'plate separation 0.4',
     'plate separation 0.8'], 'sep', 1);
 
+  FShow := AddCombo(['equipotentials from the weak Laplacian',
+    'equipotentials from standard Galerkin',
+    'equipotentials from finite differences',
+    'equipotentials from FEM4, sparse solve'], 'show', 0);
+
   FField := TCheckBox.Create(Self);
   FField.Parent := FLeft;
   FField.Align := alTop;
@@ -275,6 +288,22 @@ begin
   FField.BorderSpacing.Bottom := 6;
   FField.Caption := 'Electric field lines';
   FField.Checked := not Application.HasOption('nofield');
+
+  FElems := TCheckBox.Create(Self);
+  FElems.Parent := FLeft;
+  FElems.Align := alTop;
+  FElems.Top := 10000;
+  FElems.BorderSpacing.Bottom := 6;
+  FElems.Caption := 'Show the elements (grid cells)';
+  FElems.Checked := Application.HasOption('elements');
+
+  FNodes := TCheckBox.Create(Self);
+  FNodes.Parent := FLeft;
+  FNodes.Align := alTop;
+  FNodes.Top := 10000;
+  FNodes.BorderSpacing.Bottom := 6;
+  FNodes.Caption := 'Show the nodes';
+  FNodes.Checked := Application.HasOption('nodes');
 
   FMemo := TMemo.Create(Self);
   FMemo.Parent := FLeft;
@@ -306,7 +335,10 @@ begin
   FTest.OnChange := @ControlChange;
   FWidth.OnChange := @ControlChange;
   FSep.OnChange := @ControlChange;
+  FShow.OnChange := @ControlChange;
   FField.OnChange := @ControlChange;
+  FElems.OnChange := @ControlChange;
+  FNodes.OnChange := @ControlChange;
 end;
 
 procedure TForm1.RightResize(Sender: TObject);
@@ -334,13 +366,19 @@ end;
 procedure TForm1.Recompute;
 var
   Model: TWeakLaplace;
-  Cap, FD: TCapacitor;
+  Cap, FD, Gal, Fem, Lump, Shown: TCapacitor;
+  FemT: TFemTimes;
+  MaxDiffFL: Double;
+  TGal, TFD: QWord;
+  MaxDiffG, MaxDiffWG: Double;
+  NZ: Integer;
+  ShownName: string;
   NGrid, K, J, Mid, IY, IX, Lev: Integer;
   HalfSep, Ratio, OpErr, MaxDiff, D, Ideal: Double;
   T0, TBuild, TSolve: QWord;
-  Pos, Neg, Field, Plates, Box: TSegments;
+  Pos, Neg, Field, Plates, Box, Mesh, Nodes: TSegments;
   SeedX, Off: Double;
-  VX, VY, YLine, UWeak, UFD, YIdeal, UIdeal, SIdealX, SIdealY: TVMobj;
+  VX, VY, YLine, UWeak, UFD, UGal, UFem, YIdeal, UIdeal, SIdealX, SIdealY: TVMobj;
   L: TStrings;
 begin
   NGrid := GridChoice[FGrid.ItemIndex];
@@ -356,13 +394,46 @@ begin
     T0 := GetTickCount64;
     Cap := Model.Solve(HalfSep, PlateHalfWidth);
     TSolve := GetTickCount64 - T0;
+    T0 := GetTickCount64;
+    Gal := Model.SolveGalerkin(HalfSep, PlateHalfWidth);
+    TGal := GetTickCount64 - T0;
+    T0 := GetTickCount64;
     FD := Model.SolveFD(HalfSep, PlateHalfWidth);
+    TFD := GetTickCount64 - T0;
+    Fem := SolveFEM4(NGrid, HalfSep, PlateHalfWidth, FemT);
+    Lump := Model.SolveGalerkin(HalfSep, PlateHalfWidth, True);
+    MaxDiffFL := 0;
+    for IY := 0 to NGrid - 1 do
+      for IX := 0 to NGrid - 1 do
+        MaxDiffFL := Max(MaxDiffFL, Abs(Fem.U[IY, IX] - Lump.U[IY, IX]));
+    case FShow.ItemIndex of
+      3: begin Shown := Fem; ShownName := 'FEM4, sparse solve'; end;
+      1: begin Shown := Gal; ShownName := 'standard Galerkin'; end;
+      2: begin Shown := FD;  ShownName := 'finite differences'; end;
+    else
+      Shown := Cap;
+      ShownName := 'the weak Laplacian';
+    end;
+    { nodes in one equation: the non-zeros of L's middle row }
+    NZ := 0;
+    K := (Model.L.Rows - 1) div 2;
+    D := 0;
+    for J := 0 to Model.L.Cols - 1 do
+      if Abs(Model.L[K, J]) > D then D := Abs(Model.L[K, J]);
+    for J := 0 to Model.L.Cols - 1 do
+      if Abs(Model.L[K, J]) > 1e-12 * D then Inc(NZ);   { not rounding dust }
 
     MaxDiff := 0;
+    MaxDiffG := 0;
+    MaxDiffWG := 0;
     for IY := 0 to NGrid - 1 do
       for IX := 0 to NGrid - 1 do begin
         D := Abs(Cap.U[IY, IX] - FD.U[IY, IX]);
         if D > MaxDiff then MaxDiff := D;
+        D := Abs(Gal.U[IY, IX] - FD.U[IY, IX]);
+        if D > MaxDiffG then MaxDiffG := D;
+        D := Abs(Cap.U[IY, IX] - Gal.U[IY, IX]);
+        if D > MaxDiffWG then MaxDiffWG := D;
       end;
     Ideal := 2 * PlateHalfWidth / (2 * HalfSep);
 
@@ -394,26 +465,69 @@ begin
       L.Add('  so expect ripples. Narrow it.');
     end;
     L.Add('');
-    L.Add(Format('solve: %d unknowns, %d ms', [Cap.Unknowns, TSolve]));
-    L.Add('');
-    L.Add('                    weak    finite diff.');
-    L.Add(Format('charge, top      %8.4f  %8.4f', [Cap.QTop, FD.QTop]));
-    L.Add(Format('charge, bottom   %8.4f  %8.4f', [Cap.QBot, FD.QBot]));
-    L.Add(Format('capacitance      %8.4f  %8.4f', [Cap.QTop / 2, FD.QTop / 2]));
+    L.Add('                weak  Galerkin fin.diff.     FEM4');
+    L.Add('               dense     dense     dense   sparse');
+    L.Add(Format('unknowns      %6d    %6d    %6d   %6d',
+      [Cap.Unknowns, Gal.Unknowns, FD.Unknowns, Fem.Unknowns]));
+    L.Add(Format('nodes/equation %5d     %5d     %5d    %5d', [NZ, 9, 5, 9]));
+    L.Add(Format('solve, ms      %5d     %5d     %5d  %7.1f',
+      [TSolve, TGal, TFD, FemT.SolveMs]));
+    L.Add(Format('charge, top  %8.4f  %8.4f  %8.4f %8.4f',
+      [Cap.QTop, Gal.QTop, FD.QTop, Fem.QTop]));
+    L.Add(Format('capacitance  %8.4f  %8.4f  %8.4f %8.4f',
+      [Cap.QTop / 2, Gal.QTop / 2, FD.QTop / 2, Fem.QTop / 2]));
     L.Add(Format('  ideal (width/separation) %.4f', [Ideal]));
-    L.Add('  the rest is fringing, the charge on the');
-    L.Add('  plates'' outer faces, and the box');
-    L.Add(Format('largest |u - u_fd|   %.4f', [MaxDiff]));
-    L.Add('  (at the plate ends, where the charge');
-    L.Add('  density is singular)');
+    L.Add('  the rest is fringing, the charge on the plates''');
+    L.Add('  outer faces, and the box');
+    L.Add('largest difference in u:');
+    L.Add(Format('  weak - finite differences      %.4f', [MaxDiff]));
+    L.Add(Format('  Galerkin - finite differences  %.4f', [MaxDiffG]));
+    L.Add(Format('  weak - Galerkin                %.4f', [MaxDiffWG]));
+    L.Add('  (all at the plate ends, where the charge density');
+    L.Add('  is singular)');
+    L.Add('');
+    L.Add('FEM4: TFace_Q4V1 elements, TAssembly (fixed nodes');
+    L.Add('eliminated), TripletsToSparse, PardisoSolve');
+    L.Add(Format('  %d elements, %d non-zeros',
+      [(NGrid - 1) * (NGrid - 1), FemT.NonZeros]));
+    L.Add(Format('  assembly %.1f ms, solve %.1f ms',
+      [FemT.AssembleMs, FemT.SolveMs]));
+    L.Add('  The plates'' potential is imposed and the charge');
+    L.Add('  is the reaction at each plate node. The dense');
+    L.Add('  Galerkin column has it as a line density of hats');
+    L.Add('  reaching a cell beyond the plate ends, hence its');
+    L.Add('  larger charge. With the charge taken this way:');
+    L.Add(Format('  dense Galerkin charge %.4f, largest |u - u_FEM4|',
+      [Lump.QTop]));
+    L.Add(Format('  %.1e', [MaxDiffFL]));
+    L.Add('');
+    L.Add('FEM4 on finer grids (the dense solves cannot):');
+    L.Add('   grid  unknowns   charge  assembly   solve');
+    if FFineSep <> FSep.ItemIndex then begin     { they depend on this only }
+      FFineSep := FSep.ItemIndex;
+      for K := 0 to High(FineGrid) do
+        FFine[K].Q := SolveFEM4(FineGrid[K], HalfSep, PlateHalfWidth,
+          FFine[K].T).QTop;
+    end;
+    for K := 0 to High(FineGrid) do
+      L.Add(Format('  %5d  %8d  %7.4f %6.0f ms %4.0f ms', [FineGrid[K],
+        FFine[K].T.Unknowns, FFine[K].Q, FFine[K].T.AssembleMs,
+        FFine[K].T.SolveMs]));
+    { the charge falls in proportion to the grid step, which halves }
+    K := High(FineGrid);
+    L.Add(Format('  extrapolated to a grid step of 0: %.3f',
+      [2 * FFine[K].Q - FFine[K - 1].Q]));
+    L.Add(Format('  (assembly is the elements'' own Calc, %.0f',
+      [1000 * FFine[K].T.AssembleMs / Sqr(FineGrid[K] - 1.0)]));
+    L.Add('  microseconds a cell)');
     L.EndUpdate;
 
     { equipotentials }
     Pos.Count := 0;  Neg.Count := 0;  Field.Count := 0;
     Plates.Count := 0;  Box.Count := 0;
     for Lev := 1 to 9 do begin
-      Contour(Model, Cap.U, 0.1 * Lev, Pos);
-      Contour(Model, Cap.U, -0.1 * Lev, Neg);
+      Contour(Model, Shown.U, 0.1 * Lev, Pos);
+      Contour(Model, Shown.U, -0.1 * Lev, Neg);
     end;
     { field lines: from eleven points on each face of the top plate,
       followed along E. Those from its inner face end on the bottom
@@ -424,11 +538,11 @@ begin
       Off := 0.3 * Model.Dx;
       for K := 0 to 10 do begin
         SeedX := -PlateHalfWidth + K * 0.1 * 2 * PlateHalfWidth;
-        FieldLine(Model, Cap.U, SeedX, HalfSep - Off, HalfSep, PlateHalfWidth,
+        FieldLine(Model, Shown.U, SeedX, HalfSep - Off, HalfSep, PlateHalfWidth,
           False, Field);
-        FieldLine(Model, Cap.U, SeedX, HalfSep + Off, HalfSep, PlateHalfWidth,
+        FieldLine(Model, Shown.U, SeedX, HalfSep + Off, HalfSep, PlateHalfWidth,
           False, Field);
-        FieldLine(Model, Cap.U, SeedX, HalfSep + Off, HalfSep, PlateHalfWidth,
+        FieldLine(Model, Shown.U, SeedX, HalfSep + Off, HalfSep, PlateHalfWidth,
           True, Field);
       end;
     end;
@@ -443,32 +557,61 @@ begin
 
     FPlotU.ClearSeries;
     if FField.Checked then
-      FPlotU.Title := 'Equipotentials and field lines from the weak Laplacian'
+      FPlotU.Title := 'Equipotentials and field lines from ' + ShownName
     else
-      FPlotU.Title := 'Equipotentials from the weak Laplacian';
+      FPlotU.Title := 'Equipotentials from ' + ShownName;
     FPlotU.XAxisTitle := 'x';
     FPlotU.YAxisTitle := 'y';
-    FPlotU.SetSeriesStyle(0, clRed, 1.5, plsSolid, '0.1 .. 0.9');
-    FPlotU.SetSeriesStyle(1, clBlue, 1.5, plsSolid, '-0.1 .. -0.9');
-    FPlotU.SetSeriesStyle(2, clGreen, 1.0, plsSolid, 'electric field lines');
-    FPlotU.SetSeriesStyle(3, clBlack, 5.0, plsSolid, 'plates, +1 above');
-    FPlotU.SetSeriesStyle(4, clBlack, 1.5, plsSolid, 'earthed box, 0');
-    for K := 0 to 4 do FPlotU.Series[K].Segments := True;
-    ToVectors(Pos, VX, VY);     FPlotU.SetSeriesData(0, VX, VY);
-    ToVectors(Neg, VX, VY);     FPlotU.SetSeriesData(1, VX, VY);
-    ToVectors(Field, VX, VY);   FPlotU.SetSeriesData(2, VX, VY);
-    ToVectors(Plates, VX, VY);  FPlotU.SetSeriesData(3, VX, VY);
-    ToVectors(Box, VX, VY);     FPlotU.SetSeriesData(4, VX, VY);
+    { the grid: cell (element) edges first, so that everything else is
+      drawn over them, and the nodes last, as markers }
+    Mesh.Count := 0;
+    Nodes.Count := 0;
+    if FElems.Checked then
+      for J := 0 to NGrid - 1 do begin
+        AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, Model.NodeX(J), 1);
+        AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, 1, Model.NodeX(J));
+      end;
+    if FNodes.Checked then
+      for IY := 0 to NGrid - 1 do
+        for IX := 0 to NGrid - 1 do
+          AddPoint(Nodes, Model.NodeX(IX), Model.NodeX(IY));
+    if FElems.Checked then
+      FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid,
+        Format('elements (%d x %d cells)', [NGrid - 1, NGrid - 1]))
+    else
+      FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid, '');
+    FPlotU.SetSeriesStyle(1, clRed, 1.5, plsSolid, '0.1 .. 0.9');
+    FPlotU.SetSeriesStyle(2, clBlue, 1.5, plsSolid, '-0.1 .. -0.9');
+    FPlotU.SetSeriesStyle(3, clGreen, 1.0, plsSolid, 'electric field lines');
+    FPlotU.SetSeriesStyle(4, clBlack, 5.0, plsSolid, 'plates, +1 above');
+    FPlotU.SetSeriesStyle(5, clBlack, 1.5, plsSolid, 'earthed box, 0');
+    if FNodes.Checked then
+      FPlotU.SetSeriesStyle(6, TColor($606060), 1.0, plsNone,
+        Format('nodes (%d)', [NGrid * NGrid]), pmsCircle, 3.0)
+    else
+      FPlotU.SetSeriesStyle(6, TColor($606060), 1.0, plsNone, '');
+    for K := 0 to 5 do FPlotU.Series[K].Segments := True;
+    ToVectors(Mesh, VX, VY);    FPlotU.SetSeriesData(0, VX, VY);
+    ToVectors(Pos, VX, VY);     FPlotU.SetSeriesData(1, VX, VY);
+    ToVectors(Neg, VX, VY);     FPlotU.SetSeriesData(2, VX, VY);
+    ToVectors(Field, VX, VY);   FPlotU.SetSeriesData(3, VX, VY);
+    ToVectors(Plates, VX, VY);  FPlotU.SetSeriesData(4, VX, VY);
+    ToVectors(Box, VX, VY);     FPlotU.SetSeriesData(5, VX, VY);
+    ToVectors(Nodes, VX, VY);   FPlotU.SetSeriesData(6, VX, VY);
 
     { the centre line }
     Mid := (NGrid - 1) div 2;
     YLine := TVMobj.Create(1, NGrid);
     UWeak := TVMobj.Create(1, NGrid);
     UFD := TVMobj.Create(1, NGrid);
+    UGal := TVMobj.Create(1, NGrid);
+    UFem := TVMobj.Create(1, NGrid);
     for J := 0 to NGrid - 1 do begin
       YLine[0, J] := Model.NodeX(J);
       UWeak[0, J] := Cap.U[J, Mid];
       UFD[0, J] := FD.U[J, Mid];
+      UGal[0, J] := Gal.U[J, Mid];
+      UFem[0, J] := Fem.U[J, Mid];
     end;
     YIdeal := TVMobj.Create(1, 2);
     UIdeal := TVMobj.Create(1, 2);
@@ -481,10 +624,14 @@ begin
     FPlotC.LegendCorner := lcTopLeft;
     FPlotC.SetSeriesStyle(0, clRed, 2.5, plsSolid, 'weak Laplacian');
     FPlotC.SetSeriesStyle(1, clBlack, 1.5, plsDash, 'finite differences');
-    FPlotC.SetSeriesStyle(2, clGreen, 1.5, plsDot, 'uniform field');
+    FPlotC.SetSeriesStyle(2, clBlue, 1.5, plsDot, 'standard Galerkin');
+    FPlotC.SetSeriesStyle(3, clGreen, 1.5, plsDot, 'uniform field');
+    FPlotC.SetSeriesStyle(4, clFuchsia, 1.5, plsDash, 'FEM4, sparse');
     FPlotC.SetSeriesData(0, YLine, UWeak);
     FPlotC.SetSeriesData(1, YLine, UFD);
-    FPlotC.SetSeriesData(2, YIdeal, UIdeal);
+    FPlotC.SetSeriesData(2, YLine, UGal);
+    FPlotC.SetSeriesData(3, YIdeal, UIdeal);
+    FPlotC.SetSeriesData(4, YLine, UFem);
 
     { charge on the top plate }
     SIdealX := TVMobj.Create(1, 2);
@@ -498,10 +645,15 @@ begin
     FPlotS.LegendCorner := lcTopLeft;
     FPlotS.SetSeriesStyle(0, clRed, 2.0, plsSolid, 'weak Laplacian', pmsCircle, 5.0);
     FPlotS.SetSeriesStyle(1, clBlack, 1.5, plsDash, 'finite differences');
-    FPlotS.SetSeriesStyle(2, clGreen, 1.5, plsDot, 'uniform field, 2/separation');
+    FPlotS.SetSeriesStyle(2, clBlue, 1.5, plsSolid, 'standard Galerkin', pmsSquare, 4.0);
+    FPlotS.SetSeriesStyle(3, clGreen, 1.5, plsDot, 'uniform field, 2/separation');
+    FPlotS.SetSeriesStyle(4, clFuchsia, 1.5, plsSolid, 'FEM4, sparse (node charge/dx)',
+      pmsDiamond, 5.0);
     FPlotS.SetSeriesData(0, Cap.PlateX, Cap.SigmaTop);
     FPlotS.SetSeriesData(1, FD.PlateX, FD.SigmaTop);
-    FPlotS.SetSeriesData(2, SIdealX, SIdealY);
+    FPlotS.SetSeriesData(2, Gal.PlateX, Gal.SigmaTop);
+    FPlotS.SetSeriesData(3, SIdealX, SIdealY);
+    FPlotS.SetSeriesData(4, Fem.PlateX, Fem.SigmaTop);
   finally
     Model.Free;
   end;

@@ -84,8 +84,17 @@ unit uweaklapmodel;
      up to about h = 1.5 dx for the bump, 2.5 dx for the polynomial and
      3 dx for the fourth-order one.
 
-     FINITE DIFFERENCES, for comparison: the same equations with the
-     five-point Laplacian for L and the charge at the plate node.
+     FOR COMPARISON, the same equations and unknowns with a different L:
+       finite differences   the five-point Laplacian, the charge at the
+                            plate node
+       standard Galerkin    the hats themselves as test functions and
+                            one integration by parts (SolveGalerkin):
+                            what a finite element program does. Nine
+                            nodes an equation, symmetric, and no
+                            condition on any width.
+       FEM4, sparse         the same elements from the FEM4 library,
+                            assembled as triplets and solved by PARDISO
+                            (uweaklapfem.pas).
 
 *******************************************************************************}
 
@@ -133,6 +142,11 @@ type
     function Solve(HalfSep, HalfWidth: Double): TCapacitor;
     { the same by five-point finite differences }
     function SolveFD(HalfSep, HalfWidth: Double): TCapacitor;
+    { the same by the standard Galerkin method: hats as test functions }
+    { Lumped: the charge as a point charge a plate node, as a finite
+      element program's reactions give it, not a line density of hats }
+    function SolveGalerkin(HalfSep, HalfWidth: Double;
+      Lumped: Boolean = False): TCapacitor;
     property N: Integer read FN;
     property Dx: Double read FDx;
     property HalfWidthH: Double read FH;
@@ -401,6 +415,44 @@ begin
   end;
   Result := SolvePlates(Self, Kron(T, Eye) + Kron(Eye, T), BY, Eye,
     HalfSep, HalfWidth);
+end;
+
+{ Standard Galerkin (bilinear finite elements): the test functions are
+  the hats themselves, and one integration by parts, not two, leaves
+  -integral grad u . grad psi_a dA. With the one-dimensional stiffness
+  matrix K = tridiag(-1, 2, -1)/dx and mass matrix M = tridiag(1, 4, 1) dx/6
+  that is -(Kron(K, M) + Kron(M, K)): nine nodes an equation, symmetric.
+  The plate charge sum sigma_k psi_k against the hat at (ya, xa) is
+  M[xa, k] when ya is the plate's row and 0 otherwise. No folding at the
+  walls is needed: a hat at an interior node is 0 on them. }
+function TWeakLaplace.SolveGalerkin(HalfSep, HalfWidth: Double;
+  Lumped: Boolean): TCapacitor;
+var
+  Stiff, Mass, Eye: TVMobj;
+  I: Integer;
+begin
+  Stiff := TVMobj.Create(FNi, FNi);
+  Mass := TVMobj.Create(FNi, FNi);
+  Eye := TVMobj.Create(FNi, FNi);
+  for I := 0 to FNi - 1 do begin
+    Stiff[I, I] := 2 / FDx;
+    Mass[I, I] := 4 * FDx / 6;
+    if I > 0 then begin
+      Stiff[I, I - 1] := -1 / FDx;
+      Mass[I, I - 1] := FDx / 6;
+    end;
+    if I < FNi - 1 then begin
+      Stiff[I, I + 1] := -1 / FDx;
+      Mass[I, I + 1] := FDx / 6;
+    end;
+    Eye[I, I] := 1;
+  end;
+  if Lumped then
+    Result := SolvePlates(Self, -(Kron(Stiff, Mass) + Kron(Mass, Stiff)),
+      Eye * FDx, Eye, HalfSep, HalfWidth)     { sigma dx = the node's charge }
+  else
+    Result := SolvePlates(Self, -(Kron(Stiff, Mass) + Kron(Mass, Stiff)),
+      Eye, Mass, HalfSep, HalfWidth);
 end;
 
 initialization
