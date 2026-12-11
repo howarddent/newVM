@@ -2349,9 +2349,90 @@ packages. Compiled binaries and each demo's own `lib/` output are
   for comparison. The inside points are newVM vector expressions
   (`Exp(AddScalar(-Reciprocal(D), 1))`); the zeros either side are joined
   on with `MergeLR`. The form is created in code. `--snapshot=<file.png>`
-  saves the plot and exits. **Trap hit**: `V.Create(1, N)` on a `TVMobj`
+  saves the plots (`_error`, `_coeffs`), prints the figures and exits.
+  - **Drawn from a Chebyshev interpolant** since the same day, at the
+    user's request ("to machine double accuracy"): f sampled at
+    `cos(pi j/N)`, coefficients by `DCT1`, N doubled from 16 until the
+    largest coefficient in the top half is below eps times the largest
+    (N = 512; they pass eps at k = 218, falling like exp(-c sqrt k) as f
+    is not analytic at -1 and 1), then the barycentric formula. Lower
+    plots: the error in eps at 3999 points against f worked in Extended,
+    and log10 of the even coefficients.
+  - **Double barycentric sums leave about 20 eps at N = 512** (uCheb's
+    `BaryLag1D`; 14 eps at 256, 196 at 65536): rounding of the terms and
+    sums, not truncation. The demo's `BaryLagExt` carries them in
+    Extended and gets 1.2 eps. Extended is Double on Win64 and AArch64,
+    so there it is no better.
+  - **First derivative on the top plot** (2026-12-11): `ChebDerivative`,
+    the coefficient recurrence `c'[k-1] = c'[k+1] + 2k c[k]` on the
+    series cut at k = 218, back to point values with `DCT1` (interior
+    coefficients halved), then `BaryLagExt`. Largest error 5.6e-13
+    against the formula in Extended: the recurrence multiplies rounding
+    error by 2k. Peaks at +-2.17 near x = -+0.76.
+  - A stopping rule on the *sum* of the top coefficients never passes:
+    the rounding floor (~1e-17 each) grows with N. **Trap hit**: `V.Create(1, N)` on a `TVMobj`
   variable leaves its data nil (the first call into MKL then fails);
   write `V := TVMobj.Create(1, N)`.
+- **`weak_deriv`** (added 2026-12-11; project `WeakDeriv`,
+  `uweakmain.pas`; the folder name is the user's) — the weak derivative
+  of a rectangular pulse, a triangular pulse or a sine on -2 .. 2,
+  evaluated with a set of bump test functions
+  `phi_a(x) = b((x - a)/h)/(c h)`, b the bump of `BumpFunction`,
+  c = 1.2069003224 its integral. The unit's header has the definitions.
+  - **How**: a uniform grid of 1601 points. Row i of a matrix `DPhi` is
+    `phi_a'(x_j) dx` for the i-th centre (every grid point whose bump
+    fits in the domain), so `v_h = -MatMult(DPhi, u)` is the trapezium
+    rule for all the test functions at once; `MatMult(Phi, u)` is u
+    averaged the same way. Three half-widths, h, h/2, h/4 (h = 0.4 or
+    0.2).
+  - **Plots**: u, its average and every (2h/dx)-th test function above;
+    v_h for the three widths, with the ordinary derivative where there
+    is one, below. The memo has the figures.
+  - **Results**: the pulse gives a bump at each edge of height 1/(c h)
+    (2.07, 4.14, 8.28) and area 1.000000, the delta functions; against
+    the exact `phi(a + 1/2) - phi(a - 1/2)` the error is 1e-4, 1e-3,
+    9e-3, of order dx^2/h^3 (the edge is on a grid point and given the
+    value 1/2). The triangle gives the step function to 1e-13
+    more than h from a corner (reference rule). The sine's error is 0.38, 0.097, 0.024:
+    fourfold a halving.
+  - **Gauss-Legendre and Clenshaw-Curtis** (same day, a "Quadrature"
+    list, n = 20/40/80/160 a test function, and "Split at edges and
+    corners"). In t = (x - a)/h every test function is on -1 .. 1, so
+    one set of nodes and weights serves all: u sampled at a + h t_k (a
+    matrix) times the column -w b'(t)/(c h). Gauss nodes by Newton
+    (`GaussLegendre`); Clenshaw-Curtis from `TCheb` in
+    `../Chebyshev/NormalIntegration/uCheb.pas`. Split maps the rule to
+    each smooth piece (`Kink` holds the positions).
+  - **The memo lists all five rules' largest error for each h**, against
+    the exact form for the pulse and split Gauss with 400 nodes
+    otherwise. At h = 0.1, n = 80 (trapezium 81 points):
+    - pulse: trapezium 9e-3, Gauss 0.21, Clenshaw-Curtis 0.22, split
+      1.5e-10 and 6.5e-10;
+    - triangle: 1.8e-4, 2.1e-4, 2.1e-4, split 1.2e-10 and 5.2e-10;
+    - sine (n = 40): trapezium 1.6e-5, Gauss 2.8e-6, Clenshaw-Curtis
+      5.2e-8.
+    Across an edge the two rules go as 1/n and are worse than the
+    trapezium rule, whose edges are on grid points.
+  - **`Math.Max(0, 1 - Abs(X))` returned a Single again** (the triangle;
+    see newVMstats): it put 1e-8 into every rule. Written as an `if`.
+    And `for N in [40, 400]` is a set of byte: 400 became 144.
+  - **Test function choice** (same day, second list, `--test=<0..2>`;
+    `Bump`/`BumpDeriv` switch on the unit variable `TestKind`): the
+    bump, `(1 - t^2)^4` (c = 256/315), and `(1 - t^2)^4 (1 - 13 t^2/3)`,
+    which has no second moment (c = 256/315 x 20/33; negative for
+    |t| > 0.48). Neither polynomial is infinitely differentiable at the
+    ends; a first weak derivative needs only b = 0 there. Results:
+    - Gauss and Clenshaw-Curtis with 20 nodes are at rounding error
+      (1e-14) for both, on the sine and, split, on the pulse; the bump
+      needs 80 for 1e-10.
+    - v_h - u' on the sine at h = 0.4, 0.2, 0.1: bump 0.38, 0.097,
+      0.024; polynomial 0.22, 0.056, 0.014; fourth order 4.9e-3,
+      3.1e-4, 2.0e-5 (sixteenfold a halving).
+    - On the pulse each gives its own shape at the edges, the fourth
+      order one with negative side lobes; peaks 1/(c h).
+  - `--func=<0..2>`, `--h=<0|1>`, `--quad=<0..2>`, `--nodes=<0..3>`,
+    `--split`, `--snapshot=<prefix>` (`_u.png`, `_deriv.png`, prints the
+    memo). Build with `--ws=gtk2`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus
