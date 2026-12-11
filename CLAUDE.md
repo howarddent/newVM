@@ -2551,6 +2551,20 @@ packages. Compiled binaries and each demo's own `lib/` output are
     grey under everything (series 0, `Segments`) and its nodes as 3 px
     markers on top (series 6). One grid serves all four methods; the
     cells are FEM4's and Galerkin's elements.
+  - **Triangular elements** (2026-12-11, a sixth list, `--elem=<0|1>`;
+    `SolveFEM4(.., Triangles, ..)`): two `TFace_T3V1` a cell, cut from
+    its lower left to its upper right corner, through the base class
+    `TElement`. On a square grid they assemble to the five-point finite
+    difference equations exactly: u agrees with `SolveFD` to 9e-15
+    and the charge is 8.4689 at 61 (8.3893 / 8.3502 / 8.3308 at 121 /
+    241 / 481, the same limit 8.311). The triangle's `Calc` takes 3 us
+    against the quadrilateral's 18, so the 481 grid assembles in 1.5 s
+    against 4.1 s. **The triplet arrays are sized
+    cells x elements a cell x nodes^2**: at the quadrilateral's 16 a
+    cell the triangles' 18 overran the heap (a crash in the RTL's
+    memory manager, and a hang in the GUI). "Show the elements" draws the
+    diagonals. The finer-grid table is cached for each separation and
+    element type.
   - The form keeps the contour plot's x and y scales about equal by
     setting the right panel's width (`FormResize`).
   - `--grid=<0..2>`, `--test=<0..2>`, `--width=<0..4>`, `--sep=<0..2>`,

@@ -35,6 +35,12 @@ unit uweaklapfem;
      hats, whose end hats reach one cell beyond the plate. SolveGalerkin's
      Lumped option takes the charge the same way as here, for checking.
 
+     TRIANGLES. With Triangles each cell is two TFace_T3V1 (three-node
+     triangles) instead. On a square grid cut this way the assembled
+     equations are exactly the five-point finite difference ones (the
+     diagonal's two contributions cancel), so the potential and the
+     charge should be uweaklapmodel's SolveFD.
+
      Sigma returned is the node's charge over the grid step.
 
 *******************************************************************************}
@@ -53,16 +59,19 @@ type
   end;
 
 { N nodes a side on -1 .. 1; plates at y = +-HalfSep, |x| <= HalfWidth }
+{ Triangles: two TFace_T3V1 a cell, cut along the diagonal from its lower
+  left to its upper right corner, in place of one TFace_Q4V1 }
 function SolveFEM4(N: Integer; HalfSep, HalfWidth: Double;
-  out Times: TFemTimes): TCapacitor;
+  Triangles: Boolean; out Times: TFemTimes): TCapacitor;
 
 implementation
 
 uses
-  hirestimer, CXS.FEMLAP.Assembly, CXS.FEMLAP.Face_Q4V1;
+  hirestimer, CXS.FEMLAP.Assembly, CXS.FEMLAP.Element,
+  CXS.FEMLAP.Face_Q4V1, CXS.FEMLAP.Face_T3V1;
 
 function SolveFEM4(N: Integer; HalfSep, HalfWidth: Double;
-  out Times: TFemTimes): TCapacitor;
+  Triangles: Boolean; out Times: TFemTimes): TCapacitor;
 var
   Dx: Double;
   K0, K1, PYTop, PYBot, NPX, NNodes, MSize, Cnt, IX, IY, J, K, Id, Pass: Integer;
@@ -70,29 +79,33 @@ var
   Known: TDoubleArray;
   OldToNew, R1, C1: TIntegerArray;
   V1, UAll, React: TDoubleArray;
-  NodeId: array[0..3] of Integer;
-  Quad: TFace_Q4V1;
+  NodeId: array of Integer;
+  Elem: TElement;
+  NE, PerCell, T: Integer;
   Assembly: TAssembly;
   Ke, Fe, Fg, Ug: TVMobj;
   Kg: TVMSparseMtx;
   T0: Double;
   S: Double;
 
-  procedure SetCell(CX, CY: Integer);
+  { element Which of cell (CX, CY): the quadrilateral, or triangle 0
+    (corners 0, 1, 2) or 1 (corners 0, 2, 3) }
+  procedure SetCell(CX, CY, Which: Integer);
   const
     OX: array[0..3] of Integer = (0, 1, 1, 0);     { anticlockwise from }
     OY: array[0..3] of Integer = (0, 0, 1, 1);     { the lower left     }
   var
-    Q: Integer;
+    Q, C: Integer;
   begin
-    for Q := 0 to 3 do begin
-      NodeId[Q] := (CY + OY[Q]) * N + CX + OX[Q];
-      Quad.NodeId[Q] := NodeId[Q];
-      Quad.CoordX[Q] := -1 + (CX + OX[Q]) * Dx;
-      Quad.CoordY[Q] := -1 + (CY + OY[Q]) * Dx;
-      Quad.CoordZ[Q] := 0;
+    for Q := 0 to NE - 1 do begin
+      if Triangles and (Q > 0) then C := Q + Which else C := Q;
+      NodeId[Q] := (CY + OY[C]) * N + CX + OX[C];
+      Elem.NodeId[Q] := NodeId[Q];
+      Elem.CoordX[Q] := -1 + (CX + OX[C]) * Dx;
+      Elem.CoordY[Q] := -1 + (CY + OY[C]) * Dx;
+      Elem.CoordZ[Q] := 0;
     end;
-    Quad.Calc;
+    Elem.Calc;
   end;
 
 begin
@@ -130,23 +143,34 @@ begin
       end;
     end;
 
-  Quad := TFace_Q4V1.Create;
+  if Triangles then begin
+    Elem := TFace_T3V1.Create;
+    NE := 3;
+    PerCell := 2;
+  end
+  else begin
+    Elem := TFace_Q4V1.Create;
+    NE := 4;
+    PerCell := 1;
+  end;
+  SetLength(NodeId, NE);
   Assembly := TAssembly.Create;
   try
     T0 := HighResTimer.MilliSeconds;
-    SetLength(R1, (N - 1) * (N - 1) * 16);
+    SetLength(R1, (N - 1) * (N - 1) * PerCell * NE * NE);
     SetLength(C1, Length(R1));
     SetLength(V1, Length(R1));
     Fg := TVMobj.Create(MSize, 1);
     Cnt := 0;
     for IY := 0 to N - 2 do
-      for IX := 0 to N - 2 do begin
-        SetCell(IX, IY);
-        Ke := Quad.K;
-        Fe := Quad.b;
-        Assembly.Add(Ke, Fe, Fg, R1, C1, V1, Cnt, 4, NodeId, MSize, IsFixed,
-          Known, OldToNew);
-      end;
+      for IX := 0 to N - 2 do
+        for T := 0 to PerCell - 1 do begin
+          SetCell(IX, IY, T);
+          Ke := Elem.K;
+          Fe := Elem.b;
+          Assembly.Add(Ke, Fe, Fg, R1, C1, V1, Cnt, NE, NodeId, MSize, IsFixed,
+            Known, OldToNew);
+        end;
     SetLength(R1, Cnt);
     SetLength(C1, Cnt);
     SetLength(V1, Cnt);
@@ -170,21 +194,22 @@ begin
     for Pass := 0 to 1 do begin
       if Pass = 0 then K := PYTop else K := PYBot;
       for IY := K - 1 to K do
-        for IX := K0 - 1 to K1 do begin
-          SetCell(IX, IY);
-          Ke := Quad.K;
-          for J := 0 to 3 do
-            if IsFixed[NodeId[J]] and (Known[NodeId[J]] <> 0) then begin
-              S := 0;
-              for Cnt := 0 to 3 do
-                S := S + Ke[J, Cnt] * UAll[NodeId[Cnt]];
-              React[NodeId[J]] := React[NodeId[J]] + S;
-            end;
-        end;
+        for IX := K0 - 1 to K1 do
+          for T := 0 to PerCell - 1 do begin
+            SetCell(IX, IY, T);
+            Ke := Elem.K;
+            for J := 0 to NE - 1 do
+              if IsFixed[NodeId[J]] and (Known[NodeId[J]] <> 0) then begin
+                S := 0;
+                for Cnt := 0 to NE - 1 do
+                  S := S + Ke[J, Cnt] * UAll[NodeId[Cnt]];
+                React[NodeId[J]] := React[NodeId[J]] + S;
+              end;
+          end;
     end;
   finally
     Assembly.Free;
-    Quad.Free;
+    Elem.Free;
   end;
 
   Result.Unknowns := MSize;

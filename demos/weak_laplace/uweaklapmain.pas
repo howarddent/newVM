@@ -36,7 +36,7 @@ unit uweaklapmain;
 
      COMMAND LINE: --grid=<0..2> (41, 61, 81), --test=<0..2>,
      --width=<0..4> (1.25, 1.5, 2, 3, 4 grid steps), --sep=<0..2>
-     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --nofield, --elements, --nodes (draw the grid's cells and nodes),
+     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --elem=<0|1> (FEM4 quadrilaterals or triangles), --nofield, --elements, --nodes (draw the grid's cells and nodes),
      --snapshot=<prefix> saves
      <prefix>_potential.png, _centre.png and _charge.png, prints the memo
      and exits.
@@ -48,7 +48,7 @@ unit uweaklapmain;
 interface
 
 uses
-  Classes, SysUtils, Math, Forms, Controls, Graphics, ExtCtrls, StdCtrls,
+  Classes, SysUtils, Math, StrUtils, Forms, Controls, Graphics, ExtCtrls, StdCtrls,
   newVM, uVMPlot2D, uweaklapmodel, uweaklapfem;
 
 type
@@ -58,7 +58,8 @@ type
   private
     FPlotU, FPlotC, FPlotS: TVMPlot2D;
     FLeft, FRight: TPanel;
-    FGrid, FTest, FWidth, FSep, FShow: TComboBox;
+    FGrid, FTest, FWidth, FSep, FShow, FElType: TComboBox;
+    FFineEl: Integer;
     FField, FNodes, FElems: TCheckBox;
     FFineSep: Integer;
     FFine: array[0..2] of record Q: Double; T: TFemTimes; end;
@@ -281,6 +282,9 @@ begin
     'equipotentials from finite differences',
     'equipotentials from FEM4, sparse solve'], 'show', 0);
 
+  FElType := AddCombo(['FEM4 elements: quadrilaterals (4 nodes)',
+    'FEM4 elements: triangles (3 nodes), two a cell'], 'elem', 0);
+
   FField := TCheckBox.Create(Self);
   FField.Parent := FLeft;
   FField.Align := alTop;
@@ -336,6 +340,7 @@ begin
   FWidth.OnChange := @ControlChange;
   FSep.OnChange := @ControlChange;
   FShow.OnChange := @ControlChange;
+  FElType.OnChange := @ControlChange;
   FField.OnChange := @ControlChange;
   FElems.OnChange := @ControlChange;
   FNodes.OnChange := @ControlChange;
@@ -368,7 +373,9 @@ var
   Model: TWeakLaplace;
   Cap, FD, Gal, Fem, Lump, Shown: TCapacitor;
   FemT: TFemTimes;
-  MaxDiffFL: Double;
+  MaxDiffFL, MaxDiffFF: Double;
+  Tri: Boolean;
+  ElName: string;
   TGal, TFD: QWord;
   MaxDiffG, MaxDiffWG: Double;
   NZ: Integer;
@@ -400,7 +407,13 @@ begin
     T0 := GetTickCount64;
     FD := Model.SolveFD(HalfSep, PlateHalfWidth);
     TFD := GetTickCount64 - T0;
-    Fem := SolveFEM4(NGrid, HalfSep, PlateHalfWidth, FemT);
+    Tri := FElType.ItemIndex = 1;
+    if Tri then ElName := 'TFace_T3V1' else ElName := 'TFace_Q4V1';
+    Fem := SolveFEM4(NGrid, HalfSep, PlateHalfWidth, Tri, FemT);
+    MaxDiffFF := 0;
+    for IY := 0 to NGrid - 1 do
+      for IX := 0 to NGrid - 1 do
+        MaxDiffFF := Max(MaxDiffFF, Abs(Fem.U[IY, IX] - FD.U[IY, IX]));
     Lump := Model.SolveGalerkin(HalfSep, PlateHalfWidth, True);
     MaxDiffFL := 0;
     for IY := 0 to NGrid - 1 do
@@ -469,7 +482,8 @@ begin
     L.Add('               dense     dense     dense   sparse');
     L.Add(Format('unknowns      %6d    %6d    %6d   %6d',
       [Cap.Unknowns, Gal.Unknowns, FD.Unknowns, Fem.Unknowns]));
-    L.Add(Format('nodes/equation %5d     %5d     %5d    %5d', [NZ, 9, 5, 9]));
+    L.Add(Format('nodes/equation %5d     %5d     %5d    %5d',
+      [NZ, 9, 5, IfThen(Tri, 5, 9)]));
     L.Add(Format('solve, ms      %5d     %5d     %5d  %7.1f',
       [TSolve, TGal, TFD, FemT.SolveMs]));
     L.Add(Format('charge, top  %8.4f  %8.4f  %8.4f %8.4f',
@@ -486,27 +500,35 @@ begin
     L.Add('  (all at the plate ends, where the charge density');
     L.Add('  is singular)');
     L.Add('');
-    L.Add('FEM4: TFace_Q4V1 elements, TAssembly (fixed nodes');
+    L.Add('FEM4: ' + ElName + ' elements, TAssembly (fixed nodes');
     L.Add('eliminated), TripletsToSparse, PardisoSolve');
     L.Add(Format('  %d elements, %d non-zeros',
-      [(NGrid - 1) * (NGrid - 1), FemT.NonZeros]));
+      [IfThen(Tri, 2, 1) * (NGrid - 1) * (NGrid - 1), FemT.NonZeros]));
     L.Add(Format('  assembly %.1f ms, solve %.1f ms',
       [FemT.AssembleMs, FemT.SolveMs]));
     L.Add('  The plates'' potential is imposed and the charge');
-    L.Add('  is the reaction at each plate node. The dense');
-    L.Add('  Galerkin column has it as a line density of hats');
-    L.Add('  reaching a cell beyond the plate ends, hence its');
-    L.Add('  larger charge. With the charge taken this way:');
-    L.Add(Format('  dense Galerkin charge %.4f, largest |u - u_FEM4|',
-      [Lump.QTop]));
-    L.Add(Format('  %.1e', [MaxDiffFL]));
+    L.Add('  is the reaction at each plate node.');
+    if Tri then begin
+      L.Add('  Triangles on a square grid assemble to the five-');
+      L.Add('  point finite difference equations exactly:');
+      L.Add(Format('  largest |u_FEM4 - u_fd| %.1e', [MaxDiffFF]));
+    end
+    else begin
+      L.Add('  The dense Galerkin column has the charge as a line');
+      L.Add('  density of hats reaching a cell beyond the plate');
+      L.Add('  ends, hence its larger charge. With the charge');
+      L.Add(Format('  taken this way: dense Galerkin charge %.4f,',
+        [Lump.QTop]));
+      L.Add(Format('  largest |u - u_FEM4| %.1e', [MaxDiffFL]));
+    end;
     L.Add('');
     L.Add('FEM4 on finer grids (the dense solves cannot):');
     L.Add('   grid  unknowns   charge  assembly   solve');
-    if FFineSep <> FSep.ItemIndex then begin     { they depend on this only }
+    if (FFineSep <> FSep.ItemIndex) or (FFineEl <> FElType.ItemIndex) then begin
       FFineSep := FSep.ItemIndex;
+      FFineEl := FElType.ItemIndex;
       for K := 0 to High(FineGrid) do
-        FFine[K].Q := SolveFEM4(FineGrid[K], HalfSep, PlateHalfWidth,
+        FFine[K].Q := SolveFEM4(FineGrid[K], HalfSep, PlateHalfWidth, Tri,
           FFine[K].T).QTop;
     end;
     for K := 0 to High(FineGrid) do
@@ -518,8 +540,8 @@ begin
     L.Add(Format('  extrapolated to a grid step of 0: %.3f',
       [2 * FFine[K].Q - FFine[K - 1].Q]));
     L.Add(Format('  (assembly is the elements'' own Calc, %.0f',
-      [1000 * FFine[K].T.AssembleMs / Sqr(FineGrid[K] - 1.0)]));
-    L.Add('  microseconds a cell)');
+      [1000 * FFine[K].T.AssembleMs / (IfThen(Tri, 2, 1) * Sqr(FineGrid[K] - 1.0))]));
+    L.Add('  microseconds an element)');
     L.EndUpdate;
 
     { equipotentials }
@@ -570,6 +592,13 @@ begin
       for J := 0 to NGrid - 1 do begin
         AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, Model.NodeX(J), 1);
         AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, 1, Model.NodeX(J));
+        { the triangles' diagonals, lower left to upper right }
+        if Tri and (J < NGrid - 1) then begin
+          AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, 1, -Model.NodeX(J));
+          if J > 0 then begin
+            AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, -Model.NodeX(J), 1);
+          end;
+        end;
       end;
     if FNodes.Checked then
       for IY := 0 to NGrid - 1 do
@@ -577,7 +606,8 @@ begin
           AddPoint(Nodes, Model.NodeX(IX), Model.NodeX(IY));
     if FElems.Checked then
       FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid,
-        Format('elements (%d x %d cells)', [NGrid - 1, NGrid - 1]))
+        Format('elements (%d x %d cells%s)', [NGrid - 1, NGrid - 1,
+          IfThen(Tri, ', two triangles each', '')]))
     else
       FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid, '');
     FPlotU.SetSeriesStyle(1, clRed, 1.5, plsSolid, '0.1 .. 0.9');
