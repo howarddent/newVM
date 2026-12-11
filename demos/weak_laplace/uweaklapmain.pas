@@ -24,13 +24,16 @@ unit uweaklapmain;
      TVMPlot2D (0 is the line y = 0 and the walls, and is not drawn). They are found cell by cell from the node values
      (marching squares, linear along each cell edge) and drawn with the
      series' Segments option, since the pieces come in no order.
+     With "Electric field lines" ticked, the lines of E = -grad u from
+     eleven points on each face of the top plate (FieldLine), with an
+     arrowhead half way along each.
      Right: the potential up the centre line x = 0, and the charge
      density along the top plate, each against five-point finite
      differences on the same grid.
 
      COMMAND LINE: --grid=<0..2> (41, 61, 81), --test=<0..2>,
      --width=<0..4> (1.25, 1.5, 2, 3, 4 grid steps), --sep=<0..2>
-     (separation 0.2, 0.4, 0.8), --snapshot=<prefix> saves
+     (separation 0.2, 0.4, 0.8), --nofield, --snapshot=<prefix> saves
      <prefix>_potential.png, _centre.png and _charge.png, prints the memo
      and exits.
 
@@ -52,6 +55,7 @@ type
     FPlotU, FPlotC, FPlotS: TVMPlot2D;
     FLeft, FRight: TPanel;
     FGrid, FTest, FWidth, FSep: TComboBox;
+    FField: TCheckBox;
     FMemo: TMemo;
     function AddCombo(const Items: array of string; const Option: string;
       Default: Integer): TComboBox;
@@ -143,6 +147,93 @@ begin
     end;
 end;
 
+{ -grad u at (PX, PY) from the bilinear interpolant in the cell holding
+  the point. Cell by cell, not node differences: across a plate the
+  gradient jumps, and a difference taken through it would mix the sides. }
+procedure FieldAt(Model: TWeakLaplace; const U: TVMobj; PX, PY: Double;
+  out EX, EY: Double);
+var
+  IX, IY: Integer;
+  FX, FY: Double;
+begin
+  IX := EnsureRange(Trunc((PX + 1) / Model.Dx), 0, Model.N - 2);
+  IY := EnsureRange(Trunc((PY + 1) / Model.Dx), 0, Model.N - 2);
+  FX := (PX - Model.NodeX(IX)) / Model.Dx;
+  FY := (PY - Model.NodeX(IY)) / Model.Dx;
+  EX := -((1 - FY) * (U[IY, IX + 1] - U[IY, IX])
+    + FY * (U[IY + 1, IX + 1] - U[IY + 1, IX])) / Model.Dx;
+  EY := -((1 - FX) * (U[IY + 1, IX] - U[IY, IX])
+    + FX * (U[IY + 1, IX + 1] - U[IY, IX + 1])) / Model.Dx;
+end;
+
+{ One field line from (PX, PY), followed along E (midpoint rule, a
+  quarter of a grid step at a time) until it reaches a wall or the
+  bottom plate, or the field dies away. It is added to S as pairs of
+  points with an arrowhead half way; Mirror adds its image in y = 0
+  instead, where the field runs the other way along it. }
+procedure FieldLine(Model: TWeakLaplace; const U: TVMobj; PX, PY: Double;
+  HalfSep, HalfWidth: Double; Mirror: Boolean; var S: TSegments);
+const
+  MaxSteps = 4000;
+var
+  LX, LY: array of Double;
+  Count, K, M: Integer;
+  EX, EY, EN, MX, MY, Step, Sgn, TX, TY, A0X, A0Y: Double;
+begin
+  Step := 0.25 * Model.Dx;
+  SetLength(LX, MaxSteps + 1);
+  SetLength(LY, MaxSteps + 1);
+  Count := 0;
+  while Count < MaxSteps do begin
+    LX[Count] := PX;
+    LY[Count] := PY;
+    Inc(Count);
+    FieldAt(Model, U, PX, PY, EX, EY);
+    EN := Sqrt(EX * EX + EY * EY);
+    if EN < 1e-6 then Break;
+    MX := PX + 0.5 * Step * EX / EN;
+    MY := PY + 0.5 * Step * EY / EN;
+    FieldAt(Model, U, MX, MY, EX, EY);
+    EN := Sqrt(EX * EX + EY * EY);
+    if EN < 1e-6 then Break;
+    PX := PX + Step * EX / EN;
+    PY := PY + Step * EY / EN;
+    if (Abs(PX) >= 1) or (Abs(PY) >= 1) then Break;                 { a wall }
+    if (Abs(PY + HalfSep) < Step) and (Abs(PX) <= HalfWidth + Step) then begin
+      LX[Count] := PX;                                    { the bottom plate }
+      LY[Count] := -HalfSep;
+      Inc(Count);
+      Break;
+    end;
+  end;
+  if Count < 2 then Exit;
+  if Mirror then Sgn := -1 else Sgn := 1;
+  for K := 0 to Count - 2 do begin
+    AddPoint(S, LX[K], Sgn * LY[K]);
+    AddPoint(S, LX[K + 1], Sgn * LY[K + 1]);
+  end;
+  { arrowhead: two barbs at the middle point, pointing along E }
+  M := Count div 2;
+  if (M < 1) or (M > Count - 1) then Exit;
+  TX := LX[M] - LX[M - 1];
+  TY := Sgn * (LY[M] - LY[M - 1]);
+  EN := Sqrt(TX * TX + TY * TY);
+  if EN = 0 then Exit;
+  TX := TX / EN;
+  TY := TY / EN;
+  if Mirror then begin         { the image is traversed against the field }
+    TX := -TX;
+    TY := -TY;
+  end;
+  A0X := LX[M];
+  A0Y := Sgn * LY[M];
+  EN := 0.035;                                              { barb length }
+  AddPoint(S, A0X, A0Y);
+  AddPoint(S, A0X - EN * (0.9 * TX - 0.42 * TY), A0Y - EN * (0.9 * TY + 0.42 * TX));
+  AddPoint(S, A0X, A0Y);
+  AddPoint(S, A0X - EN * (0.9 * TX + 0.42 * TY), A0Y - EN * (0.9 * TY - 0.42 * TX));
+end;
+
 function TForm1.AddCombo(const Items: array of string; const Option: string;
   Default: Integer): TComboBox;
 var
@@ -177,6 +268,14 @@ begin
   FSep := AddCombo(['plate separation 0.2', 'plate separation 0.4',
     'plate separation 0.8'], 'sep', 1);
 
+  FField := TCheckBox.Create(Self);
+  FField.Parent := FLeft;
+  FField.Align := alTop;
+  FField.Top := 10000;
+  FField.BorderSpacing.Bottom := 6;
+  FField.Caption := 'Electric field lines';
+  FField.Checked := not Application.HasOption('nofield');
+
   FMemo := TMemo.Create(Self);
   FMemo.Parent := FLeft;
   FMemo.Align := alClient;
@@ -207,6 +306,7 @@ begin
   FTest.OnChange := @ControlChange;
   FWidth.OnChange := @ControlChange;
   FSep.OnChange := @ControlChange;
+  FField.OnChange := @ControlChange;
 end;
 
 procedure TForm1.RightResize(Sender: TObject);
@@ -238,7 +338,8 @@ var
   NGrid, K, J, Mid, IY, IX, Lev: Integer;
   HalfSep, Ratio, OpErr, MaxDiff, D, Ideal: Double;
   T0, TBuild, TSolve: QWord;
-  Pos, Neg, Plates, Box: TSegments;
+  Pos, Neg, Field, Plates, Box: TSegments;
+  SeedX, Off: Double;
   VX, VY, YLine, UWeak, UFD, YIdeal, UIdeal, SIdealX, SIdealY: TVMobj;
   L: TStrings;
 begin
@@ -308,11 +409,28 @@ begin
     L.EndUpdate;
 
     { equipotentials }
-    Pos.Count := 0;  Neg.Count := 0;
+    Pos.Count := 0;  Neg.Count := 0;  Field.Count := 0;
     Plates.Count := 0;  Box.Count := 0;
     for Lev := 1 to 9 do begin
       Contour(Model, Cap.U, 0.1 * Lev, Pos);
       Contour(Model, Cap.U, -0.1 * Lev, Neg);
+    end;
+    { field lines: from eleven points on each face of the top plate,
+      followed along E. Those from its inner face end on the bottom
+      plate. Those from its outer face end on the walls, and their
+      images in y = 0 are the lines from the walls to the bottom plate
+      (u is odd in y). }
+    if FField.Checked then begin
+      Off := 0.3 * Model.Dx;
+      for K := 0 to 10 do begin
+        SeedX := -PlateHalfWidth + K * 0.1 * 2 * PlateHalfWidth;
+        FieldLine(Model, Cap.U, SeedX, HalfSep - Off, HalfSep, PlateHalfWidth,
+          False, Field);
+        FieldLine(Model, Cap.U, SeedX, HalfSep + Off, HalfSep, PlateHalfWidth,
+          False, Field);
+        FieldLine(Model, Cap.U, SeedX, HalfSep + Off, HalfSep, PlateHalfWidth,
+          True, Field);
+      end;
     end;
     AddPoint(Plates, -PlateHalfWidth, HalfSep);
     AddPoint(Plates, PlateHalfWidth, HalfSep);
@@ -324,18 +442,23 @@ begin
     AddPoint(Box, -1, 1);   AddPoint(Box, -1, -1);
 
     FPlotU.ClearSeries;
-    FPlotU.Title := 'Equipotentials from the weak Laplacian';
+    if FField.Checked then
+      FPlotU.Title := 'Equipotentials and field lines from the weak Laplacian'
+    else
+      FPlotU.Title := 'Equipotentials from the weak Laplacian';
     FPlotU.XAxisTitle := 'x';
     FPlotU.YAxisTitle := 'y';
     FPlotU.SetSeriesStyle(0, clRed, 1.5, plsSolid, '0.1 .. 0.9');
     FPlotU.SetSeriesStyle(1, clBlue, 1.5, plsSolid, '-0.1 .. -0.9');
-    FPlotU.SetSeriesStyle(2, clBlack, 5.0, plsSolid, 'plates, +1 above');
-    FPlotU.SetSeriesStyle(3, clBlack, 1.5, plsSolid, 'earthed box, 0');
-    for K := 0 to 3 do FPlotU.Series[K].Segments := True;
+    FPlotU.SetSeriesStyle(2, clGreen, 1.0, plsSolid, 'electric field lines');
+    FPlotU.SetSeriesStyle(3, clBlack, 5.0, plsSolid, 'plates, +1 above');
+    FPlotU.SetSeriesStyle(4, clBlack, 1.5, plsSolid, 'earthed box, 0');
+    for K := 0 to 4 do FPlotU.Series[K].Segments := True;
     ToVectors(Pos, VX, VY);     FPlotU.SetSeriesData(0, VX, VY);
     ToVectors(Neg, VX, VY);     FPlotU.SetSeriesData(1, VX, VY);
-    ToVectors(Plates, VX, VY);  FPlotU.SetSeriesData(2, VX, VY);
-    ToVectors(Box, VX, VY);     FPlotU.SetSeriesData(3, VX, VY);
+    ToVectors(Field, VX, VY);   FPlotU.SetSeriesData(2, VX, VY);
+    ToVectors(Plates, VX, VY);  FPlotU.SetSeriesData(3, VX, VY);
+    ToVectors(Box, VX, VY);     FPlotU.SetSeriesData(4, VX, VY);
 
     { the centre line }
     Mid := (NGrid - 1) div 2;

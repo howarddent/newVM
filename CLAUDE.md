@@ -2493,6 +2493,14 @@ packages. Compiled binaries and each demo's own `lib/` output are
     False): the points drawn as separate lines, one a consecutive pair
     (`GL_LINES`), for contour pieces that come in no order. The IDE
     needs rebuilding to show it in the Object Inspector.
+  - **Electric field lines** (same day, a check box, on by default;
+    `--nofield`): `FieldLine` follows E = -grad u (midpoint rule, a
+    quarter of a grid step) from eleven points on each face of the top
+    plate to the bottom plate or a wall, with an arrowhead half way.
+    The gradient is the bilinear interpolant's in the point's own cell
+    (`FieldAt`): node differences taken through a plate would mix its
+    two sides. The lines from the walls to the bottom plate are the
+    outer-face lines' images in y = 0, u being odd in y.
   - The form keeps the contour plot's x and y scales about equal by
     setting the right panel's width (`FormResize`).
   - `--grid=<0..2>`, `--test=<0..2>`, `--width=<0..4>`, `--sep=<0..2>`,
