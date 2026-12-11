@@ -62,6 +62,19 @@ unit uweakmain;
      (1e-4, 1e-3, 9e-3 at h = 0.4, 0.2, 0.1, on peaks of 2, 4 and 8), so
      a narrower test function needs a finer grid.
 
+     SECOND WEAK DERIVATIVE (the third list). Integrating by parts
+     twice puts both derivatives on the test function:
+
+         v_h(a) = + integral u(x) phi_a''(x) dx
+
+     and everything else is the same with b'' for b' and 1/h^2 for 1/h.
+     The pulse gives phi'(a + 1/2) - phi'(a - 1/2), a doublet at each
+     edge (the derivative of a delta function: area 0, first moment -1,
+     size 1/h^2). The triangle, whose slope jumps by 1, -2 and 1, gives
+     the test function's own shape at each corner with those areas: the
+     delta functions the pulse gave at first order. The sine gives
+     -pi^2 sin(pi x).
+
      OTHER TEST FUNCTIONS (the second list). b can instead be
        (1 - t^2)^4                    a polynomial: Gauss and
                                       Clenshaw-Curtis integrate it with
@@ -116,7 +129,8 @@ unit uweakmain;
      Bottom plot: v_h for the three widths, and the ordinary derivative
      where there is one. The memo gives the figures.
 
-     COMMAND LINE: --func=<0..2>, --test=<0..2>, --h=<0|1> (0.4 or 0.2),
+     COMMAND LINE: --func=<0..2>, --test=<0..2>, --order=<1|2>,
+     --h=<0|1> (0.4 or 0.2),
      --quad=<0..2> (trapezium, Gauss, Clenshaw-Curtis), --nodes=<0..3>
      (20, 40, 80, 160), --split,
      --snapshot=<prefix> saves <prefix>_u.png and <prefix>_deriv.png,
@@ -139,7 +153,7 @@ type
   private
     FPlotU, FPlotD: TVMPlot2D;
     FLeft, FRight: TPanel;
-    FFunc, FTest, FWidth, FQuad, FNodes: TComboBox;
+    FFunc, FTest, FOrder, FWidth, FQuad, FNodes: TComboBox;
     FSplit: TCheckBox;
     FMemo: TMemo;
     procedure ControlChange(Sender: TObject);
@@ -180,6 +194,7 @@ const
 
 var
   TestKind: Integer = 0;             { which test function, see TestName }
+  Order: Integer = 1;                { which weak derivative, 1 or 2 }
   BumpArea: Double;                  { c, the integral of b over -1 .. 1 }
   BumpIntegral: Double;              { c for the bump itself }
 
@@ -214,6 +229,41 @@ begin
   end;
 end;
 
+{ and its second derivative }
+function BumpDeriv2(T: Double): Double;
+var
+  Q, T2: Double;
+begin
+  if Abs(T) >= 1 then Exit(0);
+  T2 := T * T;
+  Q := (1 - T) * (1 + T);
+  case TestKind of
+    0: Result := (6 * T2 * T2 - 2) / Sqr(Sqr(Q)) * Exp(1 - 1 / Q);
+    1: Result := -8 * Q * Q * Q + 48 * T2 * Q * Q;
+  else
+    Result := (-8 * Q * Q * Q + 48 * T2 * Q * Q) * (1 - PolyK * T2)
+      + 32 * PolyK * T2 * Q * Q * Q - 2 * PolyK * Sqr(Sqr(Q));
+  end;
+end;
+
+{ the derivative of b of the order being computed, and the one below it }
+function BumpDerivK(T: Double): Double;
+begin
+  if Order = 1 then Result := BumpDeriv(T) else Result := BumpDeriv2(T);
+end;
+
+function BumpDerivBelow(T: Double): Double;
+begin
+  if Order = 1 then Result := Bump(T) else Result := BumpDeriv(T);
+end;
+
+{ (-1)^Order / (c h^Order): what multiplies integral u(a + h t) b^(k)(t) dt }
+function Scale(H: Double): Double;
+begin
+  if Order = 1 then Result := -1 / (BumpArea * H)
+  else Result := 1 / (BumpArea * H * H);
+end;
+
 function GridX(J: Integer): Double;
 begin
   Result := XMin + J * Dx;
@@ -233,9 +283,13 @@ begin
   end;
 end;
 
-{ its ordinary derivative, where it has one }
+{ its ordinary derivative of the order being computed, where it has one }
 function DU(Func: Integer; X: Double): Double;
 begin
+  if Order = 2 then begin
+    if Func = 2 then Result := -Pi * Pi * Sin(Pi * X) else Result := 0;
+    Exit;
+  end;
   case Func of
     0: Result := 0;
     1: if (X > -1) and (X < 0) then Result := 1
@@ -259,7 +313,8 @@ end;
 
 { The test functions of half-width H: one a grid point, for every centre
   whose bump lies inside the domain. A is the row of centres; row i of
-  Phi is phi_a(x_j) dx and of DPhi is phi_a'(x_j) dx. }
+  Phi is phi_a(x_j) dx and of DPhi is phi_a'(x_j) dx, or phi_a''(x_j) dx
+  for the second weak derivative. }
 procedure TestFunctions(H: Double; out A, Phi, DPhi: TVMobj);
 var
   NH, NA, I, J: Integer;
@@ -275,7 +330,7 @@ begin
     for J := I + 1 to I + 2 * NH - 1 do begin     { inside the support }
       T := (J - I - NH) * Dx / H;
       Phi[I, J] := Bump(T) / (BumpArea * H) * Dx;
-      DPhi[I, J] := BumpDeriv(T) / (BumpArea * H * H) * Dx;
+      DPhi[I, J] := BumpDerivK(T) * Abs(Scale(H)) / H * Dx;
     end;
 end;
 
@@ -313,7 +368,8 @@ begin
 end;
 
 { v_h at the centres A by a rule with nodes T and weights W on -1 .. 1.
-  Not split: u sampled at a + h t_k, times the column -w b'(t)/(c h).
+  Not split: u sampled at a + h t_k, times the column -w b'(t)/(c h)
+  (w b''(t)/(c h^2) for the second derivative).
   Split: each centre's -1 .. 1 is cut where u has an edge or corner and
   the rule is mapped to each piece; at a node on a piece's end
   (Clenshaw-Curtis has them) u is taken a hair inside the piece. }
@@ -331,7 +387,7 @@ begin
     Samples := TVMobj.Create(NA, N);
     G := TVMobj.Create(N, 1);
     for K := 0 to N - 1 do
-      G[K, 0] := -W[K, 0] * BumpDeriv(T[K, 0]) / (BumpArea * H);
+      G[K, 0] := W[K, 0] * BumpDerivK(T[K, 0]) * Scale(H);
     for I := 0 to NA - 1 do
       for K := 0 to N - 1 do
         Samples[I, K] := U(Func, A[0, I] + H * T[K, 0]);
@@ -359,10 +415,10 @@ begin
           UK := U(Func, A[0, I] + H * (Mid + Half * T[K, 0] * (1 - 1e-9)))
         else
           UK := U(Func, A[0, I] + H * TT);
-        S := S + Half * W[K, 0] * BumpDeriv(TT) * UK;
+        S := S + Half * W[K, 0] * BumpDerivK(TT) * UK;
       end;
     end;
-    Result[I, 0] := -S / (BumpArea * H);
+    Result[I, 0] := S * Scale(H);
   end;
 end;
 
@@ -410,6 +466,16 @@ begin
   FTest.Style := csDropDownList;
   for K := 0 to High(TestName) do FTest.Items.Add(TestName[K]);
   FTest.ItemIndex := StrToIntDef(Application.GetOptionValue('test'), 0);
+
+  FOrder := TComboBox.Create(Self);
+  FOrder.Parent := FLeft;
+  FOrder.Align := alTop;
+  FOrder.Top := 75;
+  FOrder.BorderSpacing.Top := 6;
+  FOrder.Style := csDropDownList;
+  FOrder.Items.Add('First weak derivative');
+  FOrder.Items.Add('Second weak derivative');
+  FOrder.ItemIndex := StrToIntDef(Application.GetOptionValue('order'), 1) - 1;
 
   FWidth := TComboBox.Create(Self);
   FWidth.Parent := FLeft;
@@ -474,6 +540,7 @@ begin
   FFunc.OnChange := @ControlChange;
   FWidth.OnChange := @ControlChange;
   FTest.OnChange := @ControlChange;
+  FOrder.OnChange := @ControlChange;
   FQuad.OnChange := @ControlChange;
   FNodes.OnChange := @ControlChange;
   FSplit.OnChange := @ControlChange;
@@ -492,7 +559,7 @@ end;
 procedure TForm1.Replot;
 var
   Func, W, I, J, NA, NH, Series, Quad, NNodes, R: Integer;
-  H, H0, Peak, PeakAt, Area, MaxErr, E, UMax, UMin: Double;
+  H, H0, Peak, PeakAt, Area, Moment, AreaL, AreaM, MaxErr, E, UMax, UMin: Double;
   X, UCol, A, Phi, DPhi, V, VTrap, VRef, UH, Tests, DExact: TVMobj;
   TG, WG, TR, WR: TVMobj;
   Cheb: TCheb;
@@ -510,6 +577,7 @@ begin
   if FWidth.ItemIndex = 1 then H0 := 0.2 else H0 := 0.4;
   Quad := FQuad.ItemIndex;
   TestKind := FTest.ItemIndex;
+  Order := FOrder.ItemIndex + 1;
   case TestKind of
     0: BumpArea := BumpIntegral;
     1: BumpArea := 256 / 315;
@@ -552,33 +620,52 @@ begin
          L.Add('  where u is smooth; negative for |t| > 0.48');
        end;
   end;
-  L.Add('weak derivative at a:');
-  L.Add('  v_h(a) = - integral u phi_a'' dx');
-  case Func of
-    0: begin
-         L.Add('');
-         L.Add('The weak derivative is delta(x + 1/2)');
-         L.Add('- delta(x - 1/2), not a function.');
-         L.Add('Exactly, v_h(a) = phi(a + 1/2) - phi(a - 1/2):');
-         L.Add('the test function''s own shape at each edge,');
-         L.Add('height 1/(c h), area 1.');
-       end;
-    1: begin
-         L.Add('');
-         L.Add('The weak derivative is a step function:');
-         L.Add('1 on -1 .. 0, -1 on 0 .. 1, 0 outside.');
-         L.Add('"v_h - ordinary derivative" is over points');
-         L.Add('more than h from a corner: it should be 0.');
-       end;
-    2: begin
-         L.Add('');
-         L.Add('u is smooth: the weak derivative is the');
-         L.Add('ordinary one, pi cos(pi x). v_h minus it');
-         if TestKind = 2 then
-           L.Add('should fall sixteenfold as h halves.')
-         else
-           L.Add('should fall fourfold as h halves.');
-       end;
+  if Order = 1 then begin
+    L.Add('weak derivative at a:');
+    L.Add('  v_h(a) = - integral u phi_a'' dx');
+  end else begin
+    L.Add('second weak derivative at a:');
+    L.Add('  v_h(a) = + integral u phi_a'''' dx');
+  end;
+  L.Add('');
+  case 10 * Order + Func of
+    10: begin
+          L.Add('The weak derivative is delta(x + 1/2)');
+          L.Add('- delta(x - 1/2), not a function.');
+          L.Add('Exactly, v_h(a) = phi(a + 1/2) - phi(a - 1/2):');
+          L.Add('the test function''s own shape at each edge,');
+          L.Add('height 1/(c h), area 1.');
+        end;
+    11: begin
+          L.Add('The weak derivative is a step function:');
+          L.Add('1 on -1 .. 0, -1 on 0 .. 1, 0 outside.');
+          L.Add('"v_h - ordinary derivative" is over points');
+          L.Add('more than h from a corner: it should be 0.');
+        end;
+    20: begin
+          L.Add('The second weak derivative is delta''(x + 1/2)');
+          L.Add('- delta''(x - 1/2): a doublet at each edge.');
+          L.Add('Exactly, v_h(a) = phi''(a + 1/2) - phi''(a - 1/2):');
+          L.Add('the test function''s derivative, size 1/h^2.');
+          L.Add('Its area is 0 and its first moment about');
+          L.Add('the edge is -1, as for delta''.');
+        end;
+    21: begin
+          L.Add('The second weak derivative is delta(x + 1)');
+          L.Add('- 2 delta(x) + delta(x - 1): the jumps in the');
+          L.Add('slope. v_h is the test function''s shape at');
+          L.Add('each corner, with areas 1, -2 and 1.');
+        end;
+  else
+    L.Add('u is smooth: the weak derivative is the');
+    if Order = 1 then
+      L.Add('ordinary one, pi cos(pi x). v_h minus it')
+    else
+      L.Add('ordinary one, -pi^2 sin(pi x). v_h minus it');
+    if TestKind = 2 then
+      L.Add('should fall sixteenfold as h halves.')
+    else
+      L.Add('should fall fourfold as h halves.');
   end;
 
   FPlotU.ClearSeries;
@@ -591,7 +678,8 @@ begin
     Mark := Mark + Format(', n = %d', [NNodes]);
     if FSplit.Checked then Mark := Mark + ', split';
   end;
-  FPlotD.Title := 'Weak derivative of u: ' + Mark;
+  if Order = 1 then FPlotD.Title := 'Weak derivative of u: ' + Mark
+  else FPlotD.Title := 'Second weak derivative of u: ' + Mark;
   FPlotD.XAxisTitle := 'centre of the test function, a';
   FPlotD.YAxisTitle := 'v_h(a)';
 
@@ -604,7 +692,8 @@ begin
     TestFunctions(H, A, Phi, DPhi);
     NA := A.Cols;
     NH := Round(H / Dx);
-    VTrap := -MatMult(DPhi, UCol);
+    if Order = 1 then VTrap := -MatMult(DPhi, UCol)
+    else VTrap := MatMult(DPhi, UCol);
     UH := MatMult(Phi, UCol);
     VRule[0] := NodeDerivative(Func, H, A, TG, WG, False);
     VRule[1] := NodeDerivative(Func, H, A, TG, WG, True);
@@ -615,8 +704,8 @@ begin
     if Func = 0 then begin
       VRef := TVMobj.Create(NA, 1);
       for I := 0 to NA - 1 do
-        VRef[I, 0] := (Bump((A[0, I] + 0.5) / H) - Bump((A[0, I] - 0.5) / H))
-          / (BumpArea * H);
+        VRef[I, 0] := (BumpDerivBelow((0.5 - A[0, I]) / H)
+          - BumpDerivBelow((-0.5 - A[0, I]) / H)) * Scale(H);
     end else
       VRef := NodeDerivative(Func, H, A, TR, WR, True);
     if R = 0 then V := VTrap else V := VRule[R - 1];
@@ -629,13 +718,21 @@ begin
     Peak := 0;
     PeakAt := 0;
     Area := 0;
+    Moment := 0;
+    AreaL := 0;
+    AreaM := 0;
     MaxErr := 0;
     for I := 0 to NA - 1 do begin
       if Abs(V[I, 0]) > Abs(Peak) then begin
         Peak := V[I, 0];
         PeakAt := A[0, I];
       end;
-      if A[0, I] < 0 then Area := Area + V[I, 0] * Dx;
+      if A[0, I] < 0 then begin
+        Area := Area + V[I, 0] * Dx;
+        Moment := Moment + (A[0, I] + 0.5) * V[I, 0] * Dx;
+      end;
+      if A[0, I] < -0.5 then AreaL := AreaL + V[I, 0] * Dx
+      else if A[0, I] < 0.5 then AreaM := AreaM + V[I, 0] * Dx;
       if (Func <> 0) and (KinkDistance(Func, A[0, I]) > H + 0.5 * Dx) then begin
         E := Abs(VRef[I, 0] - DU(Func, A[0, I]));
         if E > MaxErr then MaxErr := E;
@@ -645,11 +742,22 @@ begin
     L.Add('');
     L.Add(Format('h = %.3g: %d test functions', [H, NA]));
     L.Add(Format('  largest v_h    %9.5f at a = %.4f', [Peak, PeakAt]));
-    if Func = 0 then begin
-      L.Add(Format('  1/(c h)        %9.5f', [1 / (BumpArea * H)]));
-      L.Add(Format('  area, a < 0    %9.6f  (delta: 1)', [Area]));
-    end else
+    case 10 * Order + Func of
+      10: begin
+            L.Add(Format('  1/(c h)        %9.5f', [1 / (BumpArea * H)]));
+            L.Add(Format('  area, a < 0    %9.6f  (delta: 1)', [Area]));
+          end;
+      20: begin
+            L.Add(Format('  area, a < 0    %9.6f  (delta'': 0)', [Area]));
+            L.Add(Format('  moment, a < 0  %9.6f  (delta'': -1)', [Moment]));
+          end;
+      21: begin
+            L.Add(Format('  area, a < -1/2 %9.6f  (delta: 1)', [AreaL]));
+            L.Add(Format('  area, |a| < 1/2 %8.6f  (-2 delta: -2)', [AreaM]));
+          end;
+    else
       L.Add(Format('  v_h - ordinary derivative %8.1e', [MaxErr]));
+    end;
     L.Add('  largest quadrature error:');
     L.Add(Format('   trapezium, %3d points   %8.1e%s',
       [2 * NH + 1, MaxDiff(VTrap, VRef), Chosen(0)]));
@@ -679,7 +787,7 @@ begin
     H := H / 2;
   end;
 
-  if Func <> 0 then begin
+  if (Func = 2) or ((Func = 1) and (Order = 1)) then begin
     DExact := TVMobj.Create(1, M);
     for J := 0 to M - 1 do DExact[0, J] := DU(Func, GridX(J));
     FPlotD.SetSeriesStyle(Series, clBlack, 1.5, plsDash, 'ordinary derivative');

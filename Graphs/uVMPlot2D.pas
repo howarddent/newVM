@@ -80,6 +80,11 @@ unit uVMPlot2D;
      comes straight from the inherited TOpenGLControl - nothing needs
      re-declaring for those.
 
+     SEGMENTS: a line series with Series[i].Segments set draws its points
+     as separate lines, one for each consecutive pair, in place of one
+     joined strip. Added for demos/weak_laplace's equipotentials: the
+     pieces a contouring pass returns are not in order along the curve.
+
      BAR SERIES: a series' PlotType (pstLine, the default, or pstBar) makes
      it a bar series - one filled bar per point, from y = 0 to the value,
      centred on its X, BarWidth (default 0.8) times that series' smallest
@@ -188,6 +193,8 @@ type
     FName: string;
     FPlotType: TVMPlotSeriesType;
     FBarWidth: Single;
+    FSegments: Boolean;
+    procedure SetSegments(AValue: Boolean);
     procedure SetLineColor(AValue: TColor);
     procedure SetLineWidth(AValue: Single);
     procedure SetLineStyle(AValue: TVMPlotLineStyle);
@@ -221,6 +228,10 @@ type
     // Bar width as a fraction of the series' smallest X spacing (0..1;
     // 1 = bars touching). Also the box width of a pstWhisker series.
     property BarWidth: Single read FBarWidth write SetBarWidth;
+    // True draws a pstLine series' points as separate segments, each
+    // consecutive pair (0-1, 2-3, ..) one line, in place of one joined
+    // strip - for contour lines and other sets of unconnected pieces.
+    property Segments: Boolean read FSegments write SetSegments default False;
   end;
 
   { TVMPlotSeriesStyles }
@@ -498,6 +509,13 @@ procedure TVMPlotSeriesStyle.SetPlotType(AValue: TVMPlotSeriesType);
 begin
   if FPlotType = AValue then Exit;
   FPlotType := AValue;
+  Changed(False);
+end;
+
+procedure TVMPlotSeriesStyle.SetSegments(AValue: Boolean);
+begin
+  if FSegments = AValue then Exit;
+  FSegments := AValue;
   Changed(False);
 end;
 
@@ -2025,7 +2043,8 @@ begin
       if (FSeriesStyles[iser].LineStyle = plsNone) or
          (FSeriesStyles[iser].PlotType <> pstLine) then Continue;
       ApplyLineStyle(FSeriesStyles[iser]);
-      glBegin(GL_LINE_STRIP);
+      if FSeriesStyles[iser].Segments then glBegin(GL_LINES)
+      else glBegin(GL_LINE_STRIP);
         for i := 0 to High(FXData[iser]) do
           glVertex2d(FXData[iser][i], FYData[iser][i]);
       glEnd;

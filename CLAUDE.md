@@ -2430,9 +2430,74 @@ packages. Compiled binaries and each demo's own `lib/` output are
       3.1e-4, 2.0e-5 (sixteenfold a halving).
     - On the pulse each gives its own shape at the edges, the fourth
       order one with negative side lobes; peaks 1/(c h).
+  - **Second weak derivative** (2026-12-11, third list, `--order=<1|2>`;
+    unit variable `Order`, `BumpDeriv2`, `Scale` = (-1)^k/(c h^k)):
+    `v_h = +integral u phi_a'' dx`, everything else the same.
+    - Pulse: `phi'(a + 1/2) - phi'(a - 1/2)`, a doublet at each edge,
+      size 1/h^2 (bump: 11.2, 45.0, 179.5 at h = 0.4, 0.2, 0.1); area
+      0.000000 and first moment about the edge -1.000000, as delta'.
+    - Triangle: the test function's shape at each corner, areas
+      1.000000, -2.000000, 1 (the slope's jumps).
+    - Sine: v_h + pi^2 sin(pi x) is 1.2, 0.30, 0.077 with the bump and
+      1.5e-2, 9.8e-4, 6.2e-5 with the fourth-order polynomial.
+    - Quadrature is harder: at h = 0.1 the trapezium rule's error on
+      the pulse is 1.9 (in 180), split Gauss with 80 nodes 2.8e-6 for
+      the bump and 1.9e-12 for the fourth-order polynomial.
   - `--func=<0..2>`, `--h=<0|1>`, `--quad=<0..2>`, `--nodes=<0..3>`,
     `--split`, `--snapshot=<prefix>` (`_u.png`, `_deriv.png`, prints the
     memo). Build with `--ws=gtk2`.
+- **`weak_laplace`** (added 2026-12-11; project `WeakLaplace`;
+  `uweaklapmodel.pas` the numerics, whose header has the derivation,
+  `uweaklapmain.pas` the form) — the two-dimensional weak Laplacian as a
+  matrix, and a parallel plate capacitor in an earthed box solved with
+  it, the equipotentials on a `TVMPlot2D`.
+  - **Operator**: test functions are products `g(x - xa) g(y - ya)` of
+    `weak_deriv`'s three, one a node; u is joined up bilinearly (hats).
+    1-D matrices `P = integral psi_j g_i` (Gauss, 20 a cell) and
+    `D2 = integral psi_j g_i''`, which by parts is the second difference
+    of g_i at node j over dx. `L = Kron(D2, P) + Kron(P, D2)`.
+  - **Walls** (u = 0): a test function overlapping a wall is folded back
+    with its sign changed (a harmonic function continues through a flat
+    earthed wall as minus its mirror image), so every interior node has
+    an equation.
+  - **Plates**: potential +-1 known, charge unknown. The line charge
+    density is hats along each plate, `sum sigma_k psi_k`, and enters as
+    `g(yp - ya) P[ax, k]`. Unknowns u and sigma, one dense
+    `LinearSolve` of `[L B; S 0]`, built with `MergeLR`/`MergeUD`.
+    **Point charges at the plate nodes gave the wrong total** (5.5 to
+    9.5 against 8.47): a narrow test function samples them unevenly.
+  - **The test function must be narrow.** The sampled symbol
+    `sum_m b(m dx/h) cos(m theta)` goes negative once h passes about
+    1.5 grid steps for the bump, 2.5 for the polynomial, 3 for the
+    fourth-order one; then some grid modes are invisible, L is nearly
+    singular and the contours ripple (visibly at bump, h = 3 dx). The
+    memo gives the ratio (`SymbolRatio`) and warns below 0.02.
+    A first version used weak_deriv's trapezium rule on the grid, which
+    with so few points does not annihilate constants; the hat trial
+    functions fixed that.
+  - **Results** (61 x 61, plates at y = +-0.2, |x| <= 0.5, polynomial,
+    h = 2 dx): charge 8.4838 against 8.4689 by five-point finite
+    differences on the same equations; capacitance 4.24 a unit depth
+    (ideal width/separation 2.5; the rest is fringing, the outer faces
+    and the box); largest |u - u_fd| 0.019, at the plate ends. Every
+    test function and width gives a charge within 0.25 % of the finite
+    difference one. 81 x 81: 8.4432 against 8.4289, L built in 0.75 s,
+    6323 unknowns solved in 0.84 s, about 1.5 GB. Matches a numpy
+    prototype (scratch).
+  - **Operator check** on `sin(pi(x+1)) sin(pi(y+1)/2)`: 8e-4 of the
+    largest value at the default, but 2.6 % for the polynomial at
+    1.5 dx and 53 % for the fourth-order one at 1.25 dx: the joined-up
+    u has its curvature at the nodes and a narrow test function samples
+    it unevenly.
+  - **`TVMPlot2D` gained `Series[i].Segments`** for this (default
+    False): the points drawn as separate lines, one a consecutive pair
+    (`GL_LINES`), for contour pieces that come in no order. The IDE
+    needs rebuilding to show it in the Object Inspector.
+  - The form keeps the contour plot's x and y scales about equal by
+    setting the right panel's width (`FormResize`).
+  - `--grid=<0..2>`, `--test=<0..2>`, `--width=<0..4>`, `--sep=<0..2>`,
+    `--snapshot=<prefix>` (`_potential.png`, `_centre.png`,
+    `_charge.png`, prints the memo). Build with `--ws=gtk2`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus
