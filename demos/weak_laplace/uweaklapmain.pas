@@ -36,7 +36,8 @@ unit uweaklapmain;
 
      COMMAND LINE: --grid=<0..2> (41, 61, 81), --test=<0..2>,
      --width=<0..4> (1.25, 1.5, 2, 3, 4 grid steps), --sep=<0..2>
-     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --elem=<0|1> (FEM4 quadrilaterals or triangles), --nofield, --elements, --nodes (draw the grid's cells and nodes),
+     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --elem=<0..2> (FEM4 quadrilaterals, triangles, or a gmsh
+     unstructured mesh, which needs gmsh installed), --nofield, --elements, --nodes (draw the grid's cells and nodes),
      --snapshot=<prefix> saves
      <prefix>_potential.png, _centre.png and _charge.png, prints the memo
      and exits.
@@ -49,7 +50,7 @@ interface
 
 uses
   Classes, SysUtils, Math, StrUtils, Forms, Controls, Graphics, ExtCtrls, StdCtrls,
-  newVM, uVMPlot2D, uweaklapmodel, uweaklapfem;
+  newVM, uVMPlot2D, uweaklapmodel, uweaklapfem, uweaklapgmsh;
 
 type
   TForm1 = class(TForm)
@@ -59,10 +60,9 @@ type
     FPlotU, FPlotC, FPlotS: TVMPlot2D;
     FLeft, FRight: TPanel;
     FGrid, FTest, FWidth, FSep, FShow, FElType: TComboBox;
-    FFineEl: Integer;
     FField, FNodes, FElems: TCheckBox;
-    FFineSep: Integer;
-    FFine: array[0..2] of record Q: Double; T: TFemTimes; end;
+    FFineKey: Integer;
+    FFine: array[0..2] of record Q, MeshMs: Double; T: TFemTimes; end;
     FMemo: TMemo;
     function AddCombo(const Items: array of string; const Option: string;
       Default: Integer): TComboBox;
@@ -155,15 +155,50 @@ begin
     end;
 end;
 
+{ The contour of a mesh's solution at Level: the level crosses a triangle
+  on two edges or none. }
+procedure ContourMesh(GM: TGmshCapacitor; Level: Double; var S: TSegments);
+var
+  T, E, NHit, A, B: Integer;
+  HX, HY: array[0..1] of Double;
+  F: Double;
+begin
+  for T := 0 to GM.NTri - 1 do begin
+    NHit := 0;
+    for E := 0 to 2 do begin
+      A := GM.Tri[T][E];
+      B := GM.Tri[T][(E + 1) mod 3];
+      if (NHit < 2) and ((GM.U[A] - Level) * (GM.U[B] - Level) < 0) then begin
+        F := (Level - GM.U[A]) / (GM.U[B] - GM.U[A]);
+        HX[NHit] := GM.X[A] + F * (GM.X[B] - GM.X[A]);
+        HY[NHit] := GM.Y[A] + F * (GM.Y[B] - GM.Y[A]);
+        Inc(NHit);
+      end;
+    end;
+    if NHit = 2 then begin
+      AddPoint(S, HX[0], HY[0]);
+      AddPoint(S, HX[1], HY[1]);
+    end;
+  end;
+end;
+
 { -grad u at (PX, PY) from the bilinear interpolant in the cell holding
   the point. Cell by cell, not node differences: across a plate the
   gradient jumps, and a difference taken through it would mix the sides. }
+var
+  { when set, FieldAt takes the field from this mesh's own triangles }
+  CurMesh: TGmshCapacitor = nil;
+
 procedure FieldAt(Model: TWeakLaplace; const U: TVMobj; PX, PY: Double;
   out EX, EY: Double);
 var
   IX, IY: Integer;
   FX, FY: Double;
 begin
+  if CurMesh <> nil then begin
+    CurMesh.FieldAt(PX, PY, EX, EY);
+    Exit;
+  end;
   IX := EnsureRange(Trunc((PX + 1) / Model.Dx), 0, Model.N - 2);
   IY := EnsureRange(Trunc((PY + 1) / Model.Dx), 0, Model.N - 2);
   FX := (PX - Model.NodeX(IX)) / Model.Dx;
@@ -260,7 +295,7 @@ end;
 
 procedure TForm1.FormCreate(Sender: TObject);
 begin
-  FFineSep := -1;
+  FFineKey := -1;
   FLeft := TPanel.Create(Self);
   FLeft.Parent := Self;
   FLeft.Align := alLeft;
@@ -283,7 +318,8 @@ begin
     'equipotentials from FEM4, sparse solve'], 'show', 0);
 
   FElType := AddCombo(['FEM4 elements: quadrilaterals (4 nodes)',
-    'FEM4 elements: triangles (3 nodes), two a cell'], 'elem', 0);
+    'FEM4 elements: triangles (3 nodes), two a cell',
+    'FEM4 elements: gmsh unstructured triangles'], 'elem', 0);
 
   FField := TCheckBox.Create(Self);
   FField.Parent := FLeft;
@@ -374,7 +410,10 @@ var
   Cap, FD, Gal, Fem, Lump, Shown: TCapacitor;
   FemT: TFemTimes;
   MaxDiffFL, MaxDiffFF: Double;
-  Tri: Boolean;
+  Tri, UseGmsh, OnMesh: Boolean;
+  GM, GF: TGmshCapacitor;
+  GmshError: string;
+  FineKey: Integer;
   ElName: string;
   TGal, TFD: QWord;
   MaxDiffG, MaxDiffWG: Double;
@@ -393,6 +432,7 @@ begin
   L := FMemo.Lines;
 
   T0 := GetTickCount64;
+  GM := nil;
   Model := TWeakLaplace.Create(NGrid, FTest.ItemIndex, WidthChoice[FWidth.ItemIndex]);
   try
     TBuild := GetTickCount64 - T0;
@@ -407,9 +447,37 @@ begin
     T0 := GetTickCount64;
     FD := Model.SolveFD(HalfSep, PlateHalfWidth);
     TFD := GetTickCount64 - T0;
+    { gmsh: element size dx/16 at the plate ends and dx/2 along the
+      plates, growing to 3 dx half a unit away }
+    GmshError := '';
+    if FElType.ItemIndex = 2 then
+      try
+        GM := TGmshCapacitor.Create(HalfSep, PlateHalfWidth, Model.Dx / 16,
+          Model.Dx / 2, 3 * Model.Dx);
+      except
+        on E: Exception do begin
+          GmshError := E.Message;
+          FElType.ItemIndex := 0;
+        end;
+      end;
+    UseGmsh := GM <> nil;
     Tri := FElType.ItemIndex = 1;
-    if Tri then ElName := 'TFace_T3V1' else ElName := 'TFace_Q4V1';
-    Fem := SolveFEM4(NGrid, HalfSep, PlateHalfWidth, Tri, FemT);
+    if Tri or UseGmsh then ElName := 'TFace_T3V1' else ElName := 'TFace_Q4V1';
+    if UseGmsh then begin
+      Fem.U := GM.SampleGrid(NGrid);
+      Fem.PlateX := GM.PlateX;
+      Fem.SigmaTop := GM.SigmaTop;
+      Fem.QTop := GM.QTop;
+      Fem.QBot := GM.QBot;
+      Fem.Unknowns := GM.Unknowns;
+      FemT.AssembleMs := GM.AssembleMs;
+      FemT.SolveMs := GM.SolveMs;
+      FemT.Unknowns := GM.Unknowns;
+      FemT.NonZeros := GM.NonZeros;
+    end
+    else
+      Fem := SolveFEM4(NGrid, HalfSep, PlateHalfWidth, Tri, FemT);
+    OnMesh := UseGmsh and (FShow.ItemIndex = 3);
     MaxDiffFF := 0;
     for IY := 0 to NGrid - 1 do
       for IX := 0 to NGrid - 1 do
@@ -483,7 +551,8 @@ begin
     L.Add(Format('unknowns      %6d    %6d    %6d   %6d',
       [Cap.Unknowns, Gal.Unknowns, FD.Unknowns, Fem.Unknowns]));
     L.Add(Format('nodes/equation %5d     %5d     %5d    %5d',
-      [NZ, 9, 5, IfThen(Tri, 5, 9)]));
+      [NZ, 9, 5, IfThen(UseGmsh, Round(FemT.NonZeros / FemT.Unknowns),
+        IfThen(Tri, 5, 9))]));
     L.Add(Format('solve, ms      %5d     %5d     %5d  %7.1f',
       [TSolve, TGal, TFD, FemT.SolveMs]));
     L.Add(Format('charge, top  %8.4f  %8.4f  %8.4f %8.4f',
@@ -502,13 +571,34 @@ begin
     L.Add('');
     L.Add('FEM4: ' + ElName + ' elements, TAssembly (fixed nodes');
     L.Add('eliminated), TripletsToSparse, PardisoSolve');
-    L.Add(Format('  %d elements, %d non-zeros',
-      [IfThen(Tri, 2, 1) * (NGrid - 1) * (NGrid - 1), FemT.NonZeros]));
+    if GmshError <> '' then begin
+      L.Add('  ** ' + GmshError);
+      L.Add('  ** quadrilaterals used instead');
+    end;
+    if UseGmsh then begin
+      L.Add(Format('  gmsh mesh: %d nodes, %d triangles, made in',
+        [GM.NNodes, GM.NTri]));
+      L.Add(Format('  %.0f ms; element size %.4f at the plate ends,',
+        [GM.MeshMs, Model.Dx / 16]));
+      L.Add(Format('  %.4f along the plates, %.2f far away',
+        [Model.Dx / 2, 3 * Model.Dx]));
+      L.Add(Format('  %d non-zeros', [FemT.NonZeros]));
+    end
+    else
+      L.Add(Format('  %d elements, %d non-zeros',
+        [IfThen(Tri, 2, 1) * (NGrid - 1) * (NGrid - 1), FemT.NonZeros]));
     L.Add(Format('  assembly %.1f ms, solve %.1f ms',
       [FemT.AssembleMs, FemT.SolveMs]));
     L.Add('  The plates'' potential is imposed and the charge');
     L.Add('  is the reaction at each plate node.');
-    if Tri then begin
+    if UseGmsh then begin
+      L.Add('  The mesh is fine only where the solution needs');
+      L.Add('  it, at the plate ends. The centre line plot and');
+      L.Add('  the differences use this solution interpolated');
+      L.Add('  at the grid''s nodes:');
+      L.Add(Format('  largest |u_FEM4 - u_fd| %.4f', [MaxDiffFF]));
+    end
+    else if Tri then begin
       L.Add('  Triangles on a square grid assemble to the five-');
       L.Add('  point finite difference equations exactly:');
       L.Add(Format('  largest |u_FEM4 - u_fd| %.1e', [MaxDiffFF]));
@@ -522,40 +612,76 @@ begin
       L.Add(Format('  largest |u - u_FEM4| %.1e', [MaxDiffFL]));
     end;
     L.Add('');
-    L.Add('FEM4 on finer grids (the dense solves cannot):');
-    L.Add('   grid  unknowns   charge  assembly   solve');
-    if (FFineSep <> FSep.ItemIndex) or (FFineEl <> FElType.ItemIndex) then begin
-      FFineSep := FSep.ItemIndex;
-      FFineEl := FElType.ItemIndex;
+    FineKey := FSep.ItemIndex + 10 * FElType.ItemIndex
+      + 100 * IfThen(UseGmsh, FGrid.ItemIndex, 0);
+    if UseGmsh then begin
+      L.Add('FEM4 on finer gmsh meshes (every size halved):');
+      L.Add('  unknowns   charge    mesh  assembly   solve');
+      if FFineKey <> FineKey then begin
+        FFineKey := FineKey;
+        for K := 0 to 1 do begin
+          D := Model.Dx / (2 shl K);
+          GF := TGmshCapacitor.Create(HalfSep, PlateHalfWidth, D / 16, D / 2, 3 * D);
+          try
+            FFine[K].Q := GF.QTop;
+            FFine[K].T.Unknowns := GF.Unknowns;
+            FFine[K].T.AssembleMs := GF.AssembleMs;
+            FFine[K].T.SolveMs := GF.SolveMs;
+            FFine[K].MeshMs := GF.MeshMs;
+          finally
+            GF.Free;
+          end;
+        end;
+      end;
+      for K := 0 to 1 do
+        L.Add(Format('  %8d  %7.4f %5.0f ms %6.0f ms %4.0f ms',
+          [FFine[K].T.Unknowns, FFine[K].Q, FFine[K].MeshMs,
+           FFine[K].T.AssembleMs, FFine[K].T.SolveMs]));
+      L.Add('  (the square grids'' charges extrapolate to 8.311');
+      L.Add('  at the default plates)');
+    end
+    else begin
+      L.Add('FEM4 on finer grids (the dense solves cannot):');
+      L.Add('   grid  unknowns   charge  assembly   solve');
+      if FFineKey <> FineKey then begin
+        FFineKey := FineKey;
+        for K := 0 to High(FineGrid) do
+          FFine[K].Q := SolveFEM4(FineGrid[K], HalfSep, PlateHalfWidth, Tri,
+            FFine[K].T).QTop;
+      end;
       for K := 0 to High(FineGrid) do
-        FFine[K].Q := SolveFEM4(FineGrid[K], HalfSep, PlateHalfWidth, Tri,
-          FFine[K].T).QTop;
+        L.Add(Format('  %5d  %8d  %7.4f %6.0f ms %4.0f ms', [FineGrid[K],
+          FFine[K].T.Unknowns, FFine[K].Q, FFine[K].T.AssembleMs,
+          FFine[K].T.SolveMs]));
+      { the charge falls in proportion to the grid step, which halves }
+      K := High(FineGrid);
+      L.Add(Format('  extrapolated to a grid step of 0: %.3f',
+        [2 * FFine[K].Q - FFine[K - 1].Q]));
+      L.Add(Format('  (assembly is the elements'' own Calc, %.0f',
+        [1000 * FFine[K].T.AssembleMs / (IfThen(Tri, 2, 1) * Sqr(FineGrid[K] - 1.0))]));
+      L.Add('  microseconds an element)');
     end;
-    for K := 0 to High(FineGrid) do
-      L.Add(Format('  %5d  %8d  %7.4f %6.0f ms %4.0f ms', [FineGrid[K],
-        FFine[K].T.Unknowns, FFine[K].Q, FFine[K].T.AssembleMs,
-        FFine[K].T.SolveMs]));
-    { the charge falls in proportion to the grid step, which halves }
-    K := High(FineGrid);
-    L.Add(Format('  extrapolated to a grid step of 0: %.3f',
-      [2 * FFine[K].Q - FFine[K - 1].Q]));
-    L.Add(Format('  (assembly is the elements'' own Calc, %.0f',
-      [1000 * FFine[K].T.AssembleMs / (IfThen(Tri, 2, 1) * Sqr(FineGrid[K] - 1.0))]));
-    L.Add('  microseconds an element)');
     L.EndUpdate;
 
     { equipotentials }
     Pos.Count := 0;  Neg.Count := 0;  Field.Count := 0;
     Plates.Count := 0;  Box.Count := 0;
     for Lev := 1 to 9 do begin
-      Contour(Model, Shown.U, 0.1 * Lev, Pos);
-      Contour(Model, Shown.U, -0.1 * Lev, Neg);
+      if OnMesh then begin
+        ContourMesh(GM, 0.1 * Lev, Pos);
+        ContourMesh(GM, -0.1 * Lev, Neg);
+      end
+      else begin
+        Contour(Model, Shown.U, 0.1 * Lev, Pos);
+        Contour(Model, Shown.U, -0.1 * Lev, Neg);
+      end;
     end;
     { field lines: from eleven points on each face of the top plate,
       followed along E. Those from its inner face end on the bottom
       plate. Those from its outer face end on the walls, and their
       images in y = 0 are the lines from the walls to the bottom plate
       (u is odd in y). }
+    if OnMesh then CurMesh := GM;
     if FField.Checked then begin
       Off := 0.3 * Model.Dx;
       for K := 0 to 10 do begin
@@ -588,26 +714,45 @@ begin
       drawn over them, and the nodes last, as markers }
     Mesh.Count := 0;
     Nodes.Count := 0;
-    if FElems.Checked then
-      for J := 0 to NGrid - 1 do begin
-        AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, Model.NodeX(J), 1);
-        AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, 1, Model.NodeX(J));
-        { the triangles' diagonals, lower left to upper right }
-        if Tri and (J < NGrid - 1) then begin
-          AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, 1, -Model.NodeX(J));
-          if J > 0 then begin
-            AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, -Model.NodeX(J), 1);
+    if OnMesh then begin
+      if FElems.Checked then
+        for K := 0 to GM.NTri - 1 do
+          for J := 0 to 2 do begin
+            IX := GM.Tri[K][J];
+            IY := GM.Tri[K][(J + 1) mod 3];
+            if IX < IY then begin          { an edge shared by two: once }
+              AddPoint(Mesh, GM.X[IX], GM.Y[IX]);
+              AddPoint(Mesh, GM.X[IY], GM.Y[IY]);
+            end;
+          end;
+      if FNodes.Checked then
+        for K := 0 to GM.NNodes - 1 do AddPoint(Nodes, GM.X[K], GM.Y[K]);
+      ElName := Format('elements (%d gmsh triangles)', [GM.NTri]);
+      NZ := GM.NNodes;
+    end
+    else begin
+      if FElems.Checked then
+        for J := 0 to NGrid - 1 do begin
+          AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, Model.NodeX(J), 1);
+          AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, 1, Model.NodeX(J));
+          { the triangles' diagonals, lower left to upper right }
+          if Tri and (J < NGrid - 1) then begin
+            AddPoint(Mesh, Model.NodeX(J), -1);  AddPoint(Mesh, 1, -Model.NodeX(J));
+            if J > 0 then begin
+              AddPoint(Mesh, -1, Model.NodeX(J));  AddPoint(Mesh, -Model.NodeX(J), 1);
+            end;
           end;
         end;
-      end;
-    if FNodes.Checked then
-      for IY := 0 to NGrid - 1 do
-        for IX := 0 to NGrid - 1 do
-          AddPoint(Nodes, Model.NodeX(IX), Model.NodeX(IY));
+      if FNodes.Checked then
+        for IY := 0 to NGrid - 1 do
+          for IX := 0 to NGrid - 1 do
+            AddPoint(Nodes, Model.NodeX(IX), Model.NodeX(IY));
+      ElName := Format('elements (%d x %d cells%s)', [NGrid - 1, NGrid - 1,
+        IfThen(Tri, ', two triangles each', '')]);
+      NZ := NGrid * NGrid;
+    end;
     if FElems.Checked then
-      FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid,
-        Format('elements (%d x %d cells%s)', [NGrid - 1, NGrid - 1,
-          IfThen(Tri, ', two triangles each', '')]))
+      FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid, ElName)
     else
       FPlotU.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid, '');
     FPlotU.SetSeriesStyle(1, clRed, 1.5, plsSolid, '0.1 .. 0.9');
@@ -617,7 +762,7 @@ begin
     FPlotU.SetSeriesStyle(5, clBlack, 1.5, plsSolid, 'earthed box, 0');
     if FNodes.Checked then
       FPlotU.SetSeriesStyle(6, TColor($606060), 1.0, plsNone,
-        Format('nodes (%d)', [NGrid * NGrid]), pmsCircle, 3.0)
+        Format('nodes (%d)', [NZ]), pmsCircle, 3.0)
     else
       FPlotU.SetSeriesStyle(6, TColor($606060), 1.0, plsNone, '');
     for K := 0 to 5 do FPlotU.Series[K].Segments := True;
@@ -677,7 +822,7 @@ begin
     FPlotS.SetSeriesStyle(1, clBlack, 1.5, plsDash, 'finite differences');
     FPlotS.SetSeriesStyle(2, clBlue, 1.5, plsSolid, 'standard Galerkin', pmsSquare, 4.0);
     FPlotS.SetSeriesStyle(3, clGreen, 1.5, plsDot, 'uniform field, 2/separation');
-    FPlotS.SetSeriesStyle(4, clFuchsia, 1.5, plsSolid, 'FEM4, sparse (node charge/dx)',
+    FPlotS.SetSeriesStyle(4, clFuchsia, 1.5, plsSolid, 'FEM4, sparse (node charge/length)',
       pmsDiamond, 5.0);
     FPlotS.SetSeriesData(0, Cap.PlateX, Cap.SigmaTop);
     FPlotS.SetSeriesData(1, FD.PlateX, FD.SigmaTop);
@@ -685,6 +830,8 @@ begin
     FPlotS.SetSeriesData(3, SIdealX, SIdealY);
     FPlotS.SetSeriesData(4, Fem.PlateX, Fem.SigmaTop);
   finally
+    CurMesh := nil;
+    GM.Free;
     Model.Free;
   end;
 end;

@@ -2565,11 +2565,99 @@ packages. Compiled binaries and each demo's own `lib/` output are
     memory manager, and a hang in the GUI). "Show the elements" draws the
     diagonals. The finer-grid table is cached for each separation and
     element type.
+  - **gmsh unstructured mesh** (2026-12-11, third `--elem` choice,
+    `--elem=2`; `uweaklapgmsh.pas`, class `TGmshCapacitor`). Needs
+    `gmsh` on the PATH (4.12.1 here); without it the memo says so and
+    quadrilaterals are used.
+    - **Mesh**: a `.geo` written to the temporary folder (deleted
+      after): the box, the plates as lines embedded in the surface
+      (`Curve{5, 6} In Surface{1}`), sizes from two Distance/Threshold
+      fields - dx/16 at the four plate ends, dx/2 along the plates,
+      3 dx half a unit away, dx the chosen grid's step. Run by
+      `Sto_ShellExecute`, read by `TGmsh` in `MshFileVersion = 1`.
+      Physical curves 1 (walls), 2 (top plate), 3 (bottom plate) give
+      the fixed nodes from the line elements.
+    - **Solve**: `TFace_T3V1`, `TAssembly` with elimination,
+      `PardisoSolve`. Charge = reactions; sigma = reaction over the
+      half-lengths of the plate edges at the node.
+    - **Drawing**: contours triangle by triangle (`ContourMesh`); field
+      lines from the triangles' own constant gradients, found through a
+      bin search (`Locate`; the unit variable `CurMesh` switches
+      `FieldAt`), so they bend at element edges where the mesh is
+      coarse; "Show the elements"/"nodes" draw the mesh. The centre
+      line plot and the differences use the solution interpolated at
+      the grid's nodes (`SampleGrid`).
+    - **Results** (default plates, dx = 1/30): 3,212 nodes, 6,342
+      triangles, 2,986 unknowns, charge 8.3331 - 0.27 % above the
+      limit 8.311, against 1.1 % (quadrilaterals) and 1.9 %
+      (triangles) on the square grid with 3,419 unknowns. Meshing
+      179 ms, assembly 22 ms, solve 7 ms. Sizes halved: 11,836
+      unknowns 8.3193; 47,312 8.3143; in a console run 188,946 8.3128
+      and 755,538 8.3120 (meshing 38 s, solve 1.3 s).
+    - The finer-mesh table (two halvings) is cached for each
+      separation, element type and grid.
   - The form keeps the contour plot's x and y scales about equal by
     setting the right panel's width (`FormResize`).
   - `--grid=<0..2>`, `--test=<0..2>`, `--width=<0..4>`, `--sep=<0..2>`,
     `--snapshot=<prefix>` (`_potential.png`, `_centre.png`,
     `_charge.png`, prints the memo). Build with `--ws=gtk2`.
+- **`Helmholtz`** (added 2026-12-11; `uhelmmodel.pas` the numerics,
+  whose header has the derivation, `uhelmmain.pas` the form) — the
+  magnetic field of a pair of coaxial coils, 100 turns and 50 mm mean
+  diameter each, by FEM4 finite elements on a gmsh unstructured mesh,
+  solved by PARDISO. Needs `gmsh` on the PATH. Controls: separation
+  (5-100 mm, a button sets the Helmholtz 25 mm), current, the tolerance
+  that defines "uniform" (5, 1, 0.1, 0.01 %), mesh fineness, winding
+  cross-section (1, 2, 4 mm square).
+  - **Equation**: axisymmetric, unknown `u = A/r` (A the azimuthal
+    vector potential), so `div(r^3 grad u) = -mu0 J r^2` in the (r, z)
+    half-plane, `B_z = 2u + r u_r`, `B_r = -r u_z`. u tends to B_z/2 on
+    the axis and is smooth there, where the flux function r A goes as
+    r^2 and linear elements do badly. Each element is a `TFace_T3V1`
+    with `Conductivity` = the triangle's mean r^3 and
+    `SetSourceOnFace(mu0 J x mean r^2)` in the windings. The axis needs
+    no condition.
+  - **Domain** r <= 250 mm, |z| <= 250 mm; the outer boundary carries a
+    point dipole's u, `mu0 m/(4 pi rho^3)`.
+  - **Mesh**: each winding a square surface of its own (physical
+    surfaces 2, 3; air 1; outer curves 10). Size winding/4 at the
+    windings and radius/40 between the coils, times the fineness (2, 1,
+    0.5, 0.25), growing to 25 mm x fineness. **With the far size fixed
+    at 42 mm the centre field stuck 1.2 % low at every fineness**; the
+    far size has to scale too.
+  - **Field**: B in each triangle at its corners, area-averaged at the
+    nodes, linear between. Solved once for one ampere-turn; current and
+    tolerance don't re-solve.
+  - **Exact field** for comparison: filament loops in elliptic
+    integrals (`LoopField`, AGM), 4 x 4 Gauss points a winding
+    (`ExactField`); 60 x 60 filaments for the largest field
+    (`ExactMax`).
+  - **Uniform region**: `|B - B(centre)|/|B(centre)|` (vector
+    difference) on a 161 x 321 grid over r <= 25, |z| <= 25 mm; the
+    points under the tolerance connected to the centre. Length on the
+    axis, diameter, section area and volume are given, and its edge is
+    drawn in red on the section.
+  - **Results** (25 mm apart, 1 A, 2 mm winding, fine mesh: 20,877
+    nodes, 41,428 triangles; mesh 0.6 s, assembly 0.14 s, solve 0.07 s):
+    - centre 3.5950 mT against 3.5963 exact (-0.037 %; coarse -0.65 %,
+      normal -0.15 %, very fine -0.009 %); thin-coil formula 3.5967;
+    - uniform to 1 %: 15.94 mm long, 18.75 mm across, 263 mm2, 3.49 cm3
+      (exact the same to the grid step); to 0.1 %: 8.75 x 10.63 mm,
+      0.635 cm3; to 0.01 % (very fine mesh): 4.69 x 5.94 mm;
+    - largest field 19.74 mT exact, on a winding's inner face (37.3 for
+      a 1 mm winding, 10.9 for 4 mm). **The finite elements give 18.1,
+      8 % low** (14.3 coarse, 19.0 very fine): node averages where the
+      field changes fast. The memo gives both.
+    - 40 mm apart: centre 2.393 mT, axis maximum 2.904 at z = +-18 mm.
+  - Lines of force are contours of r A at levels that a uniform field of
+    the centre's strength would put at equal steps of r.
+  - FPC traps: public fields `Bz`/`Br` beside locals `BZ`/`BR` ("illegal
+    qualifier"), so `BzN`/`BrN`; a parameter `Caption` or `Checked` in a
+    form method is a duplicate identifier.
+  - `--sep=<mm>`, `--current=<A>`, `--tol=<0..3>`, `--mesh=<0..3>`,
+    `--winding=<0..2>`, `--noflux`, `--elements`, `--nodes`,
+    `--snapshot=<prefix>` (`_field.png`, `_axis.png`, `_uniform.png`,
+    prints the memo). Build with `--ws=gtk2`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus

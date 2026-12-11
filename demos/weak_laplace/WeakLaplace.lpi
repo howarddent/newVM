@@ -54,7 +54,7 @@
     </Target>
     <SearchPaths>
       <IncludeFiles Value="$(ProjOutDir)"/>
-      <OtherUnitFiles Value="../..;../../Graphs;../../Delphi OOFEM/FEM4/Development/Source/Algebra;../../Delphi OOFEM/FEM4/Development/Source/Assembly;../../Delphi OOFEM/FEM4/Development/Source/Elements;../../Delphi OOFEM/FEM4/Development/Source/System;../../Delphi OOFEM/FEM4/Development/Source/Imposer"/>
+      <OtherUnitFiles Value="../..;../../Graphs;../../Delphi OOFEM/FEM4/Development/Source/Algebra;../../Delphi OOFEM/FEM4/Development/Source/Assembly;../../Delphi OOFEM/FEM4/Development/Source/Elements;../../Delphi OOFEM/FEM4/Development/Source/System;../../Delphi OOFEM/FEM4/Development/Source/Imposer;../../Delphi OOFEM/FEM4/Development/Source/Mesh"/>
       <UnitOutputDirectory Value="lib/$(TargetCPU)-$(TargetOS)"/>
     </SearchPaths>
     <Parsing>
