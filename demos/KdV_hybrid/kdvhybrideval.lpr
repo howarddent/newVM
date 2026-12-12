@@ -71,7 +71,7 @@ begin
   FormatSettings.DecimalSeparator := '.';
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   P.N := Round(Opt('n', 128)); P.L := Opt('l', 20);
-  P.A1 := 2; P.A2 := 0.5; P.X1 := -12; P.X2 := -5;
+  P.A1 := 2; P.A2 := 0.5; P.X1 := -12; P.X2 := -5; P.Alpha := 0;
   T := Opt('t', 5.5);
   MU := Round(Opt('mu', 2 * P.N + 1));
   M := TKdVModel.Create(P);

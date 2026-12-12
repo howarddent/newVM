@@ -1,0 +1,13 @@
+object fmBenneyHybrid: TfmBenneyHybrid
+  Left = 200
+  Height = 760
+  Top = 120
+  Width = 1280
+  Caption = 'Benney equation - mapped Chebyshev grid and Fourier continuation (newVM)'
+  ClientHeight = 760
+  ClientWidth = 1280
+  OnCloseQuery = FormCloseQuery
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  Position = poScreenCenter
+end

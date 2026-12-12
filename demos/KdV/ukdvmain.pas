@@ -125,6 +125,7 @@ type
     FSnapshot: string;
     FLastFlag: TErrFlags;
     FSteps: Integer;
+    seAlpha: TFloatSpinEdit;
     function ParamsFromForm: TKdVParams;
     function Display(const U: TVMobj): TVMobj;
     function ExactDisplay(t: Double): TVMobj;
@@ -148,7 +149,7 @@ implementation
 {$R *.lfm}
 
 const
-  Tolerance = 1e-4;      // the spatial error (~1e-3 at N = 128) dominates
+  Tolerance = 1e-5;      // near the mapped grid's spatial error (1.5e-5 at N = 128)
   FirstStep = 1e-4;
   MinStep = 0.0;
   DisplayPoints = 401;
@@ -230,6 +231,22 @@ begin
   FStack.UseFrequencyAxis := True;    // label X in x, not grid index
   FStack.NewestAtBack := True;        // t = 0 in front (the default anyway)
   FStack.ClearStack;                  // drop the component's demo data
+  with TLabel.Create(Self) do
+  begin
+    Parent := pnlControls;
+    SetBounds(1012, 12, 40, 15);
+    Caption := 'alpha:';
+  end;
+  seAlpha := TFloatSpinEdit.Create(Self);
+  seAlpha.Parent := pnlControls;
+  seAlpha.SetBounds(1056, 8, 84, 23);
+  seAlpha.DecimalPlaces := 5;
+  seAlpha.Increment := 0.001;
+  seAlpha.MinValue := 0;
+  seAlpha.MaxValue := 0.99999;
+  seAlpha.Value := StrToFloatDef(Application.GetOptionValue('alpha'), 0.999);
+  seAlpha.Hint := 'Kosloff-Tal-Ezer mapping: 0 = Chebyshev points, towards 1 = evenly spaced';
+  seAlpha.ShowHint := True;
   SetupStack;
   WriteInfo(False);
 
@@ -267,6 +284,7 @@ begin
   Result.A2 := seA2.Value;
   Result.X1 := seX1.Value;
   Result.X2 := seX2.Value;
+  Result.Alpha := seAlpha.Value;
 end;
 
 procedure TfmKdV.SetupStack;
@@ -290,6 +308,7 @@ begin
   seN.Enabled := not Running;
   seTime.Enabled := not Running;
   seSlices.Enabled := not Running;
+  seAlpha.Enabled := not Running;
 end;
 
 procedure TfmKdV.btnRunClick(Sender: TObject);
@@ -480,13 +499,24 @@ begin
     memInfo.Lines.Add('initial: exact 2-soliton solution, t = 0');
     memInfo.Lines.Add('');
     memInfo.Lines.Add(Format('Chebyshev grid, order N = %d,', [P.N]));
-    memInfo.Lines.Add(Format('  x = %.3g cos(pi j/N) on -%.3g .. %.3g', [P.L, P.L, P.L]));
+    if P.Alpha > 0 then
+    begin
+      memInfo.Lines.Add('  mapped (Kosloff & Tal-Ezer):');
+      memInfo.Lines.Add(Format('  x = %.3g asin(a xi)/asin(a), a = %.5g,', [P.L, P.Alpha]));
+      memInfo.Lines.Add('  xi = cos(pi j/N)');
+    end
+    else
+      memInfo.Lines.Add(Format('  x = %.3g cos(pi j/N) on -%.3g .. %.3g', [P.L, P.L, P.L]));
     memInfo.Lines.Add('  u = (1-x)^2 (1+x) q(x): u(-L) = u(L)');
     memInfo.Lines.Add('  = u_x(L) = 0 built into the basis');
     memInfo.Lines.Add('  barycentric derivatives and display');
-    memInfo.Lines.Add(Format('  centre spacing %.3g, soliton 1 width %.3g',
-      [P.L * Sin(Pi / P.N), 4 / k1]));
-    memInfo.Lines.Add('Kaps-Rentrop, tol 1e-4, analytic Jacobian');
+    if P.Alpha > 0 then
+      memInfo.Lines.Add(Format('  centre spacing %.3g, soliton 1 width %.3g',
+        [P.L * P.Alpha * Pi / (P.N * ArcSin(P.Alpha)), 4 / k1]))
+    else
+      memInfo.Lines.Add(Format('  centre spacing %.3g, soliton 1 width %.3g',
+        [P.L * Sin(Pi / P.N), 4 / k1]));
+    memInfo.Lines.Add('Kaps-Rentrop, tol 1e-5, analytic Jacobian');
     memInfo.Lines.Add(Format('run to t = %.4g in %d slices', [seTime.Value, seSlices.Value]));
     memInfo.Lines.Add('');
     if Running then

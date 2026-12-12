@@ -3278,6 +3278,15 @@ packages. Compiled binaries and each demo's own `lib/` output are
     duplicate identifier, and `U_{N-1}` inside a `{ }` header comment
     opens a nested comment. `--snapshot=<prefix>` and `--n=<N>` work as
     in Benney (on Windows the snapshot's GL area is blank).
+  - **Mapped grid by default** (2026-12-12): `TKdVParams.Alpha`, the
+    Kosloff & Tal-Ezer mapping x = L asin(alpha xi)/asin(alpha), with
+    an `alpha` box on the form (default 0.999, `--alpha`; 0 is the
+    plain Chebyshev grid, whose results are unchanged). The model's
+    matrices and `InterpMatrix` follow it. The tolerance went from
+    1e-4 to 1e-5, since the space error no longer dominates. Default
+    run: error 3.9e-5 against 0.0042 before, 362 steps against 236.
+    Anything else that fills a `TKdVParams` must set `Alpha`
+    (`KdV_hybrid` sets 0 and maps through its own `ukdvkte`).
 - **`KdV_hybrid`** (added 2026-12-12) — split time stepping for `KdV`'s
   Chebyshev model, tried as an alternative to the implicit Kaps-Rentrop.
   `ukdvhybrid.pas` (`TKdVHybrid`; its header has the method) and the
@@ -3380,6 +3389,53 @@ packages. Compiled binaries and each demo's own `lib/` output are
       mapped grid: N = 160, dt 0.00125, 7.2e-7 in 531.
     - Kaps-Rentrop at tolerance 1e-7 fails (too many steps in
       `OdeInt`) on every grid, mapped or not.
+- **`Benney_hybrid`** (added 2026-12-12) — `Benney`'s 1-D equation on
+  a **non-periodic** domain (h = 1, h_x = 0 at both ends), with the
+  two methods that did best for KdV: the Kosloff & Tal-Ezer mapped
+  Chebyshev grid and Fourier continuation. `ubenneygrid.pas`
+  (`TBenneyGrid`, `TBenneyWave`; its header has the formulas), console
+  `benneyeval.lpr` (build line in its header; results in
+  `out/eval.txt`), window `BenneyHybrid.lpi` (`ubenneyhybridmain.pas`,
+  every control made in code). numpy prototypes in `prototype/`.
+  - **Grids**: unknown v = h - 1. Chebyshev: v = (1 - xi^2)^2 q(xi) on
+    the N - 1 interior points, mapped or not (the chain rule to the
+    fourth derivative). Fourier continuation: N + 1 even points,
+    `KdV_hybrid`'s `fcgram.inc`, end values `v[1] = v[2]/4`,
+    `v[N-1] = v[N-2]/4`. Each grid is four matrices `M[1..4]`, so the
+    right-hand side, analytic Jacobian and steppers (Kaps-Rentrop,
+    explicit RK4, Lawson RK4 through `ukdvhybrid.ExpM`) are shared.
+  - **Test**: `Benney`'s solitary wave at Re 4 (height 0.038, speed
+    1.0243), from x = -60 on -100 .. 100 to t = 30, against the wave
+    moved on by c t (`TBenneyWave`: found on the periodic grid,
+    evaluated by its Fourier series).
+  - **Largest eigenvalue** of the linearised operator: Chebyshev
+    N = 128 2.4e4, 192 6.1e5, 256 6.1e6; mapped N = 256 1.1e4
+    (alpha 0.99), 148 (0.999); continuation 4.1 / 8.5 / 21.9 at 257 /
+    385 / 513 points. On an even grid the equation is hardly stiff.
+  - **Space error** (any stepper at its floor): Chebyshev N = 128
+    3.2e-2, 192 1.0e-2; mapped 0.999 N = 256 9.0e-4, 384 1.0e-5;
+    continuation 257 8.1e-4, 385 7.4e-6, 513 4.5e-7.
+  - **Time** (ms, to the space error; MKL 64 threads): continuation
+    513 points: explicit RK4 1182 steps 579, Lawson dt 0.2 153,
+    Kaps-Rentrop tol 1e-6 4331. Mapped N = 384: Lawson dt 0.2 291,
+    Kaps-Rentrop 2376, explicit 50,000. So Lawson on either grid is
+    10-30 times quicker than the implicit step, and continuation with
+    plain explicit RK4 already beats it.
+  - **alpha too near 1 is unstable**: 0.9999 at N = 256 gives the
+    operator an eigenvalue of +1.8 (the mapping's singularity is too
+    close to resolve); stable again at N = 384. 0.999 is the default.
+  - Kaps-Rentrop cannot go past tolerance 1e-8 usefully, and needs the
+    run cut into parts (`OdeInt` allows 1000 steps a call).
+  - **Window**: Re, start (solitary wave with the exact overlay and
+    error, or `Benney`'s Gaussian bump), half length, N, alpha, grid,
+    stepper, dt. Defaults: mapped grid, N = 384, Lawson, dt 0.1, t = 60:
+    error 1.3e-5 in 1.5 s; Kaps-Rentrop the same in 7 s; continuation
+    513 points explicit 3.3e-5 in 1.3 s; plain Chebyshev N = 192 0.018.
+    `--grid=<0..2>`, `--stepper=<0..2>`, `--n`, `--alpha`, `--dt`,
+    `--start=<0|1>`, `--re`, `--amp`, `--ax`, `--time`,
+    `--snapshot=<prefix>`. Build with `--ws=gtk2`.
+  - FPC: a local `m` beside the public field `M` is a duplicate
+    identifier; a form field cannot be a `for` counter.
 - **`Burgers`** (added 2026-10-19) — shock formation in the inviscid
   Burgers equation `u_t + (u^2/2)_x = 0` on a periodic domain, by finite
   volumes, as a `TVMPlotStack` waterfall like `KdV` (t = 0 in front).

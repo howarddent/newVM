@@ -85,6 +85,17 @@ unit ukdvmodel;
      N = 64 and below fail. A larger domain needs proportionally more: N =
      384 on -40 .. 40 gives 1.7e-5.
 
+     MAPPING (Kosloff & Tal-Ezer 1993; Params.Alpha, 0 = none): the
+     points are x_j = L asin(alpha xi_j)/asin(alpha), xi_j = cos(pi j/N),
+     which tend to evenly spaced ones as alpha -> 1. u is still s q in
+     xi, with the same boundary conditions, and the x derivatives come
+     from the xi ones by the chain rule. It takes points from the ends,
+     where nothing happens, to the middle: at alpha = 0.999, N = 128
+     tracks the exact solution to 1.5e-5 where the plain grid gives
+     2.5e-3 and needs N = 192 for as much, and M3's largest eigenvalue
+     falls from 1e7 to 5e3. See demos/KdV_hybrid (ukdvkte.pas has the
+     formulas) for the comparison.
+
      TIME STEPPING: Kaps-Rentrop (demos/Benney's ukapsrentrop), with the
      analytic Jacobian -6 (diag(u) M1 + diag(u_x)) - M3. M3's eigenvalues
      run to ~N^6/L^3, so an implicit method is a must. The error scale has
@@ -107,6 +118,7 @@ type
     L: Double;           // x runs from -L to L
     A1, A2: Double;      // soliton heights
     X1, X2: Double;      // and where their crests start
+    Alpha: Double;       // Kosloff-Tal-Ezer mapping, 0 = none (see the header)
   end;
 
   TKdVModel = class
@@ -175,9 +187,13 @@ begin
   if not IsInfinite(FLogA) then
     if FP.X2 > FP.X1 then FXF2 := FP.X2 + FLogA / FK2
     else FXF1 := FP.X1 + FLogA / FK1;
+  FP.Alpha := EnsureRange(FP.Alpha, 0, 0.999999);
   FX := TVMobj.Create(FP.N - 1, 1);
   for j := 1 to FP.N - 1 do
-    FX[j - 1, 0] := FP.L * Cos(Pi * j / FP.N);
+    if FP.Alpha > 0 then
+      FX[j - 1, 0] := FP.L * ArcSin(FP.Alpha * Cos(Pi * j / FP.N)) / ArcSin(FP.Alpha)
+    else
+      FX[j - 1, 0] := FP.L * Cos(Pi * j / FP.N);
   BuildMatrices;
 end;
 
@@ -185,9 +201,9 @@ procedure TKdVModel.BuildMatrices;
 var
   n, i, j: Integer;
   xi, w, s, s1, s2: array of Double;
-  Dq, Dq2, Dq3, B: TVMobj;
+  Dq, Dq2, Dq3, B, A2: TVMobj;
   DP, D2P, D3P, BP: PDouble;
-  L3: Double;
+  L3, a, r, g1, g2, g3, a1, a3: Double;
 begin
   n := FP.N - 1;
   SetLength(xi, n); SetLength(w, n);
@@ -244,6 +260,39 @@ begin
       BP[i * n + j] := BP[i * n + j] / (s[j] * L3);
     end;
   FM3 := B;
+
+  if FP.Alpha > 0 then
+  begin
+    // the mapping: x = L g(xi). FM1 and FM3 so far are the xi
+    // derivatives over L and L^3; with the second one, A2, the chain
+    // rule gives the x derivatives (g1, g2, g3 = g', g'', g''')
+    a := ArcSin(FP.Alpha);
+    A2 := TVMobj.Create(n, n);
+    for i := 0 to n - 1 do
+      for j := 0 to n - 1 do
+      begin
+        A2.DataPtr[i * n + j] := 2 * s1[i] * DP[i * n + j] + s[i] * D2P[i * n + j];
+        if i = j then A2.DataPtr[i * n + j] := A2.DataPtr[i * n + j] + s2[i];
+        A2.DataPtr[i * n + j] := A2.DataPtr[i * n + j] / s[j];
+      end;
+    BP := FM3.DataPtr;
+    for i := 0 to n - 1 do
+    begin
+      r := 1 - Sqr(FP.Alpha * xi[i]);
+      g1 := FP.Alpha / (a * Sqrt(r));
+      g2 := IntPower(FP.Alpha, 3) * xi[i] / (a * Power(r, 1.5));
+      g3 := IntPower(FP.Alpha, 3) * (1 + 2 * Sqr(FP.Alpha * xi[i])) / (a * Power(r, 2.5));
+      for j := 0 to n - 1 do
+      begin
+        // a1, a3: the xi derivatives (undo the 1/L, 1/L^3)
+        a1 := FM1.DataPtr[i * n + j] * FP.L;
+        a3 := BP[i * n + j] * L3;
+        FM1.DataPtr[i * n + j] := a1 / (g1 * FP.L);
+        BP[i * n + j] := (a3 / IntPower(g1, 3) - 3 * g2 / IntPower(g1, 4) * A2.DataPtr[i * n + j]
+          + (3 * Sqr(g2) / IntPower(g1, 5) - g3 / IntPower(g1, 4)) * a1) / L3;
+      end;
+    end;
+  end;
 end;
 
 function TKdVModel.ExactAt(x, t: Double): Double;
@@ -326,6 +375,8 @@ begin
   for r := 0 to M - 1 do
   begin
     z := -1 + 2 * r / (M - 1);
+    // the xi of this x under the mapping
+    if FP.Alpha > 0 then z := Sin(z * ArcSin(FP.Alpha)) / FP.Alpha;
     if (r = 0) or (r = M - 1) then Continue;   // u = 0 at both ends
     sz := Sqr(1 - z) * (1 + z);
     // a display point on an interior node takes that node's value

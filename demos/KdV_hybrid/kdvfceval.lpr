@@ -75,7 +75,7 @@ begin
   FormatSettings.DecimalSeparator := '.';
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   P.N := 16; P.L := Opt('l', 20);
-  P.A1 := 2; P.A2 := 0.5; P.X1 := -12; P.X2 := -5;
+  P.A1 := 2; P.A2 := 0.5; P.X1 := -12; P.X2 := -5; P.Alpha := 0;
   T := Opt('t', 5.5);
   M := TKdVModel.Create(P);
   Writeln(Format('Fourier continuation, equispaced grid on -%g .. %g, to t = %g', [P.L, P.L, T]));

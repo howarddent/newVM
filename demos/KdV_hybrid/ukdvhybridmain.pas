@@ -485,6 +485,7 @@ begin
   Result.A2 := seA2.Value;
   Result.X1 := seX1.Value;
   Result.X2 := seX2.Value;
+  Result.Alpha := 0;       // the mapped methods use ukdvkte
 end;
 
 procedure TfmKdV.MethodChange(Sender: TObject);
