@@ -20,7 +20,7 @@ program benneyeval;
 {$I ../../newVMConfig.inc}
 
 uses
-  SysUtils, Math, cblas, newVM, ubenneymodel, ubenneygrid, ukapsrentrop;
+  SysUtils, Math, cblas, newVM, ubenneymodel, ubenneygrid, newVMode;
 
 function Opt(const Name: string; Def: Double): Double;
 var
@@ -63,11 +63,13 @@ const
   Dts: array[0..2] of Double = (0.2, 0.1, 0.05);
   Tols: array[0..2] of Double = (1e-4, 1e-6, 1e-8);
 var
+  KROpt: TODEOptions;
+  KRSt: TODEStats;
   G: TBenneyGrid;
   v: TVMobj;
   rho, dt, t0, hn: Double;
   ns, i, j, k: Integer;
-  Flag: TErrFlags;
+  Flag: TODEStatus;
 begin
   P.N := N;
   G := TBenneyGrid.Create(P, Kind, Alpha);
@@ -106,14 +108,17 @@ begin
   for j := 0 to High(Tols) do
   begin
     v := W.OnGrid(G.X, X0); G.FixBC(v); G.Calls := 0; t0 := Secs;
-    Flag := OK;
+    Flag := odeOK;
     // in ten parts: OdeInt allows 1000 steps a call
     hn := 0.01;
     for k := 1 to 10 do
-      if Flag = OK then
-        Flag := OdeInt(v, T * (k - 1) / 10, T * k / 10, Tols[j], hn, 1e-12, @G.Derivs, @G.Jacobn, nil, hn, W.Height);
+      if Flag = odeOK then
+        KROpt := ODEOptions(Tols[j], Tols[j] * W.Height);
+        KROpt.FirstStep := hn; KROpt.MinStep := 1e-12; KROpt.OnStep := nil;
+        Flag := Rosenbrock(@G.Derivs, @G.Jacobn, v, T * (k - 1) / 10, T * k / 10, KROpt, KRSt);
+        hn := KRSt.NextStep;
     G.FixBC(v);
-    if Flag = OK then
+    if Flag = odeOK then
       Writeln(Format('  Kaps-Rentrop   tol %.0e  %7d rhs     error %.2e   %6.0f ms', [Tols[j], G.Calls, ErrOf(G, v), (Secs - t0) * 1000]))
     else
       Writeln(Format('  Kaps-Rentrop   tol %.0e  failed', [Tols[j]]));

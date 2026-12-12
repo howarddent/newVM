@@ -120,7 +120,7 @@ type
     X: TVMobj;                 // (N,1) grid
     constructor Create(const P: TBenneyParams);
     function InitialProfile: TVMobj;
-    // the TDerivs/TJacobn of ukapsrentrop
+    // the TODEFunc/TODEJacobian of newVMode
     function Derivs(t: Double; const y: TVMobj): TVMobj;
     procedure Jacobn(t: Double; const y: TVMobj; out dfdx, dfdy: TVMobj);
     // the flux F(h) at the given Reynolds number - see SOLITARY WAVES

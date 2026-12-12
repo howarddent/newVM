@@ -16,7 +16,7 @@ unit ubenneymain;
 
      Main form for the Benney demo: numerical solution of the 1-D Benney
      equation for a liquid film on an inclined plane (see ubenneymodel),
-     integrated with the Kaps-Rentrop stiff solver (see ukapsrentrop),
+     integrated with the Kaps-Rentrop stiff solver (newVMode's Rosenbrock),
      drawn as a waterfall on a TVMPlotStack - one ribbon per output time,
      t = 0 at the front and each later time one step further back
      (TVMPlotStack.NewestAtBack), so travelling waves show as diagonal ridges
@@ -74,7 +74,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, ExtCtrls,
   StdCtrls, ComCtrls, Spin,
-  newVM, uVMPlotStack, ukapsrentrop, ubenneymodel;
+  newVM, uVMPlotStack, newVMode, ubenneymodel;
 
 type
   TfmBenney = class;
@@ -95,13 +95,13 @@ type
     FLastReport: QWord;
     procedure SWProgress(const S: string);
     procedure PostStatus;
-    procedure Step(x: Double; var Stop: Boolean);
+    procedure Step(x: Double; const y: TVMobj; var Stop: Boolean);
     procedure PostProfile;
     procedure PostProgress;
   protected
     procedure Execute; override;
   public
-    Flag: TErrFlags;
+    Flag: TODEStatus;
     // the solitary wave, when starting from one
     SolOK: Boolean;
     SolH: TVMobj;
@@ -159,7 +159,7 @@ type
     FReplayIndex: Integer;
     FStartTick: QWord;
     FSnapshot: string;
-    FLastFlag: TErrFlags;          // how the last run ended
+    FLastFlag: TODEStatus;          // how the last run ended
     FStatusText: string;           // progress line while running
     // the solitary wave of the last run, if it started from one
     FSolValid: Boolean;
@@ -220,7 +220,7 @@ begin
   inherited Create(True);
 end;
 
-procedure TBenneyThread.Step(x: Double; var Stop: Boolean);
+procedure TBenneyThread.Step(x: Double; const y: TVMobj; var Stop: Boolean);
 begin
   Inc(FSteps);
   FTime := x;
@@ -257,11 +257,13 @@ end;
 
 procedure TBenneyThread.Execute;
 var
+  KROpt: TODEOptions;
+  KRSt: TODEStats;
   y: TVMobj;
   k: Integer;
   h, t0, t1: Double;
 begin
-  Flag := OK;
+  Flag := odeOK;
   if FSolitary then
   begin
     FStatus := 'solving for the solitary wave...';
@@ -282,14 +284,16 @@ begin
   FTime := 0;
   Synchronize(@PostProfile);
   h := FirstStep;
-  Flag := OK;
+  Flag := odeOK;
   for k := 1 to FSlices do
   begin
     t0 := FTotalTime * (k - 1) / FSlices;
     t1 := FTotalTime * k / FSlices;
-    Flag := OdeInt(y, t0, t1, Tolerance, h, MinStep,
-      @FModel.Derivs, @FModel.Jacobn, @Step, h);
-    if Flag <> OK then Break;
+    KROpt := ODEOptions(Tolerance, Tolerance * 1e-30);
+    KROpt.FirstStep := h; KROpt.MinStep := MinStep; KROpt.OnStep := @Step;
+    Flag := Rosenbrock(@FModel.Derivs, @FModel.Jacobn, y, t0, t1, KROpt, KRSt);
+    h := KRSt.NextStep;
+    if Flag <> odeOK then Break;
     FProfile := CopyObj(y);
     FTime := t1;
     Synchronize(@PostProfile);
@@ -615,8 +619,8 @@ begin
     else if Assigned(FModel) and (Length(FProfiles) > 0) then
     begin
       case FLastFlag of
-        OK: memInfo.Lines.Add(Format('Done to t = %.4g: %d steps,', [FTimes[High(FTimes)], Steps]));
-        Abandoned: memInfo.Lines.Add(Format('Stopped at t = %.4g: %d steps,', [FTimes[High(FTimes)], Steps]));
+        odeOK: memInfo.Lines.Add(Format('Done to t = %.4g: %d steps,', [FTimes[High(FTimes)], Steps]));
+        odeStopped: memInfo.Lines.Add(Format('Stopped at t = %.4g: %d steps,', [FTimes[High(FTimes)], Steps]));
       else
         begin
           // the step size collapsed: at strong instability the Benney

@@ -19,7 +19,7 @@ program kdvhybrideval;
 {$I ../../newVMConfig.inc}
 
 uses
-  SysUtils, Math, cblas, newVM, ukdvmodel, ukdvhybrid, ukapsrentrop, hirestimer;
+  SysUtils, Math, cblas, newVM, ukdvmodel, ukdvhybrid, newVMode, hirestimer;
 
 function Opt(const Name: string; Def: Double): Double;
 var
@@ -53,6 +53,8 @@ begin
 end;
 
 var
+  KROpt: TODEOptions;
+  KRSt: TODEStats;
   P: TKdVParams;
   M: TKdVModel;
   H: TKdVHybrid;
@@ -60,7 +62,7 @@ var
   T, dt, t0, el, hn, eps: Double;
   ns, MU, i: Integer;
   me: TKdVMethod;
-  Flag: TErrFlags;
+  Flag: TODEStatus;
 const
   Dts: array[0..5] of Double = (0.04, 0.02, 0.01, 0.005, 0.0025, 0.00125);
   Eps_: array[0..4] of Double = (1e-3, 1e-4, 1e-5, 1e-6, 1e-7);
@@ -77,7 +79,7 @@ begin
   M := TKdVModel.Create(P);
   Writeln(Format('N = %d, L = %g, to t = %g; uniform grid %d points', [P.N, P.L, T, MU or 1]));
   Writeln(Format('Largest |M3| column sum %.3g: explicit RK4 on everything would need dt < about %.2g, %.3g steps',
-    [Norm1(M.M3), 2.8 / Norm1(M.M3) * 10, T * Norm1(M.M3) / 28]));
+    [MatNorm1(M.M3), 2.8 / MatNorm1(M.M3) * 10, T * MatNorm1(M.M3) / 28]));
   Writeln;
   Writeln('Kaps-Rentrop (implicit, adaptive; demos/KdV''s method)');
   Writeln('  tolerance    steps   right-hand sides   error      ms');
@@ -86,9 +88,12 @@ begin
     eps := Eps_[i];
     u := M.InitialProfile;
     t0 := Seconds;
-    Flag := OdeInt(u, 0, T, eps, 0.01, 1e-12, @M.Derivs, @M.Jacobn, nil, hn, 2.0);
+    KROpt := ODEOptions(eps, eps * 2.0);
+    KROpt.FirstStep := 0.01; KROpt.MinStep := 1e-12; KROpt.OnStep := nil;
+    Flag := Rosenbrock(@M.Derivs, @M.Jacobn, u, 0, T, KROpt, KRSt);
+    hn := KRSt.NextStep;
     el := Seconds - t0;
-    if Flag = OK then
+    if Flag = odeOK then
       Writeln(Format('  %8.0e   %6s   %8d         %9.2e  %7.0f', [eps, '-', M.Calls, MaxErr(M, u, T), el * 1000]))
     else
       Writeln(Format('  %8.0e   failed', [eps]));

@@ -55,7 +55,7 @@ unit ukdvfc;
 interface
 
 uses
-  SysUtils, Math, oneapi, newVM, newVMComplex, ukdvmodel, ukdvhybrid;
+  SysUtils, Math, oneapi, newVM, newVMComplex, newVMode, ukdvmodel;
 
 type
   TKdVFCMethod = (kfExplicit, kfLawson);
@@ -69,18 +69,19 @@ type
     FMethod: TKdVFCMethod;
     FX: TVMobj;
     FK: array of Double;
-    FE: TVMobj;            // exp(-dt/2 D3), Lawson
+    FLawson: TLawsonRK4;   // newVMode's, with L = -D3
     procedure BC(var u: TVMobj);
     function Spectrum(const u: TVMobj): TVMobjZ;
     function DerivOf(const Z: TVMobjZ; Order: Integer): TVMobj;
-    function Full(const u: TVMobj): TVMobj;
-    function NonLin(const u: TVMobj): TVMobj;
+    function Full(t: Double; const u: TVMobj): TVMobj;
+    function NonLin(t: Double; const u: TVMobj): TVMobj;
   public
     FFTs, MatVecs: Integer;
     SetupMs: Double;
     // N equispaced points on the model's -L .. L. For kfExplicit a Dt
     // above the stability limit is cut to it.
     constructor Create(AModel: TKdVModel; AN: Integer; AMethod: TKdVFCMethod; ADt: Double);
+    destructor Destroy; override;
     function Initial: TVMobj;
     function Exact(t: Double): TVMobj;
     function Deriv(const u: TVMobj; Order: Integer): TVMobj;
@@ -127,10 +128,16 @@ begin
       r.DataPtr[0] := 0; r.DataPtr[FN - 1] := 0; r.DataPtr[FN - 2] := 0;
       for i := 0 to FN - 1 do D3.DataPtr[i * FN + j] := r.DataPtr[i];
     end;
-    FE := ExpM(D3 * (-0.5 * FDt));
+    FLawson := TLawsonRK4.Create(D3 * (-1.0), @NonLin, FDt);
     FFTs := 0;
   end;
   SetupMs := GetTickCount64 - t0;
+end;
+
+destructor TKdVFC.Destroy;
+begin
+  FLawson.Free;
+  inherited Destroy;
 end;
 
 function TKdVFC.MaxExplicitDt: Double;
@@ -208,7 +215,7 @@ begin
   Result := DerivOf(Spectrum(u), Order);
 end;
 
-function TKdVFC.Full(const u: TVMobj): TVMobj;
+function TKdVFC.Full(t: Double; const u: TVMobj): TVMobj;
 var
   v, d1, d3: TVMobj;
   Z: TVMobjZ;
@@ -224,7 +231,7 @@ begin
     Result.DataPtr[i] := -6 * v.DataPtr[i] * d1.DataPtr[i] - d3.DataPtr[i];
 end;
 
-function TKdVFC.NonLin(const u: TVMobj): TVMobj;
+function TKdVFC.NonLin(t: Double; const u: TVMobj): TVMobj;
 var
   v, d1: TVMobj;
   i: Integer;
@@ -239,25 +246,15 @@ end;
 
 procedure TKdVFC.Step(var u: TVMobj);
 var
-  a, b, c, d, Eu: TVMobj;
+  t: Double;
 begin
+  t := 0;
   if FMethod = kfExplicit then
-  begin
-    a := Full(u);
-    b := Full(u + a * (0.5 * FDt));
-    c := Full(u + b * (0.5 * FDt));
-    d := Full(u + c * FDt);
-    u := u + (a + (b + c) * 2.0 + d) * (FDt / 6);
-  end
+    RK4Step(@Full, t, u, FDt)
   else
   begin
     Inc(MatVecs, 5);
-    Eu := MatMult(FE, u);
-    a := NonLin(u);
-    b := NonLin(MatMult(FE, u + a * (0.5 * FDt)));
-    c := NonLin(Eu + b * (0.5 * FDt));
-    d := NonLin(MatMult(FE, Eu + c * FDt));
-    u := MatMult(FE, Eu + MatMult(FE, a) * (FDt / 6) + (b + c) * (FDt / 3)) + d * (FDt / 6);
+    FLawson.Step(t, u);
   end;
   BC(u);
 end;

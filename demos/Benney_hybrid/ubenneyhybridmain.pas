@@ -30,7 +30,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, StdCtrls,
   ExtCtrls, ComCtrls, Spin,
-  newVM, uVMPlotStack, ukapsrentrop, ubenneymodel, ubenneygrid;
+  newVM, uVMPlotStack, newVMode, ubenneymodel, ubenneygrid;
 
 type
   TfmBenneyHybrid = class;
@@ -45,13 +45,13 @@ type
     FProfile: TVMobj;
     FTime: Double;
     FLastReport: QWord;
-    procedure KRStep(x: Double; var Stop: Boolean);
+    procedure KRStep(x: Double; const y: TVMobj; var Stop: Boolean);
     procedure PostProfile;
     procedure PostProgress;
   protected
     procedure Execute; override;
   public
-    Flag: TErrFlags;
+    Flag: TODEStatus;
     Steps: Integer;
     DtUsed: Double;
     Note: string;
@@ -86,7 +86,7 @@ type
     FStartTick: QWord;
     FElapsed, FDtUsed, FX0, FRho: Double;
     FSolitary: Boolean;
-    FLastFlag: TErrFlags;
+    FLastFlag: TODEStatus;
     FNote, FSnapshot: string;
     function AddLabel(const ACaption: string; ALeft, ATop: Integer): TLabel;
     function AddFloat(ALeft, ATop, AWidth: Integer; AMin, AMax, AValue, AInc: Double;
@@ -137,7 +137,7 @@ begin
   inherited Create(True);
 end;
 
-procedure TBenneyThread.KRStep(x: Double; var Stop: Boolean);
+procedure TBenneyThread.KRStep(x: Double; const y: TVMobj; var Stop: Boolean);
 begin
   Inc(Steps);
   FTime := x;
@@ -161,13 +161,15 @@ end;
 
 procedure TBenneyThread.Execute;
 var
+  KROpt: TODEOptions;
+  KRSt: TODEStats;
   v: TVMobj;
   k, i, nper: Integer;
   h, t0, t1, Floor, Big, dt: Double;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   v := FV0;
-  Flag := OK;
+  Flag := odeOK;
   Floor := 0;
   for i := 0 to v.Rows - 1 do Floor := Max(Floor, Abs(v.DataPtr[i]));
   if Floor = 0 then Floor := 1;
@@ -182,7 +184,7 @@ begin
     begin
       Note := Format('explicit RK4 would need %d steps of %.2g: not run',
         [Int64(nper) * FSlices, DtUsed]);
-      Flag := TooManySteps;
+      Flag := odeTooManySteps;
       Exit;
     end;
     if FStepper = 2 then FGrid.PrepareLawson(DtUsed);
@@ -194,9 +196,12 @@ begin
     t1 := FTotalTime * k / FSlices;
     if FStepper = 0 then
     begin
-      Flag := OdeInt(v, t0, t1, KRTolerance, h, 0, @FGrid.Derivs, @FGrid.Jacobn, @KRStep, h, Floor);
+      KROpt := ODEOptions(KRTolerance, KRTolerance * Floor);
+      KROpt.FirstStep := h; KROpt.MinStep := 0; KROpt.OnStep := @KRStep;
+      Flag := Rosenbrock(@FGrid.Derivs, @FGrid.Jacobn, v, t0, t1, KROpt, KRSt);
+      h := KRSt.NextStep;
       FGrid.FixBC(v);
-      if Flag <> OK then Break;
+      if Flag <> odeOK then Break;
     end
     else
     begin
@@ -216,14 +221,14 @@ begin
           Synchronize(@PostProgress);
         end;
       end;
-      if Terminated then begin Flag := Abandoned; Break; end;
+      if Terminated then begin Flag := odeStopped; Break; end;
       Big := 0;
       for i := 0 to v.Rows - 1 do
         if IsNan(v.DataPtr[i]) then Big := Infinity else Big := Max(Big, Abs(v.DataPtr[i]));
       if Big > 10 then
       begin
         Note := 'the solution blew up';
-        Flag := TooShortStep;
+        Flag := odeStepTooSmall;
         Break;
       end;
     end;
@@ -685,8 +690,8 @@ begin
     begin
       t := FTimes[High(FTimes)];
       case FLastFlag of
-        OK: L.Add(Format('Done to t = %.4g: %d steps, %.2f s', [t, FSteps, FElapsed]));
-        Abandoned: L.Add(Format('Stopped at t = %.4g: %d steps', [t, FSteps]));
+        odeOK: L.Add(Format('Done to t = %.4g: %d steps, %.2f s', [t, FSteps, FElapsed]));
+        odeStopped: L.Add(Format('Stopped at t = %.4g: %d steps', [t, FSteps]));
       else
         L.Add(Format('FAILED after t = %.4g', [t]));
       end;

@@ -49,7 +49,7 @@ unit ukdvkte;
 
      Time stepping: explicit RK4 at 0.9 of its stability limit (found
      from the eigenvalues of the linearised operator, EigDecompose),
-     Lawson's integrating-factor RK4 (ukdvhybrid's ExpM), or Kaps-Rentrop
+     Lawson's integrating-factor RK4 (newVMode's TLawsonRK4), or Kaps-Rentrop
      through Derivs/Jacobn.
 
 *******************************************************************************}
@@ -59,7 +59,7 @@ unit ukdvkte;
 interface
 
 uses
-  SysUtils, Math, oneapi, newVM, newVMComplex, ukdvmodel, ukdvhybrid;
+  SysUtils, Math, oneapi, newVM, newVMComplex, newVMode, ukdvmodel;
 
 type
   TKdVKTEMethod = (ktExplicit, ktLawson, ktKapsRentrop);
@@ -69,15 +69,17 @@ type
     FModel: TKdVModel;
     FN: Integer;
     FL, FAlpha, FDt: Double;
-    FX, FM1, FM3, FE: TVMobj;
+    FX, FM1, FM3: TVMobj;
+    FLawson: TLawsonRK4;
     FXi, FW: array of Double;
     procedure Build;
-    function NonLin(const u: TVMobj): TVMobj;
+    function NonLin(t: Double; const u: TVMobj): TVMobj;
   public
     MatVecs, Calls: Integer;
     SetupMs: Double;
     // the model gives N, L and the exact solution
     constructor Create(AModel: TKdVModel; AAlpha: Double);
+    destructor Destroy; override;
     function Initial: TVMobj;
     function Exact(t: Double): TVMobj;
     function Derivs(t: Double; const y: TVMobj): TVMobj;
@@ -247,21 +249,24 @@ begin
   Result := 0.9 * 2.78 / SpectralRadius;
 end;
 
-function TKdVKTE.NonLin(const u: TVMobj): TVMobj;
+function TKdVKTE.NonLin(t: Double; const u: TVMobj): TVMobj;
 begin
   Inc(MatVecs);
   Result := (u * MatMult(FM1, u)) * (-6.0);
 end;
 
+destructor TKdVKTE.Destroy;
+begin
+  FLawson.Free;
+  inherited Destroy;
+end;
+
 procedure TKdVKTE.StepExplicit(var u: TVMobj; ADt: Double);
 var
-  a, b, c, d: TVMobj;
+  t: Double;
 begin
-  a := Derivs(0, u);
-  b := Derivs(0, u + a * (0.5 * ADt));
-  c := Derivs(0, u + b * (0.5 * ADt));
-  d := Derivs(0, u + c * ADt);
-  u := u + (a + (b + c) * 2.0 + d) * (ADt / 6);
+  t := 0;
+  RK4Step(@Derivs, t, u, ADt);
 end;
 
 procedure TKdVKTE.PrepareLawson(ADt: Double);
@@ -270,21 +275,18 @@ var
 begin
   t0 := GetTickCount64;
   FDt := ADt;
-  FE := ExpM(FM3 * (-0.5 * ADt));
+  FreeAndNil(FLawson);
+  FLawson := TLawsonRK4.Create(FM3 * (-1.0), @NonLin, ADt);
   SetupMs := SetupMs + (GetTickCount64 - t0);
 end;
 
 procedure TKdVKTE.StepLawson(var u: TVMobj);
 var
-  a, b, c, d, Eu: TVMobj;
+  t: Double;
 begin
+  t := 0;
   Inc(MatVecs, 5);
-  Eu := MatMult(FE, u);
-  a := NonLin(u);
-  b := NonLin(MatMult(FE, u + a * (0.5 * FDt)));
-  c := NonLin(Eu + b * (0.5 * FDt));
-  d := NonLin(MatMult(FE, Eu + c * FDt));
-  u := MatMult(FE, Eu + MatMult(FE, a) * (FDt / 6) + (b + c) * (FDt / 3)) + d * (FDt / 6);
+  FLawson.Step(t, u);
 end;
 
 function TKdVKTE.InterpMatrix(M: Integer): TVMobj;

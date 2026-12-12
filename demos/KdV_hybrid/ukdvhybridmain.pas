@@ -23,7 +23,7 @@ unit ukdvhybridmain;
      one up, merging with it and coming out ahead.
 
      Built on demos/Benney: the same Kaps-Rentrop integrator
-     (../Benney/ukapsrentrop.pas) run on a TThread, one OdeInt call per
+     (../../newVMode.pas) run on a TThread, one OdeInt call per
      output slice, each profile handed to the form through Synchronize so
      the stack builds up live, with Stop, Replay and Reset view.
 
@@ -47,7 +47,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, ExtCtrls,
   StdCtrls, ComCtrls, Spin,
-  newVM, uVMPlotStack, ukapsrentrop, ukdvmodel, ukdvhybrid, ukdvfc, ukdvkte;
+  newVM, uVMPlotStack, newVMode, ukdvmodel, ukdvhybrid, ukdvfc, ukdvkte;
 
 type
   TfmKdV = class;
@@ -63,13 +63,13 @@ type
     FTime: Double;
     FSteps: Integer;
     FLastReport: QWord;
-    procedure Step(x: Double; var Stop: Boolean);
+    procedure Step(x: Double; const y: TVMobj; var Stop: Boolean);
     procedure PostProfile;
     procedure PostProgress;
   protected
     procedure Execute; override;
   public
-    Flag: TErrFlags;
+    Flag: TODEStatus;
     // Method 0..3: ukdvhybrid's TKdVMethod; 4: Kaps-Rentrop;
     // 5, 6: Fourier continuation on N+1 equispaced points (ukdvfc);
     // 7, 8, 9: Kosloff-Tal-Ezer mapped grid (ukdvkte): explicit, Lawson,
@@ -131,7 +131,7 @@ type
     FReplayIndex: Integer;
     FStartTick: QWord;
     FSnapshot: string;
-    FLastFlag: TErrFlags;
+    FLastFlag: TODEStatus;
     FSteps: Integer;
     cbMethod: TComboBox;
     seDt: TFloatSpinEdit;
@@ -184,7 +184,7 @@ begin
   inherited Create(True);
 end;
 
-procedure TKdVThread.Step(x: Double; var Stop: Boolean);
+procedure TKdVThread.Step(x: Double; const y: TVMobj; var Stop: Boolean);
 begin
   Inc(FSteps);
   FTime := x;
@@ -208,6 +208,8 @@ end;
 
 procedure TKdVThread.Execute;
 var
+  KROpt: TODEOptions;
+  KRSt: TODEStats;
   y: TVMobj;
   k, i, nper: Integer;
   h, t0, t1, Floor, Big: Double;
@@ -227,7 +229,7 @@ begin
     DtUsed := FTotalTime / FSlices / nper;
     if Method = 8 then KTE.PrepareLawson(DtUsed);
     SetupMs := KTE.SetupMs;
-    Flag := OK;
+    Flag := odeOK;
     for k := 1 to FSlices do
     begin
       for i := 1 to nper do
@@ -237,14 +239,14 @@ begin
         if Terminated then Break;
       end;
       MatVecs := KTE.MatVecs;
-      if Terminated then begin Flag := Abandoned; Break; end;
+      if Terminated then begin Flag := odeStopped; Break; end;
       Big := 0;
       for i := 0 to y.Rows - 1 do
         if IsNan(y.DataPtr[i]) then Big := Infinity
         else Big := Max(Big, Abs(y.DataPtr[i]));
       if Big > 100 * Max(FModel.Params.A1, FModel.Params.A2) then
       begin
-        Flag := TooShortStep;
+        Flag := odeStepTooSmall;
         Break;
       end;
       FProfile := CopyObj(y);
@@ -261,14 +263,16 @@ begin
     Synchronize(@PostProfile);
     Floor := Max(FModel.Params.A1, FModel.Params.A2);
     h := FirstStep;
-    Flag := OK;
+    Flag := odeOK;
     for k := 1 to FSlices do
     begin
       t0 := FTotalTime * (k - 1) / FSlices;
       t1 := FTotalTime * k / FSlices;
-      Flag := OdeInt(y, t0, t1, Tolerance, h, MinStep,
-        @KTE.Derivs, @KTE.Jacobn, @Step, h, Floor);
-      if Flag <> OK then Break;
+      KROpt := ODEOptions(Tolerance, Tolerance * Floor);
+      KROpt.FirstStep := h; KROpt.MinStep := MinStep; KROpt.OnStep := @Step;
+      Flag := Rosenbrock(@KTE.Derivs, @KTE.Jacobn, y, t0, t1, KROpt, KRSt);
+      h := KRSt.NextStep;
+      if Flag <> odeOK then Break;
       FProfile := CopyObj(y);
       FTime := t1;
       Synchronize(@PostProfile);
@@ -294,7 +298,7 @@ begin
       y := FC.Initial;
       FProfile := CopyObj(y);
       Synchronize(@PostProfile);
-      Flag := OK;
+      Flag := odeOK;
       for k := 1 to FSlices do
       begin
         for i := 1 to nper do
@@ -304,14 +308,14 @@ begin
           if Terminated then Break;
         end;
         MatVecs := FC.MatVecs; FFTs := FC.FFTs;
-        if Terminated then begin Flag := Abandoned; Break; end;
+        if Terminated then begin Flag := odeStopped; Break; end;
         Big := 0;
         for i := 0 to y.Rows - 1 do
           if IsNan(y.DataPtr[i]) then Big := Infinity
           else Big := Max(Big, Abs(y.DataPtr[i]));
         if Big > 100 * Max(FModel.Params.A1, FModel.Params.A2) then
         begin
-          Flag := TooShortStep;
+          Flag := odeStepTooSmall;
           Break;
         end;
         FProfile := CopyObj(y);
@@ -335,7 +339,7 @@ begin
     Hy := TKdVHybrid.Create(FModel, TKdVMethod(Method), DtUsed, 2 * FModel.Params.N + 1);
     try
       SetupMs := Hy.SetupMs;
-      Flag := OK;
+      Flag := odeOK;
       for k := 1 to FSlices do
       begin
         for i := 1 to nper do
@@ -345,14 +349,14 @@ begin
           if Terminated then Break;
         end;
         MatVecs := Hy.MatVecs; FFTs := Hy.FFTs;
-        if Terminated then begin Flag := Abandoned; Break; end;
+        if Terminated then begin Flag := odeStopped; Break; end;
         Big := 0;
         for i := 0 to y.Rows - 1 do
           if IsNan(y.DataPtr[i]) then Big := Infinity
           else Big := Max(Big, Abs(y.DataPtr[i]));
         if Big > 100 * Max(FModel.Params.A1, FModel.Params.A2) then
         begin
-          Flag := TooShortStep;                  // unstable
+          Flag := odeStepTooSmall;                  // unstable
           Break;
         end;
         FProfile := CopyObj(y);
@@ -368,14 +372,16 @@ begin
   // an absolute error test on the scale of the taller soliton
   Floor := Max(FModel.Params.A1, FModel.Params.A2);
   h := FirstStep;
-  Flag := OK;
+  Flag := odeOK;
   for k := 1 to FSlices do
   begin
     t0 := FTotalTime * (k - 1) / FSlices;
     t1 := FTotalTime * k / FSlices;
-    Flag := OdeInt(y, t0, t1, Tolerance, h, MinStep,
-      @FModel.Derivs, @FModel.Jacobn, @Step, h, Floor);
-    if Flag <> OK then Break;
+    KROpt := ODEOptions(Tolerance, Tolerance * Floor);
+    KROpt.FirstStep := h; KROpt.MinStep := MinStep; KROpt.OnStep := @Step;
+    Flag := Rosenbrock(@FModel.Derivs, @FModel.Jacobn, y, t0, t1, KROpt, KRSt);
+    h := KRSt.NextStep;
+    if Flag <> odeOK then Break;
     FProfile := CopyObj(y);
     FTime := t1;
     Synchronize(@PostProfile);
@@ -834,8 +840,8 @@ begin
     begin
       t := FTimes[High(FTimes)];
       case FLastFlag of
-        OK: memInfo.Lines.Add(Format('Done to t = %.4g: %d steps,', [t, FSteps]));
-        Abandoned: memInfo.Lines.Add(Format('Stopped at t = %.4g: %d steps,', [t, FSteps]));
+        odeOK: memInfo.Lines.Add(Format('Done to t = %.4g: %d steps,', [t, FSteps]));
+        odeStopped: memInfo.Lines.Add(Format('Stopped at t = %.4g: %d steps,', [t, FSteps]));
       else
         if not (FMethod in [4, 9]) then
           memInfo.Lines.Add(Format('UNSTABLE after t = %.4g: dt too large', [t]))

@@ -1345,8 +1345,8 @@ fits run wholly in Pascal (2026-12-06).
 ### `newVMode.pas` (ODE integration)
 
 Added 2026-12-12. Steppers for `dy/dt = f(t, y)` on `(N,1)` `TVMobj`
-columns, gathered from the demos (which still use their own copies),
-plus RK45 and a sparse Rosenbrock method. Double precision, `{$mode
+columns, gathered from the demos, plus RK45 and a sparse Rosenbrock
+method. Double precision, `{$mode
 Delphi}`; the unit's header says which to use when. The right-hand side
 is a method, `function(t; const y): TVMobj of object`, returning a new
 vector (in an objfpc unit pass it with `@`).
@@ -1387,6 +1387,30 @@ vector (in an objfpc unit pass it with `@`).
   without a mass matrix; Lawson exact with no remainder, ETDRK4 exact
   for constant forcing; `MatPhi` against the scalar formulas).
   408/408 with all libraries. Not run with `PUREPASCAL` forced.
+- **Demos converted** (2026-12-12): `Benney`, `KdV`, `KdV_hybrid` and
+  `Benney_hybrid` call this unit, and `demos/Benney/ukapsrentrop.pas`
+  is deleted (mentions of it and of `OdeInt`, `ExpM` and
+  `ukdvhybrid`'s own stepping elsewhere in these notes are history).
+  - `OdeInt(y, t0, t1, eps, h, hmin, D, J, Step, h, Floor)` became
+    `Rosenbrock` with `RelTol = eps`, `AbsTol = eps x Floor`,
+    `FirstStep = h`, and `h := Stats.NextStep` after. The old error
+    scale also had `|h dy/dt|` in it, so step counts differ a little:
+    KdV's default run 360 steps, 3.6e-5 (was 362, 3.8e-5); Benney at
+    Re 3 222 steps, same final h; BenneyHybrid Kaps-Rentrop 1248
+    steps, same 1.3e-5.
+  - `ukdvhybrid`: `TStrangRK4`/`TLawsonRK4` with L = -M3; the
+    uniform-grid Strang scheme keeps its folded transfers and uses
+    `RK4Step`. `ukdvfc`, `ukdvkte`: `RK4Step`, `TLawsonRK4`.
+    `ubenneygrid`: `RK4Step`, `TLawsonRK4` and `TETDRK4` with
+    `FullRHS`. Every fixed-step result is unchanged to the digits
+    printed.
+  - **`odeOK` is the first value of `TODEStatus`**, so a thread that
+    dies of an exception leaves its status field reading "done". That
+    hid an assertion in the hybrid window's method 3 until its 0 steps
+    were noticed.
+  - Not converted: `Benney2D` and `FilmWRM` (SBDF2 per Fourier mode on
+    complex blocks), `Burgers` and the film-plane model (SSP-RK3 on
+    plain arrays, threaded).
 - **`demos/Benney/ukapsrentrop.pas` had a mistyped constant**, found
   by comparing with this unit: `C31 = 6.0201572865` for Numerical
   Recipes' `6.02015272865`. The method lost its order, so tight

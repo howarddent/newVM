@@ -46,7 +46,7 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
-        <Filename Value="../Benney/ukapsrentrop.pas"/>
+        <Filename Value="../../newVMode.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>

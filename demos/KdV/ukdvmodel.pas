@@ -96,7 +96,7 @@ unit ukdvmodel;
      falls from 1e7 to 5e3. See demos/KdV_hybrid (ukdvkte.pas has the
      formulas) for the comparison.
 
-     TIME STEPPING: Kaps-Rentrop (demos/Benney's ukapsrentrop), with the
+     TIME STEPPING: Kaps-Rentrop (newVMode's Rosenbrock), with the
      analytic Jacobian -6 (diag(u) M1 + diag(u_x)) - M3. M3's eigenvalues
      run to ~N^6/L^3, so an implicit method is a must. The error scale has
      a floor of the taller soliton's height (OdeInt's ScaleFloor): on the

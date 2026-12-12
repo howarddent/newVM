@@ -19,7 +19,7 @@ program kdvkteeval;
 {$I ../../newVMConfig.inc}
 
 uses
-  SysUtils, Math, cblas, newVM, ukdvmodel, ukdvhybrid, ukdvkte, ukapsrentrop;
+  SysUtils, Math, cblas, newVM, ukdvmodel, ukdvhybrid, ukdvkte, newVMode;
 
 function Opt(const Name: string; Def: Double): Double;
 var
@@ -61,12 +61,14 @@ const
   Dts: array[0..2] of Double = (0.005, 0.0025, 0.00125);
   Tols: array[0..3] of Double = (1e-4, 1e-5, 1e-6, 1e-7);
 var
+  KROpt: TODEOptions;
+  KRSt: TODEStats;
   M: TKdVModel;
   K: TKdVKTE;
   u: TVMobj;
   rho, dt, t0, hn: Double;
   ns, i, j: Integer;
-  Flag: TErrFlags;
+  Flag: TODEStatus;
 begin
   P.N := N;
   M := TKdVModel.Create(P);
@@ -94,8 +96,11 @@ begin
   for j := 0 to High(Tols) do
   begin
     u := K.Initial; K.Calls := 0; t0 := Secs;
-    Flag := OdeInt(u, 0, T, Tols[j], 0.01, 1e-12, @K.Derivs, @K.Jacobn, nil, hn, 2.0);
-    if Flag = OK then
+    KROpt := ODEOptions(Tols[j], Tols[j] * 2.0);
+    KROpt.FirstStep := 0.01; KROpt.MinStep := 1e-12; KROpt.OnStep := nil;
+    Flag := Rosenbrock(@K.Derivs, @K.Jacobn, u, 0, T, KROpt, KRSt);
+    hn := KRSt.NextStep;
+    if Flag = odeOK then
       Writeln(Format('  Kaps-Rentrop   tol %.0e  %7d rhs     error %.2e   %6.0f ms', [Tols[j], K.Calls, ErrOf(K, u), (Secs - t0) * 1000]))
     else
       Writeln(Format('  Kaps-Rentrop   tol %.0e  failed', [Tols[j]]));

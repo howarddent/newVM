@@ -60,12 +60,12 @@ unit ubenneygrid;
      so the right-hand side (Derivs), its analytic Jacobian (Jacobn) and
      the steppers are common:
 
-       Kaps-Rentrop   through Derivs/Jacobn (ukapsrentrop's OdeInt);
+       Kaps-Rentrop   through Derivs/Jacobn (newVMode's Rosenbrock);
        explicit RK4   at 0.8 of the stability limit of the equation
                       linearised about the flat film (MaxExplicitDt);
        Lawson RK4     that linear part, v_t = -v_x - eps[(a - b) v_xx +
                       c v_xxxx], advanced exactly by a matrix exponential
-                      and the rest by RK4 (see KdV_hybrid's ukdvhybrid).
+                      and the rest by RK4 (newVMode's TLawsonRK4).
 
      ETDRK4 (Cox & Matthews 2002)   exponential time differencing, the
      other way of using the exact linear solution. With the equation
@@ -99,7 +99,7 @@ unit ubenneygrid;
 
      The phi functions cancel badly if formed from their formulas.
      Kassam & Trefethen's remedy is a contour integral; here they come
-     from one matrix exponential instead (PhiFunctions): for
+     from one matrix exponential instead (newVMode's MatPhi): for
 
        W = [ A I 0 0 ]
            [ 0 0 I 0 ]
@@ -121,7 +121,7 @@ unit ubenneygrid;
 interface
 
 uses
-  Classes, SysUtils, Math, oneapi, newVM, newVMComplex, ubenneymodel;
+  Classes, SysUtils, Math, oneapi, newVM, newVMComplex, newVMode, ubenneymodel;
 
 type
   TBenneyGridKind = (bgCheb, bgFC);
@@ -134,17 +134,11 @@ type
     FNU: Integer;                  // unknowns
     FA, FB, FC: Double;            // the equation's a, b, c
     FXi, FW: array of Double;      // Chebyshev: nodes and barycentric weights
-    FE: TVMobj;
-    FLawsonDt: Double;
+    FLawson: TLawsonRK4;           // newVMode's steppers, made by
+    FEtd: TETDRK4;                 // PrepareLawson and PrepareETD
     FLin: TVMobj;
-    FEtdDt: Double;
-    FEt, FEt2, FQ, FF1, FF2, FF3: TVMobj;
-    // exp(A) and phi_1..phi_Count(A), from one exponential - see ETDRK4
-    procedure PhiFunctions(const A: TVMobj; Count: Integer; out Ex: TVMobj;
-      out Phi: array of TVMobj);
     procedure BuildCheb;
     procedure BuildFC;
-    function NonLin(const v: TVMobj): TVMobj;
   public
     X: TVMobj;                     // (NU, 1)
     M: array[1..4] of TVMobj;      // v -> d^k v/dx^k at the points
@@ -152,6 +146,7 @@ type
     SetupMs: Double;
     // P.N: the polynomial order (Chebyshev) or the number of intervals (FC)
     constructor Create(const P: TBenneyParams; AKind: TBenneyGridKind; AAlpha: Double);
+    destructor Destroy; override;
     // v = h - 1 throughout
     function Derivs(t: Double; const y: TVMobj): TVMobj;
     procedure Jacobn(t: Double; const y: TVMobj; out dfdx, dfdy: TVMobj);
@@ -193,7 +188,6 @@ type
 
 implementation
 
-uses ukdvhybrid;   // ExpM
 
 {$I ../KdV_hybrid/fcgram.inc}
 
@@ -456,15 +450,22 @@ begin
   Result := 0.8 * 2.78 / SpectralRadius;
 end;
 
+destructor TBenneyGrid.Destroy;
+begin
+  FLawson.Free;
+  FEtd.Free;
+  inherited Destroy;
+end;
+
+// The stepping is newVMode's. The split steppers are given the whole
+// right-hand side (FullRHS) and take the linearised operator off it.
+
 procedure TBenneyGrid.StepExplicit(var v: TVMobj; Dt: Double);
 var
-  a, b, c, d: TVMobj;
+  t: Double;
 begin
-  a := Derivs(0, v);
-  b := Derivs(0, v + a * (0.5 * Dt));
-  c := Derivs(0, v + b * (0.5 * Dt));
-  d := Derivs(0, v + c * Dt);
-  v := v + (a + (b + c) * 2.0 + d) * (Dt / 6);
+  t := 0;
+  RK4Step(@Derivs, t, v, Dt);
   FixBC(v);
 end;
 
@@ -473,88 +474,38 @@ var
   t0: QWord;
 begin
   t0 := GetTickCount64;
-  FLawsonDt := Dt;
-  FE := ExpM(Linear * (0.5 * Dt));
+  FreeAndNil(FLawson);
+  FLawson := TLawsonRK4.Create(Linear, @Derivs, Dt, True);
   SetupMs := SetupMs + (GetTickCount64 - t0);
-end;
-
-function TBenneyGrid.NonLin(const v: TVMobj): TVMobj;
-begin
-  Inc(MatVecs);
-  Result := Derivs(0, v) - MatMult(FLin, v);
 end;
 
 procedure TBenneyGrid.StepLawson(var v: TVMobj);
 var
-  a, b, c, d, Ev: TVMobj;
-  Dt: Double;
+  t: Double;
 begin
-  Dt := FLawsonDt;
-  Inc(MatVecs, 5);
-  Ev := MatMult(FE, v);
-  a := NonLin(v);
-  b := NonLin(MatMult(FE, v + a * (0.5 * Dt)));
-  c := NonLin(Ev + b * (0.5 * Dt));
-  d := NonLin(MatMult(FE, Ev + c * Dt));
-  v := MatMult(FE, Ev + MatMult(FE, a) * (Dt / 6) + (b + c) * (Dt / 3)) + d * (Dt / 6);
+  t := 0;
+  Inc(MatVecs, 9);
+  FLawson.Step(t, v);
   FixBC(v);
-end;
-
-procedure TBenneyGrid.PhiFunctions(const A: TVMobj; Count: Integer; out Ex: TVMobj;
-  out Phi: array of TVMobj);
-var
-  n, b, i, k, big: Integer;
-  W, R: TVMobj;
-  WP: PDouble;
-begin
-  n := A.Rows;
-  b := Count + 1;
-  big := b * n;
-  W := TVMobj.Create(big, big);
-  WP := W.DataPtr;
-  for i := 0 to n - 1 do
-  begin
-    Move(A.DataPtr[i * n], WP[i * big], n * SizeOf(Double));
-    for k := 0 to Count - 1 do
-      WP[(k * n + i) * big + (k + 1) * n + i] := 1;
-  end;
-  R := ExpM(W);
-  Ex := SubMatrix(R, 0, 0, n, n);
-  for k := 1 to Count do
-    Phi[k - 1] := SubMatrix(R, 0, k * n, n, n);
 end;
 
 procedure TBenneyGrid.PrepareETD(Dt: Double);
 var
   t0: QWord;
-  Ph: array[0..2] of TVMobj;
-  P1: array[0..0] of TVMobj;
 begin
   t0 := GetTickCount64;
-  FEtdDt := Dt;
-  PhiFunctions(Linear * Dt, 3, FEt, Ph);
-  FF1 := (Ph[0] - Ph[1] * 3.0 + Ph[2] * 4.0) * Dt;
-  FF2 := (Ph[1] - Ph[2] * 2.0) * (2 * Dt);       // the 2 of 2 f2 (Na + Nb)
-  FF3 := (Ph[2] * 4.0 - Ph[1]) * Dt;
-  PhiFunctions(Linear * (0.5 * Dt), 1, FEt2, P1);
-  FQ := P1[0] * (0.5 * Dt);
+  FreeAndNil(FEtd);
+  FEtd := TETDRK4.Create(Linear, @Derivs, Dt, True);
   SetupMs := SetupMs + (GetTickCount64 - t0);
 end;
 
 procedure TBenneyGrid.StepETD(var v: TVMobj);
 var
-  Nv, Na, Nb, Nc, a, b, c, E2v: TVMobj;
+  t: Double;
 begin
-  Inc(MatVecs, 10);
-  Nv := NonLin(v);
-  E2v := MatMult(FEt2, v);
-  a := E2v + MatMult(FQ, Nv);
-  Na := NonLin(a);
-  b := E2v + MatMult(FQ, Na);
-  Nb := NonLin(b);
-  c := MatMult(FEt2, a) + MatMult(FQ, Nb * 2.0 - Nv);
-  Nc := NonLin(c);
-  v := MatMult(FEt, v) + MatMult(FF1, Nv) + MatMult(FF2, Na + Nb) + MatMult(FF3, Nc);
+  t := 0;
+  Inc(MatVecs, 14);
+  FEtd.Step(t, v);
   FixBC(v);
 end;
 

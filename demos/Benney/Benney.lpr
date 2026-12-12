@@ -18,7 +18,7 @@ program Benney;
      film flowing down an inclined plane, integrated with a Kaps-Rentrop
      stiff solver and shown as a waterfall on a TVMPlotStack - the
      FPC/newVM port of the Delphi/MtxVec project Benney/prjkapstest.
-     See ubenneymain.pas, ubenneymodel.pas and ukapsrentrop.pas.
+     See ubenneymain.pas, ubenneymodel.pas, and newVMode.pas for the integrator.
 
 *******************************************************************************}
 
