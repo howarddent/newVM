@@ -599,7 +599,7 @@ type
     the test case, as the steppers want them. }
   TVMODETests = class(TTestCase)
   private
-    FLmat: TVMobj;
+    FLmat, FLmatY: TVMobj;
     function FDecay(t: Double; const y: TVMobj): TVMobj;
     function FOscillator(t: Double; const y: TVMobj): TVMobj;
     function FStiff(t: Double; const y: TVMobj): TVMobj;
@@ -611,6 +611,10 @@ type
     function FConstant(t: Double; const y: TVMobj): TVMobj;
     procedure StopAtThree(t: Double; const y: TVMobj; var Stop: Boolean);
     function BernoulliError(Kind, NSteps: Integer; Full: Boolean): Double;
+    function FCubic(t: Double; const y: TVMobj): TVMobj;
+    function FCubicFullField(t: Double; const y: TVMobj): TVMobj;
+    procedure TensorOperators(Symmetric: Boolean; out Lx, Ly, U: TVMobj);
+    function TensorAgainstDense(Kind: Integer; Symmetric, Full: Boolean): Double;
     {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
     function HeatMatrix(N: Integer): TVMSparseMtx;
     function FHeat(t: Double; const y: TVMobj): TVMobj;
@@ -633,6 +637,10 @@ type
     procedure TestETDRK4ExactForConstantForcing;
     procedure TestSplitSteppersOrders;
     procedure TestFullRHSMatchesRemainder;
+    procedure TestRK45MatrixState;
+    procedure TestTensorLawsonExactEigenmode;
+    procedure TestTensorSteppersMatchDense;
+    procedure TestTensorEigCondition;
     {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
     procedure TestSparseHelpers;
     procedure TestRosenbrockSparseHeat;
@@ -7381,6 +7389,172 @@ var
 begin
   for k := 0 to 3 do
     AssertEquals(BernoulliError(k, 16, False), BernoulliError(k, 16, True), 1e-13);
+end;
+
+// ----- a matrix state, and the tensor-product steppers -----
+
+// y' = -y^3 + cos t, elementwise: the same for a column and a field
+function TVMODETests.FCubic(t: Double; const y: TVMobj): TVMobj;
+var
+  i: Integer;
+begin
+  Result := TVMobj.Create(y.Rows, y.Cols);
+  for i := 0 to y.Rows * y.Cols - 1 do
+    Result.DataPtr[i] := -y.DataPtr[i] * y.DataPtr[i] * y.DataPtr[i] + Cos(t);
+end;
+
+// the whole right-hand side of a field: Ly U + U Lx' + FCubic, with
+// FLmat = Lx and FLmatY = Ly held by the test
+function TVMODETests.FCubicFullField(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := MatMult(FLmatY, y) + MatMult(y, FLmat.Transpose) + FCubic(t, y);
+end;
+
+// second-difference matrices (5 points in x, 4 in y); not Symmetric adds
+// a first difference to each, which makes the eigenvalues of Lx complex
+procedure TVMODETests.TensorOperators(Symmetric: Boolean; out Lx, Ly, U: TVMobj);
+var
+  i, j: Integer;
+begin
+  Lx := TVMobj.Create(5, 5);
+  Ly := TVMobj.Create(4, 4);
+  for i := 0 to 4 do
+  begin
+    Lx[i, i] := -2;
+    if i > 0 then Lx[i, i - 1] := 1;
+    if i < 4 then Lx[i, i + 1] := 1;
+    if not Symmetric then
+    begin
+      if i > 0 then Lx[i, i - 1] := Lx[i, i - 1] + 1.5;
+      if i < 4 then Lx[i, i + 1] := Lx[i, i + 1] - 1.5;
+    end;
+  end;
+  for i := 0 to 3 do
+  begin
+    Ly[i, i] := -3;
+    if i > 0 then Ly[i, i - 1] := 1.5;
+    if i < 3 then Ly[i, i + 1] := 1.5;
+    if not Symmetric then
+    begin
+      if i > 0 then Ly[i, i - 1] := Ly[i, i - 1] + 0.5;
+      if i < 3 then Ly[i, i + 1] := Ly[i, i + 1] - 0.5;
+    end;
+  end;
+  U := TVMobj.Create(4, 5);
+  for i := 0 to 3 do
+    for j := 0 to 4 do
+      U[i, j] := Sin(1 + 0.7 * i) * Cos(0.4 * j) + 0.1 * i * j;
+end;
+
+// ten steps of a tensor stepper against its dense counterpart on the
+// flattened field, whose operator is Kron(Ly, I) + Kron(I, Lx): the
+// largest difference. Kind 0 Lawson, 1 ETDRK4, 2 Strang, 3 SBDF2
+function TVMODETests.TensorAgainstDense(Kind: Integer; Symmetric, Full: Boolean): Double;
+var
+  Lx, Ly, U, L, y, Ix, Iy: TVMobj;
+  T: TODETensorStepper;
+  D: TODESplitStepper;
+  F: TODEFunc;
+  tt, td: Double;
+  i: Integer;
+const
+  dt = 0.05;
+begin
+  TensorOperators(Symmetric, Lx, Ly, U);
+  FLmat := Lx; FLmatY := Ly;
+  Ix := TVMobj.Create(5, 5); Ix.Id;
+  Iy := TVMobj.Create(4, 4); Iy.Id;
+  L := Kron(Ly, Ix) + Kron(Iy, Lx);
+  y := Reshape(U, 20, 1);
+  if Full then F := @FCubicFullField else F := @FCubic;
+  case Kind of
+    0: begin T := TLawsonRK4Tensor.Create(Lx, Ly, F, dt, Full); D := TLawsonRK4.Create(L, @FCubic, dt); end;
+    1: begin T := TETDRK4Tensor.Create(Lx, Ly, F, dt, Full);    D := TETDRK4.Create(L, @FCubic, dt); end;
+    2: begin T := TStrangRK4Tensor.Create(Lx, Ly, F, dt, Full); D := TStrangRK4.Create(L, @FCubic, dt); end;
+  else
+    begin T := TSBDF2Tensor.Create(Lx, Ly, F, dt, Full);        D := TSBDF2.Create(L, @FCubic, dt); end;
+  end;
+  try
+    tt := 0; td := 0;
+    T.Advance(tt, U, 10);
+    D.Advance(td, y, 10);
+  finally
+    T.Free; D.Free;
+  end;
+  Result := 0;
+  for i := 0 to 19 do
+    Result := Max(Result, Abs(U.DataPtr[i] - y.DataPtr[i]));
+end;
+
+procedure TVMODETests.TestRK45MatrixState;
+var
+  U: TVMobj;
+  St: TODEStats;
+  i: Integer;
+begin
+  // a (2,3) matrix as the state: U' = -U
+  U := TVMobj.Create(2, 3);
+  for i := 0 to 5 do U.DataPtr[i] := i + 1;
+  AssertTrue(RK45(@FDecay, U, 0, 1, ODEOptions(1e-10, 1e-12), St) = odeOK);
+  AssertEquals(2, U.Rows);
+  AssertEquals(3, U.Cols);
+  for i := 0 to 5 do
+    AssertEquals((i + 1) * Exp(-1), U.DataPtr[i], 1e-9);
+end;
+
+procedure TVMODETests.TestTensorLawsonExactEigenmode;
+var
+  Lx, Ly, U: TVMobj;
+  S: TODETensorStepper;
+  i, j: Integer;
+  t, lam: Double;
+begin
+  // sin modes of the two second-difference matrices: the field decays by
+  // exp((lambda_x + lambda_y) t), exactly, whatever the step
+  TensorOperators(True, Lx, Ly, U);
+  for i := 0 to 3 do
+    for j := 0 to 4 do
+      U[i, j] := Sin(Pi * (i + 1) / 5) * Sin(2 * Pi * (j + 1) / 6);
+  lam := 1.5 * (2 * Cos(Pi / 5) - 2) + (2 * Cos(2 * Pi / 6) - 2);
+  t := 0;
+  S := TLawsonRK4Tensor.Create(Lx, Ly, nil, 0.4);
+  try
+    S.Advance(t, U, 5);
+  finally
+    S.Free;
+  end;
+  for i := 0 to 3 do
+    for j := 0 to 4 do
+      AssertEquals(Sin(Pi * (i + 1) / 5) * Sin(2 * Pi * (j + 1) / 6) * Exp(2 * lam), U[i, j], 1e-13);
+end;
+
+procedure TVMODETests.TestTensorSteppersMatchDense;
+var
+  Kind: Integer;
+begin
+  for Kind := 0 to 3 do
+  begin
+    AssertTrue('symmetric, kind ' + IntToStr(Kind), TensorAgainstDense(Kind, True, False) < 1e-12);
+    AssertTrue('unsymmetric, kind ' + IntToStr(Kind), TensorAgainstDense(Kind, False, False) < 1e-11);
+    AssertTrue('full right-hand side, kind ' + IntToStr(Kind), TensorAgainstDense(Kind, False, True) < 1e-11);
+  end;
+end;
+
+procedure TVMODETests.TestTensorEigCondition;
+var
+  Lx, Ly, U: TVMobj;
+  S: TETDRK4Tensor;
+begin
+  // symmetric operators have orthogonal eigenvectors: 1-norm condition
+  // number at most N
+  TensorOperators(True, Lx, Ly, U);
+  S := TETDRK4Tensor.Create(Lx, Ly, nil, 0.1);
+  try
+    AssertTrue(S.EigCondition >= 1);
+    AssertTrue(S.EigCondition <= 5.0001);
+  finally
+    S.Free;
+  end;
 end;
 
 {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}

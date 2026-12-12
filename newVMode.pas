@@ -90,6 +90,23 @@ unit newVMode;
        TSBDF2Sparse      the same for M dy/dt = L y + N with sparse L
                          and M, through TPardisoFactor.
 
+     THE SAME ON A TWO-DIMENSIONAL FIELD. The state is a matrix U
+     (Ny, Nx) and the linear part acts along each direction,
+     L(U) = Ly U + U Lx' (in flattened form Kron(Ly, I) + Kron(I, Lx)),
+     so nothing of size (Nx Ny)^2 is ever formed. F takes and returns
+     the field as a matrix. The explicit steppers and RK45 accept a
+     matrix state as they are.
+
+       TLawsonRK4Tensor  as TLawsonRK4; exp(h L) U = exp(h Ly) U
+       TStrangRK4Tensor  exp(h Lx)', two small exponentials. Sound for
+                         any Lx, Ly.
+       TETDRK4Tensor     as TETDRK4 and TSBDF2, worked in the
+       TSBDF2Tensor      eigenvectors of Lx and Ly (the phi functions
+                         and inverses of L do not factorise). Rounding
+                         error grows with EigCondition, so these are for
+                         symmetric or Fourier operators, not Chebyshev
+                         differentiation matrices.
+
      MatExp is Higham's scaling-and-squaring (13,13) Pade exponential
      with Al-Mohy & Higham's scaling; MatPhi gives exp(A) and
      phi_1 .. phi_k(A) from one exponential of a block matrix (see its
@@ -116,7 +133,7 @@ unit newVMode;
 interface
 
 uses
-  SysUtils, Math, newVM
+  SysUtils, Math, oneapi, newVM, newVMComplex
   {$IFDEF ODE_SPARSE}, newVMsparse{$ENDIF};
 
 type
@@ -251,6 +268,85 @@ type
     procedure Restart;           // forget the previous step (after changing y by hand)
   end;
 
+  { ----- the same on a two-dimensional field ----- }
+
+  // The state is a matrix U (Ny, Nx), row j the x-line at y_j, and the
+  // linear part acts along each direction: L(U) = Ly U + U Lx'
+  // (Lx (Nx,Nx) on each row, Ly (Ny,Ny) on each column). F takes and
+  // returns the field as a matrix.
+  TODETensorStepper = class
+  protected
+    FLx, FLy, FLxT: TVMobj;
+    FF: TODEFunc;
+    FFull: Boolean;
+    FDt: Double;
+    FNx, FNy: Integer;
+    function Rem(t: Double; const U: TVMobj): TVMobj;
+  public
+    FuncEvals: Integer;
+    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); virtual;
+    function ApplyL(const U: TVMobj): TVMobj;      // Ly U + U Lx'
+    procedure Step(var t: Double; var U: TVMobj); virtual; abstract;
+    procedure Advance(var t: Double; var U: TVMobj; NSteps: Integer);
+    property Dt: Double read FDt;
+  end;
+
+  // exp(h L) U = exp(h Ly) U exp(h Lx)': two small exponentials
+  TODETensorExpStepper = class(TODETensorStepper)
+  protected
+    FEy, FExT: TVMobj;           // exp(dt/2 Ly), exp(dt/2 Lx)'
+    function Prop(const U: TVMobj): TVMobj;
+  public
+    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
+  end;
+
+  TLawsonRK4Tensor = class(TODETensorExpStepper)
+  public
+    procedure Step(var t: Double; var U: TVMobj); override;
+  end;
+
+  TStrangRK4Tensor = class(TODETensorExpStepper)
+  public
+    procedure Step(var t: Double; var U: TVMobj); override;
+  end;
+
+  // phi functions and inverses of L do not factorise, so these two work
+  // in the eigenvectors of Lx and Ly, where L is a multiplication by
+  // lambda_y(i) + lambda_x(j). EigCondition is the larger 1-norm
+  // condition number of the two eigenvector matrices: rounding error is
+  // multiplied by about that, so use these only when it is modest
+  // (symmetric or Fourier operators; NOT Chebyshev differentiation).
+  TODETensorEigStepper = class(TODETensorStepper)
+  protected
+    FVy, FVyInv, FVxT, FVxInvT: TVMobjZ;
+    FLam: array of TComplex16;   // lambda_y(i) + lambda_x(j), row-major
+    FCond: Double;
+    function ToEig(const U: TVMobj): TVMobjZ;
+    function FromEig(const UH: TVMobjZ): TVMobj;
+  public
+    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
+    property EigCondition: Double read FCond;
+  end;
+
+  TETDRK4Tensor = class(TODETensorEigStepper)
+  private
+    FE, FE2, FQ, FF1, FF2, FF3: TVMobjZ;
+  public
+    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
+    procedure Step(var t: Double; var U: TVMobj); override;
+  end;
+
+  TSBDF2Tensor = class(TODETensorEigStepper)
+  private
+    FC1, FC2: TVMobjZ;           // 1/(1 - dt lambda), 1/(3/2 - dt lambda)
+    FYPrev, FNPrev: TVMobj;
+    FStarted: Boolean;
+  public
+    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
+    procedure Step(var t: Double; var U: TVMobj); override;
+    procedure Restart;
+  end;
+
   {$IFDEF ODE_SPARSE}
   TSBDF2Sparse = class
   private
@@ -314,9 +410,10 @@ begin
   Stats.LastStep := 0; Stats.NextStep := 0;
 end;
 
-procedure CheckArgs(const y: TVMobj; const Options: TODEOptions; const s: string);
+procedure CheckArgs(const y: TVMobj; const Options: TODEOptions; const s: string;
+  AnyShape: Boolean = False);
 begin
-  assert(y.Cols = 1, s + 'y must be a column vector (N,1)');
+  assert(AnyShape or (y.Cols = 1), s + 'y must be a column vector (N,1)');
   assert((Options.RelTol >= 0) and (Options.AbsTol >= 0) and (Options.RelTol + Options.AbsTol > 0),
     s + 'RelTol and AbsTol must be non-negative and not both zero');
 end;
@@ -330,7 +427,7 @@ var
 begin
   PE := e.DataPtr; P0 := y0.DataPtr; P1 := y1.DataPtr;
   Result := 0;
-  for i := 0 to e.Rows - 1 do
+  for i := 0 to e.Rows * e.Cols - 1 do
   begin
     r := Abs(PE[i]) / (Options.AbsTol + Options.RelTol * Max(Abs(P0[i]), Abs(P1[i])));
     if IsNan(r) then Exit(Infinity);
@@ -349,7 +446,7 @@ begin
   else
   begin
     d0 := 0; d1 := 0;
-    for i := 0 to y.Rows - 1 do
+    for i := 0 to y.Rows * y.Cols - 1 do
     begin
       sc := Options.AbsTol + Options.RelTol * Abs(y.DataPtr[i]);
       d0 := Max(d0, Abs(y.DataPtr[i]) / sc);
@@ -383,7 +480,7 @@ var
   k1, k2, k3, k4, k5, k6, k7, yn, e: TVMobj;
   Stop, Last: Boolean;
 begin
-  CheckArgs(y, Options, s);
+  CheckArgs(y, Options, s, True);
   ClearStats(Stats);
   t := t0;
   if t1 = t0 then Exit(odeOK);
@@ -1005,6 +1102,296 @@ begin
   end;
   FYPrev := y; FNPrev := Ny;
   y := r;
+  t := t + FDt;
+end;
+
+{ ----- split steppers on a two-dimensional field ----- }
+
+constructor TODETensorStepper.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+const
+  s = 'TODETensorStepper.Create : ';
+begin
+  inherited Create;
+  assert(Lx.Rows = Lx.Cols, s + 'Lx must be square');
+  assert(Ly.Rows = Ly.Cols, s + 'Ly must be square');
+  assert(Dt <> 0, s + 'Dt must not be zero');
+  FLx := Lx; FLy := Ly; FLxT := Lx.Transpose;
+  FF := F; FDt := Dt; FFull := FullRHS;
+  FNx := Lx.Rows; FNy := Ly.Rows;
+end;
+
+function TODETensorStepper.ApplyL(const U: TVMobj): TVMobj;
+const
+  s = 'TODETensorStepper.ApplyL : ';
+begin
+  assert((U.Rows = FNy) and (U.Cols = FNx), s + 'the field must be (Ny, Nx)');
+  Result := MatMult(FLy, U) + MatMult(U, FLxT);
+end;
+
+function TODETensorStepper.Rem(t: Double; const U: TVMobj): TVMobj;
+begin
+  Inc(FuncEvals);
+  if not Assigned(FF) then
+    Result := TVMobj.Create(FNy, FNx)
+  else if FFull then
+    Result := FF(t, U) - ApplyL(U)
+  else
+    Result := FF(t, U);
+end;
+
+procedure TODETensorStepper.Advance(var t: Double; var U: TVMobj; NSteps: Integer);
+var
+  i: Integer;
+  t0: Double;
+begin
+  t0 := t;
+  for i := 1 to NSteps do
+  begin
+    Step(t, U);
+    t := t0 + i * FDt;
+  end;
+end;
+
+constructor TODETensorExpStepper.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+begin
+  inherited Create(Lx, Ly, F, Dt, FullRHS);
+  FEy := MatExp(Ly * (0.5 * Dt));
+  FExT := MatExp(Lx * (0.5 * Dt)).Transpose;
+end;
+
+function TODETensorExpStepper.Prop(const U: TVMobj): TVMobj;
+const
+  s = 'TODETensorExpStepper : ';
+begin
+  assert((U.Rows = FNy) and (U.Cols = FNx), s + 'the field must be (Ny, Nx)');
+  Result := MatMult(MatMult(FEy, U), FExT);
+end;
+
+procedure TLawsonRK4Tensor.Step(var t: Double; var U: TVMobj);
+var
+  a, b, c, d, Ey: TVMobj;
+  h: Double;
+begin
+  h := FDt;
+  Ey := Prop(U);
+  a := Rem(t, U);
+  b := Rem(t + 0.5 * h, Prop(U + (0.5 * h) * a));
+  c := Rem(t + 0.5 * h, Ey + (0.5 * h) * b);
+  d := Rem(t + h, Prop(Ey + h * c));
+  U := Prop(Ey + (h / 6) * Prop(a) + (h / 3) * (b + c)) + (h / 6) * d;
+  t := t + h;
+end;
+
+procedure TStrangRK4Tensor.Step(var t: Double; var U: TVMobj);
+var
+  a, b, c, d, v: TVMobj;
+  h: Double;
+begin
+  h := FDt;
+  v := Prop(U);
+  a := Rem(t, v);
+  b := Rem(t + 0.5 * h, v + (0.5 * h) * a);
+  c := Rem(t + 0.5 * h, v + (0.5 * h) * b);
+  d := Rem(t + h, v + h * c);
+  v := v + (h / 6) * (a + 2.0 * (b + c) + d);
+  U := Prop(v);
+  t := t + h;
+end;
+
+// --- complex scalars, for the eigenvalue tables ---
+
+function ZMul(const a, b: TComplex16): TComplex16; inline;
+begin
+  Result.re := a.re * b.re - a.im * b.im;
+  Result.im := a.re * b.im + a.im * b.re;
+end;
+
+function ZDiv(const a, b: TComplex16): TComplex16;
+var
+  d: Double;
+begin
+  d := b.re * b.re + b.im * b.im;
+  Result.re := (a.re * b.re + a.im * b.im) / d;
+  Result.im := (a.im * b.re - a.re * b.im) / d;
+end;
+
+function ZExp(const z: TComplex16): TComplex16;
+var
+  e: Double;
+begin
+  e := Exp(z.re);
+  Result.re := e * Cos(z.im);
+  Result.im := e * Sin(z.im);
+end;
+
+// exp(z) and phi_1..3(z): the series for |z| < 1, where the closed forms
+// cancel, and phi_k = (phi_(k-1) - 1/(k-1)!)/z otherwise
+procedure ZPhi(const z: TComplex16; out e, p1, p2, p3: TComplex16);
+var
+  n: Integer;
+  term: TComplex16;
+  f: Double;
+begin
+  e := ZExp(z);
+  if z.re * z.re + z.im * z.im >= 1 then
+  begin
+    p1 := ZDiv(Cplx(e.re - 1, e.im), z);
+    p2 := ZDiv(Cplx(p1.re - 1, p1.im), z);
+    p3 := ZDiv(Cplx(p2.re - 0.5, p2.im), z);
+  end
+  else
+  begin
+    // phi_k = sum z^n/(n + k)!
+    p1 := Cplx(1, 0); p2 := Cplx(0.5, 0); p3 := Cplx(1 / 6, 0);
+    term := Cplx(1, 0);
+    f := 1;                                 // 1/(n + 1)!
+    for n := 1 to 24 do
+    begin
+      term := ZMul(term, z);
+      f := f / (n + 1);
+      p1.re := p1.re + term.re * f;          p1.im := p1.im + term.im * f;
+      p2.re := p2.re + term.re * f / (n + 2); p2.im := p2.im + term.im * f / (n + 2);
+      p3.re := p3.re + term.re * f / ((n + 2) * (n + 3));
+      p3.im := p3.im + term.im * f / ((n + 2) * (n + 3));
+    end;
+  end;
+end;
+
+function ZTranspose(const A: TVMobjZ): TVMobjZ;
+var
+  i, j: Integer;
+begin
+  Result := TVMobjZ.Create(A.Cols, A.Rows);
+  for i := 0 to A.Rows - 1 do
+    for j := 0 to A.Cols - 1 do
+      Result.DataPtr[j * A.Rows + i] := A.DataPtr[i * A.Cols + j];
+end;
+
+function ZNorm1(const A: TVMobjZ): Double;
+var
+  i, j: Integer;
+  c: Double;
+begin
+  Result := 0;
+  for j := 0 to A.Cols - 1 do
+  begin
+    c := 0;
+    for i := 0 to A.Rows - 1 do
+      c := c + Sqrt(Sqr(A.DataPtr[i * A.Cols + j].re) + Sqr(A.DataPtr[i * A.Cols + j].im));
+    if c > Result then Result := c;
+  end;
+end;
+
+constructor TODETensorEigStepper.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+var
+  Wx, Wy, Vx, VxInv: TVMobjZ;
+  i, j: Integer;
+begin
+  inherited Create(Lx, Ly, F, Dt, FullRHS);
+  EigDecompose(Lx, Wx, Vx);
+  EigDecompose(Ly, Wy, FVy);
+  VxInv := InvertZ(Vx);
+  FVyInv := InvertZ(FVy);
+  FCond := Max(ZNorm1(Vx) * ZNorm1(VxInv), ZNorm1(FVy) * ZNorm1(FVyInv));
+  FVxT := ZTranspose(Vx);
+  FVxInvT := ZTranspose(VxInv);
+  SetLength(FLam, FNy * FNx);
+  for i := 0 to FNy - 1 do
+    for j := 0 to FNx - 1 do
+      FLam[i * FNx + j] := Cplx(Wy.DataPtr[i].re + Wx.DataPtr[j].re,
+                                Wy.DataPtr[i].im + Wx.DataPtr[j].im);
+end;
+
+// U = Vy UH Vx', so UH = Vy^-1 U Vx^-T
+function TODETensorEigStepper.ToEig(const U: TVMobj): TVMobjZ;
+const
+  s = 'TODETensorEigStepper : ';
+begin
+  assert((U.Rows = FNy) and (U.Cols = FNx), s + 'the field must be (Ny, Nx)');
+  Result := MatMultZ(MatMultZ(FVyInv, RealToComplex(U)), FVxInvT);
+end;
+
+function TODETensorEigStepper.FromEig(const UH: TVMobjZ): TVMobj;
+begin
+  Result := GetRealPart(MatMultZ(MatMultZ(FVy, UH), FVxT));
+end;
+
+constructor TETDRK4Tensor.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+var
+  k: Integer;
+  z, e, p1, p2, p3: TComplex16;
+begin
+  inherited Create(Lx, Ly, F, Dt, FullRHS);
+  FE := TVMobjZ.Create(FNy, FNx);  FE2 := TVMobjZ.Create(FNy, FNx);
+  FQ := TVMobjZ.Create(FNy, FNx);  FF1 := TVMobjZ.Create(FNy, FNx);
+  FF2 := TVMobjZ.Create(FNy, FNx); FF3 := TVMobjZ.Create(FNy, FNx);
+  for k := 0 to FNy * FNx - 1 do
+  begin
+    z := Cplx(Dt * FLam[k].re, Dt * FLam[k].im);
+    ZPhi(z, e, p1, p2, p3);
+    FE.DataPtr[k] := e;
+    FF1.DataPtr[k] := Cplx(Dt * (p1.re - 3 * p2.re + 4 * p3.re), Dt * (p1.im - 3 * p2.im + 4 * p3.im));
+    FF2.DataPtr[k] := Cplx(2 * Dt * (p2.re - 2 * p3.re), 2 * Dt * (p2.im - 2 * p3.im));
+    FF3.DataPtr[k] := Cplx(Dt * (4 * p3.re - p2.re), Dt * (4 * p3.im - p2.im));
+    z := Cplx(0.5 * z.re, 0.5 * z.im);
+    ZPhi(z, e, p1, p2, p3);
+    FE2.DataPtr[k] := e;
+    FQ.DataPtr[k] := Cplx(0.5 * Dt * p1.re, 0.5 * Dt * p1.im);
+  end;
+end;
+
+procedure TETDRK4Tensor.Step(var t: Double; var U: TVMobj);
+var
+  yh, Ny, Na, Nb, Nc, a, b, c, E2y: TVMobjZ;
+  h: Double;
+begin
+  h := FDt;
+  yh := ToEig(U);
+  Ny := ToEig(Rem(t, U));
+  E2y := FE2 * yh;                               // elementwise
+  a := E2y + FQ * Ny;
+  Na := ToEig(Rem(t + 0.5 * h, FromEig(a)));
+  b := E2y + FQ * Na;
+  Nb := ToEig(Rem(t + 0.5 * h, FromEig(b)));
+  c := FE2 * a + FQ * (2.0 * Nb - Ny);
+  Nc := ToEig(Rem(t + h, FromEig(c)));
+  U := FromEig(FE * yh + FF1 * Ny + FF2 * (Na + Nb) + FF3 * Nc);
+  t := t + h;
+end;
+
+constructor TSBDF2Tensor.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+var
+  k: Integer;
+begin
+  inherited Create(Lx, Ly, F, Dt, FullRHS);
+  FC1 := TVMobjZ.Create(FNy, FNx);
+  FC2 := TVMobjZ.Create(FNy, FNx);
+  for k := 0 to FNy * FNx - 1 do
+  begin
+    FC1.DataPtr[k] := ZDiv(Cplx(1, 0), Cplx(1 - Dt * FLam[k].re, -Dt * FLam[k].im));
+    FC2.DataPtr[k] := ZDiv(Cplx(1, 0), Cplx(1.5 - Dt * FLam[k].re, -Dt * FLam[k].im));
+  end;
+end;
+
+procedure TSBDF2Tensor.Restart;
+begin
+  FStarted := False;
+end;
+
+procedure TSBDF2Tensor.Step(var t: Double; var U: TVMobj);
+var
+  Ny, r: TVMobj;
+begin
+  Ny := Rem(t, U);
+  if not FStarted then
+  begin
+    r := FromEig(FC1 * ToEig(U + FDt * Ny));     // semi-implicit Euler
+    FStarted := True;
+  end
+  else
+    r := FromEig(FC2 * ToEig(2.0 * U - 0.5 * FYPrev + FDt * (2.0 * Ny - FNPrev)));
+  FYPrev := U; FNPrev := Ny;
+  U := r;
   t := t + FDt;
 end;
 

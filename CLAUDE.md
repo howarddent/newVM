@@ -1371,6 +1371,25 @@ vector (in an objfpc unit pass it with `@`).
   `FullRHS = True`): `TLawsonRK4`, `TETDRK4`, `TStrangRK4`, `TSBDF2`
   (first step semi-implicit Euler), and `TSBDF2Sparse` (sparse L and
   mass matrix, two `TPardisoFactor`s).
+- **On a two-dimensional field** (added 2026-12-12): the state is a
+  matrix U (Ny, Nx) and the linear part is `Ly U + U Lx'` (flattened:
+  `Kron(Ly, I) + Kron(I, Lx)`), so nothing of size (Nx Ny)^2 is formed.
+  `Create(Lx, Ly, F, Dt, FullRHS)`; F takes and returns the field.
+  - `TLawsonRK4Tensor`, `TStrangRK4Tensor`: `exp(h L) U =
+    exp(h Ly) U exp(h Lx)'`, two small `MatExp`s. Sound for any Lx, Ly.
+  - `TETDRK4Tensor`, `TSBDF2Tensor`: phi functions and inverses of L do
+    not factorise, so these work in the eigenvectors of Lx and Ly
+    (`EigDecompose`, complex), where L multiplies by
+    `lambda_y(i) + lambda_x(j)`. `EigCondition` is the larger 1-norm
+    condition number of the two eigenvector matrices; rounding error
+    grows with it, so not for Chebyshev differentiation matrices.
+    The unit now uses `newVMComplex`.
+  - `RK45` takes a state of any shape (the column assert is gone for
+    it; `Rosenbrock` keeps it). `RK4Step`/`SSPRK3Step` always did.
+  - Tests (4 more, 412/412): each tensor class against its dense
+    counterpart on the flattened field with a cubic remainder, to
+    1e-12 (symmetric) and 1e-11 (unsymmetric, complex eigenvalues),
+    also with `FullRHS`. Not tried on a demo.
 - **`MatExp`, `MatPhi`, `MatNorm1`**: the matrix exponential (Higham's
   (13,13) Pade, Al-Mohy & Higham's scaling) and exp plus phi_1..k from
   one exponential of a block matrix.
@@ -1379,7 +1398,7 @@ vector (in an objfpc unit pass it with `@`).
 - **`newVMsparse.pas` gained** `SparseCombine(alpha, A, beta, B)`
   (union pattern, zeros that cancel kept), `SparseIdentity(N)` and
   `SparseSamePattern(A, B)` for it.
-- **Tests**: `TVMODETests` (19; 15 without the sparse ones) in
+- **Tests**: `TVMODETests` (23; 19 without the sparse ones) in
   `newVMTests.pas`: orders of accuracy (RK4 16-fold, SSP-RK3 8-fold,
   Lawson and ETDRK4 16-fold, Strang and SBDF2 4-fold a halving) and
   closed forms (oscillator, a stiff 2 x 2 system, a forced equation,
