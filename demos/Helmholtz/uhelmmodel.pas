@@ -84,31 +84,26 @@ const
 type
   TTriangle = array[0..2] of Integer;
 
-  { THelmholtz }
-  THelmholtz = class
-  private
-    FBins: array of array of Integer;
-    FNBin: Integer;
-    FLast: Integer;
+  { THelmBase: the data every method leaves, and the exact field }
+  THelmBase = class
+  protected
     FRadius, FSep, FWinding, FOuter: Double;
-    procedure BuildBins;
-    function Inside(T: Integer; PR, PZ: Double; out L0, L1, L2: Double): Boolean;
-    function Locate(PR, PZ: Double; out L0, L1, L2: Double): Integer;
   public
-    NNodes, NTri: Integer;
+    MethodName: string;
+    NNodes, NTri, NElem: Integer;
     R, Z, U: TDoubleArray;            { node positions and u = A/r }
     BzN, BrN, Psi: TDoubleArray;      { at the nodes, per ampere-turn }
-    Tri: array of TTriangle;
+    Tri: array of TTriangle;          { triangles for contouring }
+    { the elements' edges, r0 z0 r1 z1 each, when they are not Tri's }
+    ElemLines: array of array[0..3] of Double;
     Unknowns, NonZeros: Integer;
     MeshMs, AssembleMs, SolveMs: Double;
-    { Radius: the windings' mean radius. Sep: between the coils' mid
-      planes. Winding: the side of each winding's square cross-section.
-      Fineness scales the element sizes (1 = normal, smaller = finer). }
-    constructor Create(Radius, Sep, Winding, Fineness: Double);
-    { the finite element field at a point (|PR| is used) }
-    procedure FieldAt(PR, PZ: Double; out BR, BZ: Double);
-    { the exact field of the same windings }
-    procedure ExactField(PR, PZ: Double; out BR, BZ: Double);
+    { the field at a point (|PR| is used) }
+    procedure FieldAt(PR, PZ: Double; out BR, BZ: Double); virtual; abstract;
+    { the exact field of the same windings: NG x NG Gauss points each }
+    procedure ExactField(PR, PZ: Double; out BR, BZ: Double; NG: Integer = 4);
+    { the exact u = A/r, the same way }
+    function ExactU(PR, PZ: Double; NG: Integer = 4): Double;
     { the exact largest field, which is on the windings' inner face:
       searched over a grid there, each winding summed over 60 x 60
       filaments }
@@ -119,8 +114,29 @@ type
     property Outer: Double read FOuter;
   end;
 
+  { THelmholtz: FEM4 triangles on a gmsh mesh }
+  THelmholtz = class(THelmBase)
+  private
+    FBins: array of array of Integer;
+    FNBin: Integer;
+    FLast: Integer;
+    procedure BuildBins;
+    function Inside(T: Integer; PR, PZ: Double; out L0, L1, L2: Double): Boolean;
+    function Locate(PR, PZ: Double; out L0, L1, L2: Double): Integer;
+  public
+    { Radius: the windings' mean radius. Sep: between the coils' mid
+      planes. Winding: the side of each winding's square cross-section.
+      Fineness scales the element sizes (1 = normal, smaller = finer). }
+    constructor Create(Radius, Sep, Winding, Fineness: Double);
+    procedure FieldAt(PR, PZ: Double; out BR, BZ: Double); override;
+  end;
+
 { the field of a circular filament of radius A at height ZA carrying 1 A }
 procedure LoopField(A, ZA, PR, PZ: Double; out BR, BZ: Double);
+{ and its u = A_phi / r }
+function LoopU(A, ZA, PR, PZ: Double): Double;
+{ the N-point Gauss-Legendre rule on -1 .. 1 }
+procedure GaussRule(N: Integer; out T, W: TDoubleArray);
 
 implementation
 
@@ -134,10 +150,35 @@ const
 {$ELSE}
   GmshExecutable = 'gmsh';
 {$ENDIF}
-  Gauss4T: array[0..3] of Double = (-0.8611363115940526, -0.3399810435848563,
-    0.3399810435848563, 0.8611363115940526);
-  Gauss4W: array[0..3] of Double = (0.3478548451374538, 0.6521451548625461,
-    0.6521451548625461, 0.3478548451374538);
+
+procedure GaussRule(N: Integer; out T, W: TDoubleArray);
+var
+  I, K, It: Integer;
+  X, P0, P1, P2, DP, DX: Double;
+begin
+  SetLength(T, N);
+  SetLength(W, N);
+  for I := 0 to N - 1 do begin
+    X := -Cos(Pi * (I + 0.75) / (N + 0.5));
+    DP := 1;
+    for It := 1 to 60 do begin
+      P0 := 1;
+      P1 := X;
+      for K := 2 to N do begin
+        P2 := ((2 * K - 1) * X * P1 - (K - 1) * P0) / K;
+        P0 := P1;
+        P1 := P2;
+      end;
+      if N = 1 then P0 := 1;
+      DP := N * (P0 - X * P1) / (1 - X * X);
+      DX := P1 / DP;
+      X := X - DX;
+      if Abs(DX) < 1e-15 then Break;
+    end;
+    T[I] := X;
+    W[I] := 2 / ((1 - X * X) * DP * DP);
+  end;
+end;
 
 { complete elliptic integrals K(m) and E(m), m = k^2 < 1, by the
   arithmetic-geometric mean }
@@ -181,27 +222,63 @@ begin
     BR := C * DZ / PR * (-K + (A * A + PR * PR + DZ * DZ) / Dn * E);
 end;
 
-procedure THelmholtz.ExactField(PR, PZ: Double; out BR, BZ: Double);
+function LoopU(A, ZA, PR, PZ: Double): Double;
+var
+  DZ, Q, M, K, E: Double;
+begin
+  PR := Abs(PR);
+  DZ := PZ - ZA;
+  Q := Sqr(A + PR) + DZ * DZ;
+  M := 4 * A * PR / Q;
+  if M < 1e-3 then
+    { the series: the closed form cancels as r goes to 0 }
+    Result := Mu0 * A * A / (4 * Q * Sqrt(Q)) * (1 + 0.75 * M + 75 / 128 * M * M)
+  else begin
+    EllipticKE(M, K, E);
+    Result := Mu0 / (Pi * Sqrt(M)) * Sqrt(A / PR) * ((1 - 0.5 * M) * K - E) / PR;
+  end;
+end;
+
+procedure THelmBase.ExactField(PR, PZ: Double; out BR, BZ: Double; NG: Integer);
 var
   Coil, I, J: Integer;
   ZC, FR, FZ, W: Double;
+  GT, GW: TDoubleArray;
 begin
+  GaussRule(NG, GT, GW);
   BR := 0;
   BZ := 0;
   for Coil := 0 to 1 do begin
     if Coil = 0 then ZC := 0.5 * FSep else ZC := -0.5 * FSep;
-    for I := 0 to 3 do
-      for J := 0 to 3 do begin
-        LoopField(FRadius + 0.5 * FWinding * Gauss4T[I],
-          ZC + 0.5 * FWinding * Gauss4T[J], PR, PZ, FR, FZ);
-        W := 0.25 * Gauss4W[I] * Gauss4W[J];
+    for I := 0 to NG - 1 do
+      for J := 0 to NG - 1 do begin
+        LoopField(FRadius + 0.5 * FWinding * GT[I],
+          ZC + 0.5 * FWinding * GT[J], PR, PZ, FR, FZ);
+        W := 0.25 * GW[I] * GW[J];
         BR := BR + W * FR;
         BZ := BZ + W * FZ;
       end;
   end;
 end;
 
-procedure THelmholtz.ExactMax(out B, PR, PZ: Double);
+function THelmBase.ExactU(PR, PZ: Double; NG: Integer): Double;
+var
+  Coil, I, J: Integer;
+  ZC: Double;
+  GT, GW: TDoubleArray;
+begin
+  GaussRule(NG, GT, GW);
+  Result := 0;
+  for Coil := 0 to 1 do begin
+    if Coil = 0 then ZC := 0.5 * FSep else ZC := -0.5 * FSep;
+    for I := 0 to NG - 1 do
+      for J := 0 to NG - 1 do
+        Result := Result + 0.25 * GW[I] * GW[J] * LoopU(
+          FRadius + 0.5 * FWinding * GT[I], ZC + 0.5 * FWinding * GT[J], PR, PZ);
+  end;
+end;
+
+procedure THelmBase.ExactMax(out B, PR, PZ: Double);
 const
   NF = 60;
 var
@@ -274,6 +351,7 @@ var
 
 begin
   inherited Create;
+  MethodName := 'FEM4 triangles (TFace_T3V1), gmsh mesh';
   FRadius := Radius;
   FSep := Sep;
   FWinding := Winding;
@@ -359,6 +437,7 @@ begin
           Known[N0] := Mu0 * Moment / (4 * Pi * Rho * Rho * Rho);
         end;
     SetLength(Tri, NTri);
+    NElem := NTri;
   finally
     Gmsh.Free;
   end;

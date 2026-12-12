@@ -2596,6 +2596,54 @@ packages. Compiled binaries and each demo's own `lib/` output are
       and 755,538 8.3120 (meshing 38 s, solve 1.3 s).
     - The finer-mesh table (two halvings) is cached for each
       separation, element type and grid.
+  - **Spectral elements** (2026-12-12, `--elem=3` even mesh, `--elem=4`
+    graded; `--order=<0..4>` for order 2, 4, 6, 8, 10;
+    `uweaklapsem.pas`, class `TSpectralCapacitor`, whose header has the
+    method). **The default element choice since the same day.** The
+    element is FEM4's `TFace_QnV1` (below) through `TAssembly.Add`.
+    - **Element**: a rectangle with (P+1)^2 Gauss-Lobatto-Legendre
+      nodes and quadrature on them. 1-D stiffness `K1 = D' diag(w) D`
+      (exact), mass `diag(w)`. A rectangle's entries are
+      `(hy/hx) K1[i,k] w_j` (same j) plus `(hx/hy) w_i K1[j,l]` (same
+      i). Fixed nodes eliminated, `TripletsToSparse`, `PardisoSolve`;
+      charge = reactions.
+    - **`CXS.FEMLAP.Face_QnV1.pas`, `TFace_QnV1`** (added to FEM4's
+      `Source/Elements` 2026-12-12): a quadrangle of order P (1-30,
+      `DefaultOrder` 6; `CreateOrder(P)` or `Order :=`), one unknown a
+      node, local node `j (P+1) + i`. Geometry is the straight-sided
+      quadrangle through the four corner nodes; `SetCorners` places
+      every node. `Calc` gives a dense K (and a diagonal M when
+      `Transient`); `SetSourceOnFace/Edge/Node`, `CornerNode`,
+      `EdgeNode`, `Xi[]`, `Weight[]`. Checked on a skewed quadrangle,
+      order 7: rows of K sum to 1e-14, K times a linear function is
+      1e-14 at interior nodes, K symmetric, area exact.
+    - **Cost of going through the library**: the dense element matrix
+      stores the rectangle's zeros (2.2 M non-zeros at order 6 against
+      0.53 M), and `TAssembly.Add` reads it entry by entry. Order 6
+      graded: assembly 156 ms, solve 84 ms (25 and 68 ms with the
+      demo's first, hand-assembled version); order 10 graded 2.4 s
+      (0.47 s). Same charges to 1e-6. The memo's table of ten solves
+      makes the demo take about 6 s to start.
+    - **Mesh**: lines x = const, y = const about 0.25 apart, the plates
+      on element edges. Graded: lines at h 0.15^k (k = 1 .. layers)
+      either side of each plate end in x and y; layers = the order, 8
+      at most. **12 layers at 0.15 (elements of 1e-10) lose the charge's
+      fourth digit to rounding**; 0.3 with 12 is fine.
+    - **Charge** at the default plates, order 2 / 4 / 6 / 8 / 10:
+      even mesh 8.5999 / 8.3891 / 8.3475 / 8.3323 / 8.3250 (207 to
+      6,159 unknowns); graded 8.3418 / 8.31185 / 8.311502 / 8.311497 /
+      8.311495 (927 to 158,799 unknowns). **So the
+      charge is 8.31150**, where the grids and gmsh meshes extrapolated
+      to 8.311. The even mesh gains little from the order: the 1/sqrt
+      singularity at the plate ends.
+    - The equipotentials, field lines and differences use the solution
+      evaluated at the grid's nodes (`SampleGrid`, barycentric). The
+      charge density leaves out nodes within 0.004 of the ends. "Show
+      the elements"/"nodes" draw the mesh lines and the nodes. The memo
+      has the charge against order for both meshes, cached for each
+      separation.
+    - FPC: a nested procedure cannot use the outer routine's locals as
+      `for` counters ("illegal counter variable").
   - The form keeps the contour plot's x and y scales about equal by
     setting the right panel's width (`FormResize`).
   - `--grid=<0..2>`, `--test=<0..2>`, `--width=<0..4>`, `--sep=<0..2>`,
@@ -2649,13 +2697,86 @@ packages. Compiled binaries and each demo's own `lib/` output are
       8 % low** (14.3 coarse, 19.0 very fine): node averages where the
       field changes fast. The memo gives both.
     - 40 mm apart: centre 2.393 mT, axis maximum 2.904 at z = +-18 mm.
+  - **200 mm coils** (2026-12-11, a first combo, `--coil=<0|1>`): 500
+    turns, 200 mm mean diameter, windings 20, 30 or 40 mm square;
+    choosing them sets the separation to 100 mm and the current to
+    6.7 A. `CoilRadius`, `Turns`, `ViewZ`, `ViewR` are unit variables
+    set by `SetCoil`. The memo gives each coil's wire section, current
+    density, resistance and power (65 % copper fill, 20 C).
+    - 6.7 A, 100 mm apart: centre 30.10 / 30.08 / 30.05 mT exact for
+      the 20 / 30 / 40 mm winding (FEM 0.04-0.08 % low); 466 / 207 /
+      117 W a coil at 12.9 / 5.7 / 3.2 A/mm2; largest field 76 / 56 /
+      46 mT (FEM 1-3 % low).
+    - Uniform to 0.01 %: 18.8 / 16.3 / 12.5 mm long and 26 / 29 / 35 mm
+      across (exact), about 8 cm3 in each case. A thick square winding
+      at separation = radius is no longer the best spacing: the region
+      shortens along the axis and widens.
   - Lines of force are contours of r A at levels that a uniform field of
     the centre's strength would put at equal steps of r.
+  - **Spectral elements** (2026-12-12, a "method" combo, `--method=<0..4>`:
+    0 the gmsh triangles, 1-4 `TFace_QnV1` of order 4, 6, 8, 10;
+    **default order 6**; `uhelmsem.pas`, class `THelmholtzSEM`, whose
+    header has the method). `THelmBase` in `uhelmmodel.pas` now holds
+    the results and the exact field; `THelmholtz` (triangles) and
+    `THelmholtzSEM` descend from it.
+    - **Element changes for it** (`TFace_QnV1`): `SetNodeConductivity`
+      (a factor on `Conductivity` at each node, here r^3; stays set
+      until `ClearNodeConductivity`), `SetSourceOnFace` with a value a
+      node (mu0 J r^2), and `Deriv[q, i]`, the differentiation matrix.
+    - **Mesh**: rectangles on lines r = const, z = const; each winding
+      one element; elements double in size away from the windings, to
+      Radius/4 at most inside the coils. No gmsh. 286 elements for the
+      50 mm coils. A winding wider than Radius/8 (the 200 mm coils')
+      gets one extra line 0.15 of its width either side of each edge:
+      without it the 30 mm winding's error over the centre region
+      stuck at 6e-5 to 8e-5 from order 8 up. More layers change
+      nothing.
+    - **Field**: the element's polynomial differentiated exactly
+      (`FieldAt`); node values average the elements at the node.
+    - **"Compare the methods"** button (`--compare`): all eight solves
+      on the present coils, in the memo. Error = |B - B_exact| over
+      the centre's exact field (12 x 12 Gauss points a winding), at the
+      centre and the largest over r, |z| <= 0.6 a; time = mesh +
+      assembly + solve. 50 mm coils, 25 mm apart, 2 mm winding:
+
+      | Method | unknowns | ms | centre | largest |
+      |---|---|---|---|---|
+      | triangles, coarse | 1,407 | 100 | 6.5e-3 | 8.9e-3 |
+      | normal | 5,339 | 243 | 1.5e-3 | 2.4e-3 |
+      | fine | 20,792 | 757 | 3.7e-4 | 7.8e-4 |
+      | very fine | 82,187 | 3,202 | 9.3e-5 | 1.4e-4 |
+      | spectral 4 | 4,524 | 25 | 2.6e-4 | 3.0e-4 |
+      | spectral 6 | 10,218 | 96 | 2.8e-6 | 6.6e-6 |
+      | spectral 8 | 18,200 | 265 | 1.7e-8 | 1.4e-7 |
+      | spectral 10 | 28,470 | 522 | 1.3e-8 | 1.6e-8 |
+
+      Triangles: the error falls fourfold for four times the unknowns
+      (second order), and most of the time is gmsh. Order 4 is a little more
+      accurate than the fine triangles in 1/30 of the time; order 6 is
+      20 to 30 times more accurate than the very fine mesh in 1/30 of
+      the time.
+    - **The floor is the outer boundary**: its dipole value limits the
+      centre to about 1e-8. With the exact u there
+      (`Create(..., ExactBoundary = True)`, not in the form) order 10
+      gives 7e-11 at the centre and 3e-9 over the region.
+    - **Largest field**: 19.77 mT against the grid search's 19.74
+      (+0.15 % at every order from 4, so the search is the less exact);
+      triangles 18.1.
+    - **200 mm coils**, order 6 / 8 / 10, largest error: 20 mm winding
+      3.8e-6 / 6.6e-8 / 1.0e-8; 30 mm 2.6e-5 / 2.3e-6 / 7.8e-8; 40 mm
+      3.9e-5 / 4.2e-6 / 4.6e-7. Fine triangles 0.7e-3 to 1.4e-3.
+    - **A 0.01 % tolerance needs order 8 or more** on the 200 mm coils:
+      at order 6 the 30 mm winding's uniform region came out 27.5 mm
+      across against 28.75.
+    - The memo's centre field now has six decimals and uses the 12 x 12
+      exact field. `ExactField` and the new `ExactU` take the number of
+      Gauss points (`GaussRule`). FPC: a local `Name` in a form method
+      is a duplicate identifier.
   - FPC traps: public fields `Bz`/`Br` beside locals `BZ`/`BR` ("illegal
     qualifier"), so `BzN`/`BrN`; a parameter `Caption` or `Checked` in a
     form method is a duplicate identifier.
-  - `--sep=<mm>`, `--current=<A>`, `--tol=<0..3>`, `--mesh=<0..3>`,
-    `--winding=<0..2>`, `--noflux`, `--elements`, `--nodes`,
+  - `--coil=<0|1>`, `--sep=<mm>`, `--current=<A>`, `--tol=<0..3>`,
+    `--method=<0..4>`, `--compare`, `--mesh=<0..3>`, `--winding=<0..2>`, `--noflux`, `--elements`, `--nodes`,
     `--snapshot=<prefix>` (`_field.png`, `_axis.png`, `_uniform.png`,
     prints the memo). Build with `--ws=gtk2`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a

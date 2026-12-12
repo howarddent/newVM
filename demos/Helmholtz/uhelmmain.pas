@@ -15,7 +15,8 @@ unit uhelmmain;
 {*******************************************************************************
 
      Demo: the magnetic field of a pair of Helmholtz coils - two coaxial
-     coils of 100 turns and 50 mm diameter - by finite elements with the
+     coils of 100 turns and 50 mm diameter, or of 500 turns and 200 mm
+     with larger windings - by finite elements with the
      FEM4 library on a gmsh unstructured mesh. The mathematics is in
      uhelmmodel.pas.
 
@@ -45,8 +46,12 @@ unit uhelmmain;
      The model is solved for one ampere-turn; the current only scales
      it, so changing the current or the tolerance does not re-solve.
 
-     COMMAND LINE: --sep=<mm>, --current=<A>, --tol=<0..3> (5, 1, 0.1,
-     0.01 %), --mesh=<0..3> (coarse .. very fine), --winding=<0..2> (1,
+     COMMAND LINE: --coil=<0|1> (50 mm, 100 turns; 200 mm, 500 turns
+     with windings of 20, 30, 40 mm), --sep=<mm>, --current=<A>, --tol=<0..3> (5, 1, 0.1,
+     0.01 %), --method=<0..4> (FEM4 triangles on a
+     gmsh mesh, or FEM4 spectral elements of order 4, 6, 8, 10; default
+     2), --compare (the comparison table), --mesh=<0..3> (the gmsh mesh,
+     coarse .. very fine), --winding=<0..2> (1,
      2, 4 mm), --noflux, --elements, --nodes, --snapshot=<prefix> saves
      <prefix>_field.png, _axis.png and _uniform.png, prints the memo and
      exits.
@@ -59,7 +64,7 @@ interface
 
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Spin,
-  newVM, uVMPlot2D, uhelmmodel;
+  newVM, uVMPlot2D, uhelmmodel, uhelmsem;
 
 const
   GridR = 160;          { the uniformity grid: 0 .. radius in GridR steps }
@@ -81,10 +86,12 @@ type
     FPlotF, FPlotA, FPlotD: TVMPlot2D;
     FLeft, FRight: TPanel;
     FSep, FCurrent: TFloatSpinEdit;
-    FTol, FMesh, FWinding: TComboBox;
+    FCoil, FTol, FMethod, FMesh, FWinding: TComboBox;
+    FCompareKey, FCompareText: string;
+    FHelmBtn: TButton;
     FFlux, FElems, FNodes: TCheckBox;
     FMemo: TMemo;
-    FModel: THelmholtz;
+    FModel: THelmBase;
     FKey: string;
     FExMax, FExMaxR, FExMaxZ: Double;
     FDevFem, FDevExact: TDevGrid;
@@ -94,7 +101,12 @@ type
     function AddCombo(const Items: array of string; const Option: string;
       Default: Integer): TComboBox;
     function AddCheck(const ACaption: string; AChecked: Boolean): TCheckBox;
+    procedure CoilChange(Sender: TObject);
+    procedure SetCoil(Reset: Boolean);
     procedure HelmholtzClick(Sender: TObject);
+    procedure CompareClick(Sender: TObject);
+    function GeometryKey: string;
+    function NewModel(Method, MeshIndex: Integer): THelmBase;
     procedure ControlChange(Sender: TObject);
     procedure RightResize(Sender: TObject);
     procedure FormResize(Sender: TObject);
@@ -111,13 +123,21 @@ implementation
 {$R *.lfm}
 
 const
-  CoilRadius = 0.025;                       { 50 mm diameter }
-  Turns = 100;
+  CoilRadiusOf: array[0..1] of Double = (0.025, 0.100);
+  TurnsOf: array[0..1] of Integer = (100, 500);
+  CurrentOf: array[0..1] of Double = (1, 6.7);
+  CopperFill = 0.65;         { the share of a winding's section that is copper }
+  CopperRho = 1.72e-8;       { ohm m, at 20 C }
   TolChoice: array[0..3] of Double = (0.05, 0.01, 0.001, 0.0001);
   MeshChoice: array[0..3] of Double = (2, 1, 0.5, 0.25);
-  WindingChoice: array[0..2] of Double = (0.001, 0.002, 0.004);
-  ViewZ = 0.075;                            { the section drawn: |z| <= }
-  ViewR = 0.050;                            { and |r| <= }
+  WindingChoice: array[0..1, 0..2] of Double = ((0.001, 0.002, 0.004),
+    (0.020, 0.030, 0.040));
+
+var
+  CoilRadius: Double = 0.025;     { the chosen coils' mean radius }
+  Turns: Integer = 100;
+  ViewZ: Double = 0.075;          { the section drawn: |z| <= 3 radii }
+  ViewR: Double = 0.050;          { and |r| <= 2 radii }
 
 type
   TSegments = record
@@ -306,29 +326,43 @@ begin
   FLeft.BevelOuter := bvNone;
   FLeft.BorderSpacing.Around := 6;
 
-  AddLabel(Format('Two coils, %d turns each, 50 mm mean diameter', [Turns]));
+  FCoil := AddCombo(['two coils of 100 turns, 50 mm mean diameter',
+    'two coils of 500 turns, 200 mm mean diameter'], 'coil', 0);
+  CoilRadius := CoilRadiusOf[FCoil.ItemIndex];
   FSep := AddSpin('Separation of the coils'' mid planes (mm)', 'sep',
-    1000 * CoilRadius, 5, 100, 0.5);
+    1000 * CoilRadius, 5, 400, 0.5);
   Btn := TButton.Create(Self);
   Btn.Parent := FLeft;
   Btn.Align := alTop;
   Btn.Top := 10000;
   Btn.BorderSpacing.Bottom := 6;
-  Btn.Caption := 'Helmholtz spacing: separation = radius (25 mm)';
+  FHelmBtn := Btn;
   Btn.OnClick := @HelmholtzClick;
-  FCurrent := AddSpin('Current in each turn (A)', 'current', 1, 0.01, 100, 0.1);
+  FCurrent := AddSpin('Current in each turn (A)', 'current',
+    CurrentOf[FCoil.ItemIndex], 0.01, 100, 0.1);
   FTol := AddCombo(['uniform: within 5 % of the centre field',
     'uniform: within 1 % of the centre field',
     'uniform: within 0.1 % of the centre field',
     'uniform: within 0.01 % of the centre field'], 'tol', 1);
-  FMesh := AddCombo(['mesh: coarse', 'mesh: normal', 'mesh: fine',
-    'mesh: very fine (a few seconds)'], 'mesh', 2);
+  FMethod := AddCombo(['FEM4 triangles on a gmsh mesh',
+    'FEM4 spectral elements, order 4', 'FEM4 spectral elements, order 6',
+    'FEM4 spectral elements, order 8', 'FEM4 spectral elements, order 10'],
+    'method', 2);
+  FMesh := AddCombo(['gmsh mesh (triangles only): coarse', 'gmsh mesh: normal',
+    'gmsh mesh: fine', 'gmsh mesh: very fine (a few seconds)'], 'mesh', 2);
   FWinding := AddCombo(['winding cross-section 1 x 1 mm',
     'winding cross-section 2 x 2 mm', 'winding cross-section 4 x 4 mm'],
     'winding', 1);
   FFlux := AddCheck('Lines of force', not Application.HasOption('noflux'));
   FElems := AddCheck('Show the elements', Application.HasOption('elements'));
   FNodes := AddCheck('Show the nodes', Application.HasOption('nodes'));
+  Btn := TButton.Create(Self);
+  Btn.Parent := FLeft;
+  Btn.Align := alTop;
+  Btn.Top := 10000;
+  Btn.BorderSpacing.Bottom := 6;
+  Btn.Caption := 'Compare the methods (several seconds)';
+  Btn.OnClick := @CompareClick;
 
   FMemo := TMemo.Create(Self);
   FMemo.Parent := FLeft;
@@ -355,20 +389,164 @@ begin
   FPlotF.Parent := Self;
   FPlotF.Align := alClient;
 
+  SetCoil(False);
   Recompute;
+  FCoil.OnChange := @CoilChange;
   FSep.OnChange := @ControlChange;
   FCurrent.OnChange := @ControlChange;
   FTol.OnChange := @ControlChange;
   FMesh.OnChange := @ControlChange;
+  FMethod.OnChange := @ControlChange;
   FWinding.OnChange := @ControlChange;
   FFlux.OnChange := @ControlChange;
   FElems.OnChange := @ControlChange;
   FNodes.OnChange := @ControlChange;
 end;
 
+{ the chosen coils: their radius and turns, the view, the range of the
+  separation and the windings on offer; Reset also puts the separation
+  and the current to that choice's defaults }
+procedure TForm1.SetCoil(Reset: Boolean);
+var
+  K, Keep: Integer;
+begin
+  K := FCoil.ItemIndex;
+  CoilRadius := CoilRadiusOf[K];
+  Turns := TurnsOf[K];
+  ViewZ := 3 * CoilRadius;
+  ViewR := 2 * CoilRadius;
+  FSep.Increment := 20 * CoilRadius;
+  FHelmBtn.Caption := Format('Helmholtz spacing: separation = radius (%.0f mm)',
+    [1000 * CoilRadius]);
+  Keep := FWinding.ItemIndex;
+  FWinding.Items.Clear;
+  for K := 0 to 2 do
+    FWinding.Items.Add(Format('winding cross-section %.0f x %.0f mm',
+      [1000 * WindingChoice[FCoil.ItemIndex, K], 1000 * WindingChoice[FCoil.ItemIndex, K]]));
+  FWinding.ItemIndex := Keep;
+  if Reset then begin
+    FSep.Value := 1000 * CoilRadius;
+    FCurrent.Value := CurrentOf[FCoil.ItemIndex];
+  end;
+end;
+
+procedure TForm1.CoilChange(Sender: TObject);
+begin
+  if FBusy then Exit;
+  FBusy := True;
+  try
+    SetCoil(True);
+  finally
+    FBusy := False;
+  end;
+  ControlChange(nil);
+end;
+
 procedure TForm1.FormDestroy(Sender: TObject);
 begin
   FModel.Free;
+end;
+
+function TForm1.GeometryKey: string;
+begin
+  Result := Format('%.6f %d %d', [FSep.Value, FCoil.ItemIndex, FWinding.ItemIndex]);
+end;
+
+{ method 0: triangles on gmsh mesh number MeshIndex; 1 .. 4: spectral
+  elements of order 4, 6, 8, 10 }
+function TForm1.NewModel(Method, MeshIndex: Integer): THelmBase;
+var
+  Sep, Wind: Double;
+begin
+  Wind := WindingChoice[FCoil.ItemIndex, FWinding.ItemIndex];
+  { the windings must not overlap each other }
+  Sep := EnsureRange(0.001 * FSep.Value, 1.05 * Wind, 4 * CoilRadius);
+  if Method = 0 then
+    Result := THelmholtz.Create(CoilRadius, Sep, Wind, MeshChoice[MeshIndex])
+  else
+    { a winding that is large beside the radius gets one layer of lines
+      close to its edges: without, the elements round it are too big }
+    Result := THelmholtzSEM.Create(CoilRadius, Sep, Wind, 2 * Method + 2,
+      IfThen(Wind > CoilRadius / 8, 1, 0));
+end;
+
+{ every method on the present coils: unknowns, time, and the error
+  against the exact field (12 x 12 Gauss points a winding) at the centre
+  and over r <= 0.6 a, |z| <= 0.6 a }
+procedure TForm1.CompareClick(Sender: TObject);
+const
+  MeshName: array[0..3] of string = ('coarse', 'normal', 'fine', 'very fine');
+var
+  Run, IR, IZ: Integer;
+  H: THelmBase;
+  BR, BZ, ER, EZ, B0, E0, MaxE: Double;
+  PtR, PtZ, ExR, ExZ: array of Double;
+  RunName: string;
+  L: TStringList;
+begin
+  if FBusy then Exit;
+  FBusy := True;
+  Screen.Cursor := crHourGlass;
+  L := TStringList.Create;
+  try
+    L.Add('');
+    L.Add('COMPARISON on these coils. Error: |B - B_exact|');
+    L.Add('over |B_exact(centre)|, at the centre and the');
+    L.Add('largest over r <= 0.6 a, |z| <= 0.6 a. Time: mesh,');
+    L.Add('assembly and solve.');
+    L.Add('               unknowns   ms    centre   largest');
+    H := nil;
+    for Run := 0 to 7 do begin
+      try
+        if Run < 4 then begin
+          H := NewModel(0, Run);
+          RunName := 'tri. ' + MeshName[Run];
+        end
+        else begin
+          H := NewModel(Run - 3, 0);
+          RunName := Format('spectral %d', [2 * (Run - 3) + 2]);
+        end;
+      except
+        on E: Exception do begin
+          L.Add('  ' + E.Message);
+          Continue;
+        end;
+      end;
+      try
+        if Length(PtR) = 0 then begin
+          SetLength(PtR, 13 * 25);  SetLength(PtZ, 13 * 25);
+          SetLength(ExR, 13 * 25);  SetLength(ExZ, 13 * 25);
+          for IR := 0 to 12 do
+            for IZ := 0 to 24 do begin
+              PtR[IR * 25 + IZ] := IR * 0.05 * CoilRadius;
+              PtZ[IR * 25 + IZ] := (IZ - 12) * 0.05 * CoilRadius;
+              H.ExactField(PtR[IR * 25 + IZ], PtZ[IR * 25 + IZ],
+                ExR[IR * 25 + IZ], ExZ[IR * 25 + IZ], 12);
+            end;
+        end;
+        H.ExactField(0, 0, ER, E0, 12);
+        H.FieldAt(0, 0, BR, B0);
+        MaxE := 0;
+        for IR := 0 to High(PtR) do begin
+          H.FieldAt(PtR[IR], PtZ[IR], BR, BZ);
+          MaxE := Max(MaxE, Hypot(BZ - ExZ[IR], BR - ExR[IR]) / E0);
+        end;
+        L.Add(Format('%-14s %8d %5.0f  %8.1e  %8.1e', [RunName, H.Unknowns,
+          H.MeshMs + H.AssembleMs + H.SolveMs, Abs(B0 - E0) / E0, MaxE]));
+      finally
+        FreeAndNil(H);
+      end;
+    end;
+    L.Add('(the outer boundary carries a dipole''s value,');
+    L.Add('which limits every method to about 1e-8)');
+    FCompareText := L.Text;
+    FCompareKey := GeometryKey;
+    Recompute;
+  finally
+    L.Free;
+    Screen.Cursor := crDefault;
+    FBusy := False;
+  end;
 end;
 
 procedure TForm1.HelmholtzClick(Sender: TObject);
@@ -409,16 +587,14 @@ end;
 procedure TForm1.Solve;
 var
   Key: string;
-  Sep, Wind, BR, BZ, B0, E0, PR, PZ: Double;
+  BR, BZ, B0, E0, PR, PZ: Double;
   IZ, IR: Integer;
 begin
-  Wind := WindingChoice[FWinding.ItemIndex];
-  { the windings must not overlap each other }
-  Sep := Max(0.001 * FSep.Value, Wind + 0.0005);
-  Key := Format('%.6f %d %d', [Sep, FWinding.ItemIndex, FMesh.ItemIndex]);
+  Key := Format('%.6f %d %d %d %d', [FSep.Value, FCoil.ItemIndex, FWinding.ItemIndex,
+    FMesh.ItemIndex, FMethod.ItemIndex]);
   if (FModel <> nil) and (Key = FKey) then Exit;
   FreeAndNil(FModel);
-  FModel := THelmholtz.Create(CoilRadius, Sep, Wind, MeshChoice[FMesh.ItemIndex]);
+  FModel := NewModel(FMethod.ItemIndex, FMesh.ItemIndex);
   FKey := Key;
   FModel.ExactMax(FExMax, FExMaxR, FExMaxZ);
   FModel.FieldAt(0, 0, BR, B0);
@@ -439,7 +615,7 @@ const
   NAxis = 301;
   NDev = 201;
 var
-  M: THelmholtz;
+  M: THelmBase;
   NI, Tol, BR, BZ, B0, E0, BMax, B, MaxR, MaxZ, AxisMax, AxisMaxZ, Lim, V: Double;
   I, J, K, T, NKeep: Integer;
   RegF, RegE: TRegion;
@@ -475,7 +651,7 @@ begin
   NI := Turns * FCurrent.Value;
   Tol := TolChoice[FTol.ItemIndex];
   M.FieldAt(0, 0, BR, B0);
-  M.ExactField(0, 0, BR, E0);
+  M.ExactField(0, 0, BR, E0, 12);
 
   { the largest field anywhere (at a node: the field is linear between) }
   BMax := 0;  MaxR := 0;  MaxZ := 0;
@@ -519,11 +695,18 @@ begin
     [M.Sep / M.Radius]));
   L.Add(Format('Current %.2f A: %.0f ampere-turns a coil',
     [FCurrent.Value, NI]));
+  { each coil's wire, from the copper in the winding's section }
+  V := CopperFill * Sqr(M.Winding) / Turns;
+  B := CopperRho * 2 * Pi * M.Radius * Turns / V;
+  L.Add(Format('  wire %.3g mm2 (%.0f %% copper fill): %.3g A/mm2,',
+    [1e6 * V, 100 * CopperFill, FCurrent.Value / (1e6 * V)]));
+  L.Add(Format('  %.3g ohm and %.3g W a coil at 20 C',
+    [B, Sqr(FCurrent.Value) * B]));
   L.Add('');
   L.Add('FIELD AT THE CENTRE');
-  L.Add(Format('  finite elements   %9.4f mT', [1000 * NI * B0]));
-  L.Add(Format('  exact             %9.4f mT',  [1000 * NI * E0]));
-  L.Add(Format('    (finite elements differ by %.3f %%)',
+  L.Add(Format('  finite elements   %11.6f mT', [1000 * NI * B0]));
+  L.Add(Format('  exact             %11.6f mT',  [1000 * NI * E0]));
+  L.Add(Format('    (finite elements differ by %.2g %%)',
     [100 * (B0 - E0) / E0]));
   L.Add('  thin Helmholtz pair, (4/5)^1.5 mu0 N I / a:');
   L.Add(Format('                    %9.4f mT',
@@ -540,10 +723,18 @@ begin
   L.Add('    current in a smaller one gives more.');
   L.Add(Format('  finite elements   %9.4f mT  (%.1f %%)',
     [1000 * NI * BMax, 100 * (BMax - FExMax) / FExMax]));
-  L.Add(Format('    at r = %.2f mm, z = %.2f mm. Low: the',
-    [1000 * MaxR, 1000 * MaxZ]));
-  L.Add('    field changes fast there and the nodes''');
-  L.Add('    values are averages over their triangles.');
+  if M is THelmholtz then begin
+    L.Add(Format('    at r = %.2f mm, z = %.2f mm. Low: the',
+      [1000 * MaxR, 1000 * MaxZ]));
+    L.Add('    field changes fast there and the nodes''');
+    L.Add('    values are averages over their triangles.');
+  end
+  else begin
+    L.Add(Format('    at r = %.2f mm, z = %.2f mm (the largest',
+      [1000 * MaxR, 1000 * MaxZ]));
+    L.Add('    node value; the "exact" figure is itself a');
+    L.Add('    search on a grid, good to about 0.2 %)');
+  end;
   L.Add('');
   L.Add(Format('UNIFORM REGION: within %.4g %% of the centre',
     [100 * Tol]));
@@ -558,14 +749,16 @@ begin
   L.Add(Format('  sampled every %.3f mm; red on the section',
     [1000 * CoilRadius / GridR]));
   L.Add('');
-  L.Add('FINITE ELEMENTS (FEM4, gmsh mesh, PARDISO)');
-  L.Add(Format('  %d nodes, %d triangles, %d unknowns',
-    [M.NNodes, M.NTri, M.Unknowns]));
+  L.Add('FINITE ELEMENTS (FEM4, PARDISO)');
+  L.Add('  ' + M.MethodName);
+  L.Add(Format('  %d nodes, %d elements, %d unknowns',
+    [M.NNodes, M.NElem, M.Unknowns]));
   L.Add(Format('  domain r <= %.0f mm, |z| <= %.0f mm',
     [1000 * M.Outer, 1000 * M.Outer]));
   L.Add(Format('  mesh %.0f ms, assembly %.0f ms, solve %.0f ms',
     [M.MeshMs, M.AssembleMs, M.SolveMs]));
   L.Add('  unknown u = A/r; div(r^3 grad u) = -mu0 J r^2');
+  if FCompareKey = GeometryKey then L.AddText(FCompareText);
   L.EndUpdate;
 
   { the section }
@@ -613,7 +806,17 @@ begin
   AddPoint(Frame, -1000 * ViewZ, -1000 * ViewR);  AddPoint(Frame, -1000 * ViewZ, 1000 * ViewR);
   AddPoint(Frame, 1000 * ViewZ, -1000 * ViewR);   AddPoint(Frame, 1000 * ViewZ, 1000 * ViewR);
   NKeep := 0;
-  if FElems.Checked then
+  if FElems.Checked and (Length(M.ElemLines) > 0) then begin
+    { lines across the whole domain: cut to the view }
+    for T := 0 to High(M.ElemLines) do
+      if M.ElemLines[T][0] = M.ElemLines[T][2] then begin
+        if M.ElemLines[T][0] <= ViewR then
+          AddPiece(Mesh, M.ElemLines[T][0], -ViewZ, M.ElemLines[T][0], ViewZ);
+      end
+      else if Abs(M.ElemLines[T][1]) <= ViewZ then
+        AddPiece(Mesh, 0, M.ElemLines[T][1], ViewR, M.ElemLines[T][1]);
+  end
+  else if FElems.Checked then
     for T := 0 to M.NTri - 1 do
       for J := 0 to 2 do begin
         I := M.Tri[T][J];
@@ -636,7 +839,7 @@ begin
   FPlotF.YAxisTitle := 'r (mm)';
   if FElems.Checked then
     FPlotF.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid,
-      Format('elements (%d triangles in all)', [M.NTri]))
+      Format('elements (%d in all)', [M.NElem]))
   else
     FPlotF.SetSeriesStyle(0, TColor($C8C8C8), 1.0, plsSolid, '');
   FPlotF.SetSeriesStyle(1, TColor($B0B0B0), 1.0, plsSolid, '');
@@ -727,6 +930,7 @@ begin
   OnResize := @FormResize;
   FormResize(nil);
   RightResize(nil);
+  if Application.HasOption('compare') then CompareClick(nil);
   if Application.HasOption('snapshot') then
     Application.QueueAsyncCall(@Snapshot, 0);
 end;

@@ -36,8 +36,10 @@ unit uweaklapmain;
 
      COMMAND LINE: --grid=<0..2> (41, 61, 81), --test=<0..2>,
      --width=<0..4> (1.25, 1.5, 2, 3, 4 grid steps), --sep=<0..2>
-     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --elem=<0..2> (FEM4 quadrilaterals, triangles, or a gmsh
-     unstructured mesh, which needs gmsh installed), --nofield, --elements, --nodes (draw the grid's cells and nodes),
+     (separation 0.2, 0.4, 0.8), --show=<0..3> (weak, Galerkin, finite differences, FEM4), --elem=<0..4>, default 4 (FEM4 quadrilaterals, triangles, a gmsh
+     unstructured mesh, which needs gmsh installed, or spectral elements
+     (uweaklapsem.pas) on an even or a graded mesh), --order=<0..4>
+     (spectral order 2, 4, 6, 8, 10), --nofield, --elements, --nodes (draw the grid's cells and nodes),
      --snapshot=<prefix> saves
      <prefix>_potential.png, _centre.png and _charge.png, prints the memo
      and exits.
@@ -50,7 +52,7 @@ interface
 
 uses
   Classes, SysUtils, Math, StrUtils, Forms, Controls, Graphics, ExtCtrls, StdCtrls,
-  newVM, uVMPlot2D, uweaklapmodel, uweaklapfem, uweaklapgmsh;
+  newVM, uVMPlot2D, uweaklapmodel, uweaklapfem, uweaklapgmsh, uweaklapsem;
 
 type
   TForm1 = class(TForm)
@@ -59,7 +61,11 @@ type
   private
     FPlotU, FPlotC, FPlotS: TVMPlot2D;
     FLeft, FRight: TPanel;
-    FGrid, FTest, FWidth, FSep, FShow, FElType: TComboBox;
+    FGrid, FTest, FWidth, FSep, FShow, FElType, FOrder: TComboBox;
+    FSemQ: array[0..1, 0..4] of Double;
+    FSemN: array[0..1, 0..4] of Integer;
+    FSemMs: array[0..1, 0..4] of Double;
+    FSemKey: Integer;
     FField, FNodes, FElems: TCheckBox;
     FFineKey: Integer;
     FFine: array[0..2] of record Q, MeshMs: Double; T: TFemTimes; end;
@@ -82,6 +88,7 @@ implementation
 
 const
   GridChoice: array[0..2] of Integer = (41, 61, 81);
+  SemOrders: array[0..4] of Integer = (2, 4, 6, 8, 10);
   WidthChoice: array[0..4] of Double = (1.25, 1.5, 2, 3, 4);
   SepChoice: array[0..2] of Double = (0.1, 0.2, 0.4);     { half-separation }
   PlateHalfWidth = 0.5;
@@ -296,6 +303,7 @@ end;
 procedure TForm1.FormCreate(Sender: TObject);
 begin
   FFineKey := -1;
+  FSemKey := -1;
   FLeft := TPanel.Create(Self);
   FLeft.Parent := Self;
   FLeft.Align := alLeft;
@@ -319,7 +327,12 @@ begin
 
   FElType := AddCombo(['FEM4 elements: quadrilaterals (4 nodes)',
     'FEM4 elements: triangles (3 nodes), two a cell',
-    'FEM4 elements: gmsh unstructured triangles'], 'elem', 0);
+    'FEM4 elements: gmsh unstructured triangles',
+    'FEM4 spectral elements (TFace_QnV1), even mesh',
+    'FEM4 spectral elements, graded to the plate ends'], 'elem', 4);
+  FOrder := AddCombo(['spectral elements: order 2', 'spectral elements: order 4',
+    'spectral elements: order 6', 'spectral elements: order 8',
+    'spectral elements: order 10'], 'order', 2);
 
   FField := TCheckBox.Create(Self);
   FField.Parent := FLeft;
@@ -377,6 +390,7 @@ begin
   FSep.OnChange := @ControlChange;
   FShow.OnChange := @ControlChange;
   FElType.OnChange := @ControlChange;
+  FOrder.OnChange := @ControlChange;
   FField.OnChange := @ControlChange;
   FElems.OnChange := @ControlChange;
   FNodes.OnChange := @ControlChange;
@@ -412,6 +426,10 @@ var
   MaxDiffFL, MaxDiffFF: Double;
   Tri, UseGmsh, OnMesh: Boolean;
   GM, GF: TGmshCapacitor;
+  SM, SF: TSpectralCapacitor;
+  UseSem, Graded: Boolean;
+  SemOrder, SemLayers, G: Integer;
+  FemName: string;
   GmshError: string;
   FineKey: Integer;
   ElName: string;
@@ -433,6 +451,7 @@ begin
 
   T0 := GetTickCount64;
   GM := nil;
+  SM := nil;
   Model := TWeakLaplace.Create(NGrid, FTest.ItemIndex, WidthChoice[FWidth.ItemIndex]);
   try
     TBuild := GetTickCount64 - T0;
@@ -462,6 +481,18 @@ begin
       end;
     UseGmsh := GM <> nil;
     Tri := FElType.ItemIndex = 1;
+    { spectral elements: with the graded mesh the layers go up with the
+      order, to 8 at most }
+    UseSem := FElType.ItemIndex >= 3;
+    Graded := FElType.ItemIndex = 4;
+    SemOrder := SemOrders[FOrder.ItemIndex];
+    SemLayers := IfThen(Graded, Min(SemOrder, 8), 0);
+    if UseSem then begin
+      SM := TSpectralCapacitor.Create(HalfSep, PlateHalfWidth, SemOrder, SemLayers);
+      FemName := 'spectral elements';
+    end
+    else
+      FemName := 'FEM4, sparse solve';
     if Tri or UseGmsh then ElName := 'TFace_T3V1' else ElName := 'TFace_Q4V1';
     if UseGmsh then begin
       Fem.U := GM.SampleGrid(NGrid);
@@ -474,6 +505,18 @@ begin
       FemT.SolveMs := GM.SolveMs;
       FemT.Unknowns := GM.Unknowns;
       FemT.NonZeros := GM.NonZeros;
+    end
+    else if UseSem then begin
+      Fem.U := SM.SampleGrid(NGrid);
+      Fem.PlateX := SM.PlateX;
+      Fem.SigmaTop := SM.SigmaTop;
+      Fem.QTop := SM.QTop;
+      Fem.QBot := SM.QBot;
+      Fem.Unknowns := SM.Unknowns;
+      FemT.AssembleMs := SM.AssembleMs;
+      FemT.SolveMs := SM.SolveMs;
+      FemT.Unknowns := SM.Unknowns;
+      FemT.NonZeros := SM.NonZeros;
     end
     else
       Fem := SolveFEM4(NGrid, HalfSep, PlateHalfWidth, Tri, FemT);
@@ -488,7 +531,7 @@ begin
       for IX := 0 to NGrid - 1 do
         MaxDiffFL := Max(MaxDiffFL, Abs(Fem.U[IY, IX] - Lump.U[IY, IX]));
     case FShow.ItemIndex of
-      3: begin Shown := Fem; ShownName := 'FEM4, sparse solve'; end;
+      3: begin Shown := Fem; ShownName := FemName; end;
       1: begin Shown := Gal; ShownName := 'standard Galerkin'; end;
       2: begin Shown := FD;  ShownName := 'finite differences'; end;
     else
@@ -546,12 +589,15 @@ begin
       L.Add('  so expect ripples. Narrow it.');
     end;
     L.Add('');
-    L.Add('                weak  Galerkin fin.diff.     FEM4');
+    if UseSem then
+      L.Add('                weak  Galerkin fin.diff. spectral')
+    else
+      L.Add('                weak  Galerkin fin.diff.     FEM4');
     L.Add('               dense     dense     dense   sparse');
     L.Add(Format('unknowns      %6d    %6d    %6d   %6d',
       [Cap.Unknowns, Gal.Unknowns, FD.Unknowns, Fem.Unknowns]));
     L.Add(Format('nodes/equation %5d     %5d     %5d    %5d',
-      [NZ, 9, 5, IfThen(UseGmsh, Round(FemT.NonZeros / FemT.Unknowns),
+      [NZ, 9, 5, IfThen(UseGmsh or UseSem, Round(FemT.NonZeros / FemT.Unknowns),
         IfThen(Tri, 5, 9))]));
     L.Add(Format('solve, ms      %5d     %5d     %5d  %7.1f',
       [TSolve, TGal, TFD, FemT.SolveMs]));
@@ -569,6 +615,61 @@ begin
     L.Add('  (all at the plate ends, where the charge density');
     L.Add('  is singular)');
     L.Add('');
+    if UseSem then begin
+      L.Add(Format('SPECTRAL ELEMENTS of order %d: FEM4''s TFace_QnV1,', [SemOrder]));
+      L.Add(Format('%d x %d Gauss-Lobatto nodes each; TAssembly (fixed',
+        [SemOrder + 1, SemOrder + 1]));
+      L.Add('nodes eliminated), TripletsToSparse, PardisoSolve');
+      L.Add(Format('  %d x %d elements, %d nodes, %d non-zeros',
+        [High(SM.XB), High(SM.YB), SM.NX * SM.NY, FemT.NonZeros]));
+      if Graded then begin
+        L.Add(Format('  graded: %d layers of lines either side of each', [SemLayers]));
+        L.Add('  plate end, each 0.15 of the last; smallest');
+        L.Add(Format('  element %.1e', [0.25 * Power(0.15, SemLayers)]));
+      end
+      else begin
+        L.Add('  even mesh, elements about 0.25 across. The');
+        L.Add('  charge density is singular at the plate ends,');
+        L.Add('  which a polynomial cannot follow: raising the');
+        L.Add('  order gains little. Try the graded mesh.');
+      end;
+      L.Add(Format('  assembly %.1f ms, solve %.1f ms',
+        [FemT.AssembleMs, FemT.SolveMs]));
+      L.Add(Format('  charge %.6f', [SM.QTop]));
+      L.Add('  The plates'' potential is imposed and the charge');
+      L.Add('  is the reaction at each plate node. The plots');
+      L.Add('  and differences use this solution evaluated at');
+      L.Add('  the grid''s nodes:');
+      L.Add(Format('  largest |u_spectral - u_fd| %.4f', [MaxDiffFF]));
+      L.Add('');
+      L.Add('Charge against order (unknowns in brackets):');
+      L.Add(' order     even mesh             graded');
+      if FSemKey <> FSep.ItemIndex then begin
+        FSemKey := FSep.ItemIndex;
+        for G := 0 to 1 do
+          for K := 0 to High(SemOrders) do begin
+            SF := TSpectralCapacitor.Create(HalfSep, PlateHalfWidth, SemOrders[K],
+              IfThen(G = 1, Min(SemOrders[K], 8), 0));
+            try
+              FSemQ[G, K] := SF.QTop;
+              FSemN[G, K] := SF.Unknowns;
+              FSemMs[G, K] := SF.AssembleMs + SF.SolveMs;
+            finally
+              SF.Free;
+            end;
+          end;
+      end;
+      for K := 0 to High(SemOrders) do
+        L.Add(Format('  %3d  %9.6f (%5d)  %9.6f (%6d)', [SemOrders[K],
+          FSemQ[0, K], FSemN[0, K], FSemQ[1, K], FSemN[1, K]]));
+      K := High(SemOrders);
+      L.Add(Format('  order %d took %.0f ms even, %.0f ms graded',
+        [SemOrders[K], FSemMs[0, K], FSemMs[1, K]]));
+      L.Add('  (FEM4''s square grids extrapolate to 8.311 at the');
+      L.Add('  default plates)');
+      L.EndUpdate;
+    end
+    else begin
     L.Add('FEM4: ' + ElName + ' elements, TAssembly (fixed nodes');
     L.Add('eliminated), TripletsToSparse, PardisoSolve');
     if GmshError <> '' then begin
@@ -662,6 +763,7 @@ begin
       L.Add('  microseconds an element)');
     end;
     L.EndUpdate;
+    end;
 
     { equipotentials }
     Pos.Count := 0;  Neg.Count := 0;  Field.Count := 0;
@@ -729,6 +831,22 @@ begin
         for K := 0 to GM.NNodes - 1 do AddPoint(Nodes, GM.X[K], GM.Y[K]);
       ElName := Format('elements (%d gmsh triangles)', [GM.NTri]);
       NZ := GM.NNodes;
+    end
+    else if UseSem and (FShow.ItemIndex = 3) then begin
+      if FElems.Checked then begin
+        for J := 0 to High(SM.XB) do begin
+          AddPoint(Mesh, SM.XB[J], -1);  AddPoint(Mesh, SM.XB[J], 1);
+        end;
+        for J := 0 to High(SM.YB) do begin
+          AddPoint(Mesh, -1, SM.YB[J]);  AddPoint(Mesh, 1, SM.YB[J]);
+        end;
+      end;
+      if FNodes.Checked then
+        for IY := 0 to SM.NY - 1 do
+          for IX := 0 to SM.NX - 1 do AddPoint(Nodes, SM.XN[IX], SM.YN[IY]);
+      ElName := Format('elements (%d x %d, order %d)',
+        [High(SM.XB), High(SM.YB), SemOrder]);
+      NZ := SM.NX * SM.NY;
     end
     else begin
       if FElems.Checked then
@@ -801,7 +919,7 @@ begin
     FPlotC.SetSeriesStyle(1, clBlack, 1.5, plsDash, 'finite differences');
     FPlotC.SetSeriesStyle(2, clBlue, 1.5, plsDot, 'standard Galerkin');
     FPlotC.SetSeriesStyle(3, clGreen, 1.5, plsDot, 'uniform field');
-    FPlotC.SetSeriesStyle(4, clFuchsia, 1.5, plsDash, 'FEM4, sparse');
+    FPlotC.SetSeriesStyle(4, clFuchsia, 1.5, plsDash, FemName);
     FPlotC.SetSeriesData(0, YLine, UWeak);
     FPlotC.SetSeriesData(1, YLine, UFD);
     FPlotC.SetSeriesData(2, YLine, UGal);
@@ -822,8 +940,12 @@ begin
     FPlotS.SetSeriesStyle(1, clBlack, 1.5, plsDash, 'finite differences');
     FPlotS.SetSeriesStyle(2, clBlue, 1.5, plsSolid, 'standard Galerkin', pmsSquare, 4.0);
     FPlotS.SetSeriesStyle(3, clGreen, 1.5, plsDot, 'uniform field, 2/separation');
-    FPlotS.SetSeriesStyle(4, clFuchsia, 1.5, plsSolid, 'FEM4, sparse (node charge/length)',
-      pmsDiamond, 5.0);
+    if UseSem then
+      FPlotS.SetSeriesStyle(4, clFuchsia, 1.5, plsSolid, 'spectral elements',
+        pmsDiamond, 3.0)
+    else
+      FPlotS.SetSeriesStyle(4, clFuchsia, 1.5, plsSolid, 'FEM4, sparse (node charge/length)',
+        pmsDiamond, 5.0);
     FPlotS.SetSeriesData(0, Cap.PlateX, Cap.SigmaTop);
     FPlotS.SetSeriesData(1, FD.PlateX, FD.SigmaTop);
     FPlotS.SetSeriesData(2, Gal.PlateX, Gal.SigmaTop);
@@ -832,6 +954,7 @@ begin
   finally
     CurMesh := nil;
     GM.Free;
+    SM.Free;
     Model.Free;
   end;
 end;
