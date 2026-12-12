@@ -135,6 +135,9 @@ type
     function FreeCrest(i: Integer; t: Double): Double;
     function PhaseShift(i: Integer): Double;
     function Mass: Double;     // int u dx = 2 (k1 + k2), conserved
+    // the matrices themselves, for demos/KdV_hybrid's steppers
+    property M1: TVMobj read FM1;
+    property M3: TVMobj read FM3;
     property Params: TKdVParams read FP;
     property X: TVMobj read FX;
     property K1: Double read FK1;

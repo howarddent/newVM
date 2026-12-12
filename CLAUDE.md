@@ -3278,6 +3278,39 @@ packages. Compiled binaries and each demo's own `lib/` output are
     duplicate identifier, and `U_{N-1}` inside a `{ }` header comment
     opens a nested comment. `--snapshot=<prefix>` and `--n=<N>` work as
     in Benney (on Windows the snapshot's GL area is blank).
+- **`KdV_hybrid`** (added 2026-12-12) — split time stepping for `KdV`'s
+  Chebyshev model, tried as an alternative to the implicit Kaps-Rentrop.
+  `ukdvhybrid.pas` (`TKdVHybrid`; its header has the method) and the
+  console comparison `kdvhybrideval.lpr` (build line in its header;
+  `--n`, `--l`, `--t`, `--mu`). No form. It uses `KdV`'s `TKdVModel`,
+  which gained `M1`/`M3` properties for it. Results in `out/`.
+  - **Method**: the stiff linear part `u_t = -M3 u` is advanced exactly
+    by `E = exp(-dt/2 M3)`, worked out once (`ExpM`); the nonlinear part
+    `-6 u u_x` by explicit RK4, on the Chebyshev grid (M1) or on a
+    uniform grid of 2N+1 points (barycentric there, FFT derivative,
+    trigonometric interpolation back; both transfers folded into E).
+    Combined by Strang splitting (second order) or as Lawson's
+    integrating-factor RK4 (fourth order, no splitting error).
+  - **Step limit**: explicit RK4 on the whole equation needs dt < 3e-7
+    at N = 128 (2e7 steps). With the linear part exact, RK4 is stable to
+    about dt = 0.05; accuracy asks for 0.0025-0.005.
+  - **The uniform grid is not what removes the limit.** The nonlinear
+    term is not stiff on the Chebyshev grid: u is ~0 where the points
+    crowd. The two grids give the same error to three digits. The
+    uniform grid's gain is cost: FFTs in place of M1 products.
+  - **Against Kaps-Rentrop** (error at t = 5.5, run ms, MKL 64 threads):
+    N = 192: Lawson dt 0.0025 1.2e-5 in 400 ms, Kaps-Rentrop 3.5e-5 in
+    319 ms. N = 512, L = 40: Strang on the uniform grid 5.5e-4 in 780 ms
+    and 5.3e-5 in 1541 ms; Kaps-Rentrop 4.3e-4 in 1376 ms and 3.5e-5 in
+    2455 ms. So about level at N <= 256 and 1.5-2 times faster at 512
+    (a step is O(N^2) against O(N^3)).
+  - **Accuracy floor**: E carries rounding error from the squarings
+    (the matrix is very non-normal) and is applied thousands of times.
+    Lawson stalls at 2e-6 (N = 256), 9e-5 (384), 1.3e-4 (512);
+    Kaps-Rentrop reaches 3.6e-7 at 512. `ExpM` is Higham's (13,13) Pade
+    with Al-Mohy and Higham's scaling: a (6,6) Pade stalled at 1e-3.
+  - At N = 128 every method sits on the space error, 2.5e-3.
+  - FPC: `As` is a reserved word.
 - **`Burgers`** (added 2026-10-19) — shock formation in the inviscid
   Burgers equation `u_t + (u^2/2)_x = 0` on a periodic domain, by finite
   volumes, as a `TVMPlotStack` waterfall like `KdV` (t = 0 in front).
