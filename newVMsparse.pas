@@ -133,6 +133,18 @@ procedure SetDiagonal(var A: TVMSparseMtx; const Diag: TVMobj);
   step. }
 function SparseAdd(const A, B: TVMSparseMtx): TVMSparseMtx;
 
+{ alpha*A + beta*B, both the same shape, on the union of their patterns
+  (an entry whose sum happens to be zero is kept, so the result's pattern
+  depends on the operands' patterns only - what TPardisoFactor.Refactor
+  needs). Added for newVMode's sparse steppers: M/(gamma h) - J. }
+function SparseCombine(alpha: Double; const A: TVMSparseMtx; beta: Double; const B: TVMSparseMtx): TVMSparseMtx;
+
+{ The N x N identity. }
+function SparseIdentity(N: Integer): TVMSparseMtx;
+
+{ True when A and B have the same shape and the same stored entries. }
+function SparseSamePattern(const A, B: TVMSparseMtx): Boolean;
+
 { Sparse matrix x dense vector product, A*X - via the Inspector-Executor
   Sparse BLAS (mkl_sparse_d_create_csr/mkl_sparse_d_mv), the same
   machinery FGMRESSolve's own RCI_request=1 step already uses internally.
@@ -430,6 +442,49 @@ begin
   end;
   SetLength(result.FColInd, dst);
   SetLength(result.FValues, dst);
+end;
+
+function SparseCombine(alpha: Double; const A: TVMSparseMtx; beta: Double; const B: TVMSparseMtx): TVMSparseMtx;
+var
+  SA, SB: TVMSparseMtx;
+  i: Integer;
+begin
+  SA := A; SB := B;                      // headers; the value arrays are copied
+  SA.FValues := Copy(A.FValues);
+  SB.FValues := Copy(B.FValues);
+  for i := 0 to High(SA.FValues) do SA.FValues[i] := alpha * SA.FValues[i];
+  for i := 0 to High(SB.FValues) do SB.FValues[i] := beta * SB.FValues[i];
+  result := SparseAdd(SA, SB);
+end;
+
+function SparseIdentity(N: Integer): TVMSparseMtx;
+var
+  i: Integer;
+begin
+  result.FRows := N;
+  result.FCols := N;
+  SetLength(result.FRowPtr, N+1);
+  SetLength(result.FColInd, N);
+  SetLength(result.FValues, N);
+  for i := 0 to N-1 do
+  begin
+    result.FRowPtr[i] := i;
+    result.FColInd[i] := i;
+    result.FValues[i] := 1;
+  end;
+  result.FRowPtr[N] := N;
+end;
+
+function SparseSamePattern(const A, B: TVMSparseMtx): Boolean;
+var
+  i: Integer;
+begin
+  result := (A.Rows = B.Rows) and (A.Cols = B.Cols) and (A.NonZeros = B.NonZeros);
+  if not result then Exit;
+  for i := 0 to A.Rows do
+    if A.FRowPtr[i] <> B.FRowPtr[i] then Exit(False);
+  for i := 0 to A.NonZeros-1 do
+    if A.FColInd[i] <> B.FColInd[i] then Exit(False);
 end;
 
 { Filters A down to its upper triangle (col >= row), including the

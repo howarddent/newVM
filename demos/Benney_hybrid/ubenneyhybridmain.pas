@@ -16,11 +16,11 @@ unit ubenneyhybridmain;
   non-periodic domain (ubenneygrid), h - 1 drawn as a waterfall on a
   TVMPlotStack, t = 0 in front. The grid is a plain or mapped Chebyshev
   one or an even one with Fourier continuation; the stepping is
-  Kaps-Rentrop, explicit RK4 or Lawson RK4. The start is demos/Benney's
+  Kaps-Rentrop, explicit RK4, Lawson RK4 or ETDRK4. The start is demos/Benney's
   solitary wave (whose exact later position gives the error and the
   white overlay) or its Gaussian bump. Every control is made in code.
 
-  Command line: --grid=<0..2> --stepper=<0..2> --n=<N> --alpha=<a>
+  Command line: --grid=<0..2> --stepper=<0..3> --n=<N> --alpha=<a>
   --dt=<dt> --start=<0|1> --re=<Re> --time=<t> --snapshot=<prefix>. }
 
 {$mode objfpc}{$H+}
@@ -186,6 +186,7 @@ begin
       Exit;
     end;
     if FStepper = 2 then FGrid.PrepareLawson(DtUsed);
+    if FStepper = 3 then FGrid.PrepareETD(DtUsed);
   end;
   for k := 1 to FSlices do
   begin
@@ -201,7 +202,11 @@ begin
     begin
       for i := 1 to nper do
       begin
-        if FStepper = 1 then FGrid.StepExplicit(v, DtUsed) else FGrid.StepLawson(v);
+        case FStepper of
+          1: FGrid.StepExplicit(v, DtUsed);
+          2: FGrid.StepLawson(v);
+          3: FGrid.StepETD(v);
+        end;
         Inc(Steps);
         if Terminated then Break;
         if GetTickCount64 - FLastReport >= 100 then
@@ -348,7 +353,7 @@ begin
   Progress.SetBounds(396, 47, 150, 17);
   cbGrid := AddCombo(556, 42, 230, ['Chebyshev grid', 'Mapped Chebyshev (KTE)',
     'Fourier continuation, even grid'], Round(OptF('grid', 1)));
-  cbStepper := AddCombo(794, 42, 170, ['Kaps-Rentrop (implicit)', 'Explicit RK4', 'Lawson RK4'],
+  cbStepper := AddCombo(794, 42, 170, ['Kaps-Rentrop (implicit)', 'Explicit RK4', 'Lawson RK4', 'ETDRK4'],
     Round(OptF('stepper', 2)));
   AddLabel('dt:', 974, 42);
   seDt := AddFloat(996, 42, 80, 0.0001, 5, OptF('dt', 0.1), 0.05, 4,
@@ -657,6 +662,14 @@ begin
           L.Add('Lawson RK4: the equation linearised about');
           L.Add('  the flat film is advanced exactly by a');
           L.Add('  matrix exponential, the rest by RK4');
+          L.Add(Format('  dt = %.4g', [seDt.Value]));
+        end;
+      3:
+        begin
+          L.Add('ETDRK4 (Cox & Matthews): the linearised');
+          L.Add('  equation advanced exactly, the rest');
+          L.Add('  integrated against the exponential');
+          L.Add('  (phi functions from one matrix exp)');
           L.Add(Format('  dt = %.4g', [seDt.Value]));
         end;
     end;

@@ -90,7 +90,7 @@ interface
 uses
   Classes, SysUtils, Math, fpcunit, testregistry,
   OneAPI, newVM, newVMSingle, newVMComplex, newVMComplexSingle, newVMI, newPolymath,
-  newVMData, newVMstats
+  newVMData, newVMstats, newVMode
   {$IFDEF HAVE_OPENCL}, OpenCLAPI, newVMCL{$ENDIF}
   {$IFDEF HAVE_METAL}, MetalAPI, newVMMetal{$ENDIF}
   {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}, newVMsparse{$ENDIF};
@@ -594,6 +594,53 @@ type
     above, this class, its implementation, and its RegisterTest call) -
     same "probe once at config time, degrade gracefully" contract
     TVMobjCLTests/TVMobjMTLTests use for their own optional backends. }
+  { TVMODETests - newVMode.pas. Every expected value is a closed-form
+    solution or an order of accuracy. The right-hand sides are methods of
+    the test case, as the steppers want them. }
+  TVMODETests = class(TTestCase)
+  private
+    FLmat: TVMobj;
+    function FDecay(t: Double; const y: TVMobj): TVMobj;
+    function FOscillator(t: Double; const y: TVMobj): TVMobj;
+    function FStiff(t: Double; const y: TVMobj): TVMobj;
+    procedure JStiff(t: Double; const y: TVMobj; out dfdt, dfdy: TVMobj);
+    function FForced(t: Double; const y: TVMobj): TVMobj;
+    procedure JForced(t: Double; const y: TVMobj; out dfdt, dfdy: TVMobj);
+    function FBernoulliRem(t: Double; const y: TVMobj): TVMobj;
+    function FBernoulliFull(t: Double; const y: TVMobj): TVMobj;
+    function FConstant(t: Double; const y: TVMobj): TVMobj;
+    procedure StopAtThree(t: Double; const y: TVMobj; var Stop: Boolean);
+    function BernoulliError(Kind, NSteps: Integer; Full: Boolean): Double;
+    {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
+    function HeatMatrix(N: Integer): TVMSparseMtx;
+    function FHeat(t: Double; const y: TVMobj): TVMobj;
+    procedure JHeat(t: Double; const y: TVMobj; out dfdt: TVMobj; out dfdy: TVMSparseMtx);
+    function FZero(t: Double; const y: TVMobj): TVMobj;
+    {$ENDIF}
+  published
+    procedure TestRK4IsFourthOrder;
+    procedure TestSSPRK3IsThirdOrder;
+    procedure TestRK45Oscillator;
+    procedure TestRK45ErrorFollowsTolerance;
+    procedure TestRK45BackwardsAndStop;
+    procedure TestRosenbrockStiffLinear;
+    procedure TestRosenbrockNumericalJacobian;
+    procedure TestRosenbrockNonAutonomous;
+    procedure TestRosenbrockNeedsFewerStepsThanRK45;
+    procedure TestMatExpRotation;
+    procedure TestMatPhiKnownValues;
+    procedure TestLawsonExactForLinear;
+    procedure TestETDRK4ExactForConstantForcing;
+    procedure TestSplitSteppersOrders;
+    procedure TestFullRHSMatchesRemainder;
+    {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
+    procedure TestSparseHelpers;
+    procedure TestRosenbrockSparseHeat;
+    procedure TestRosenbrockSparseWithMass;
+    procedure TestSBDF2SparseIsSecondOrder;
+    {$ENDIF}
+  end;
+
   {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
   TVMSparseTests = class(TTestCase)
   published
@@ -6980,6 +7027,491 @@ begin
   AssertEquals('perfectly wrong', 0.0, AUC, DblTol);
 end;
 
+{ ---------------------------------------------------------------------------
+  TVMODETests  (newVMode.pas)
+  --------------------------------------------------------------------------- }
+
+function Col(const V: array of Double): TVMobj;
+var
+  i: Integer;
+begin
+  Result := TVMobj.Create(Length(V), 1);
+  for i := 0 to High(V) do Result.DataPtr[i] := V[i];
+end;
+
+// y' = -y
+function TVMODETests.FDecay(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := -y;
+end;
+
+// y1' = y2, y2' = -y1
+function TVMODETests.FOscillator(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := Col([y.DataPtr[1], -y.DataPtr[0]]);
+end;
+
+// y1' = -1000 y1 + y2, y2' = -y2:
+// y2 = e^-t, y1 = e^-t/999 + (y1(0) - 1/999) e^-1000t
+function TVMODETests.FStiff(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := Col([-1000 * y.DataPtr[0] + y.DataPtr[1], -y.DataPtr[1]]);
+end;
+
+procedure TVMODETests.JStiff(t: Double; const y: TVMobj; out dfdt, dfdy: TVMobj);
+begin
+  dfdt := TVMobj.Create(2, 1);
+  dfdy := TVMobj.Create(2, 2);
+  dfdy[0, 0] := -1000; dfdy[0, 1] := 1; dfdy[1, 1] := -1;
+end;
+
+// y' = -50 (y - cos t): y = (2500 cos t + 50 sin t)/2501 + C e^-50t
+function TVMODETests.FForced(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := Col([-50 * (y.DataPtr[0] - Cos(t))]);
+end;
+
+procedure TVMODETests.JForced(t: Double; const y: TVMobj; out dfdt, dfdy: TVMobj);
+begin
+  dfdt := Col([-50 * Sin(t)]);
+  dfdy := Col([-50]);
+end;
+
+// y_i' = -a_i y_i + y_i^2, a = (1, 2): y = a/(1 + (a/y0 - 1) e^(a t)).
+// FLmat = diag(-1, -2) is the linear part.
+function TVMODETests.FBernoulliRem(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := Col([Sqr(y.DataPtr[0]), Sqr(y.DataPtr[1])]);
+end;
+
+function TVMODETests.FBernoulliFull(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := Col([-y.DataPtr[0] + Sqr(y.DataPtr[0]), -2 * y.DataPtr[1] + Sqr(y.DataPtr[1])]);
+end;
+
+function TVMODETests.FConstant(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := Col([3, -1]);
+end;
+
+procedure TVMODETests.StopAtThree(t: Double; const y: TVMobj; var Stop: Boolean);
+begin
+  Stop := t >= 3;
+end;
+
+procedure TVMODETests.TestRK4IsFourthOrder;
+var
+  y: TVMobj;
+  e1, e2: Double;
+begin
+  y := Col([1]);
+  IntegrateFixed(@FDecay, ofmRK4, y, 0, 1, 10);
+  e1 := Abs(y.DataPtr[0] - Exp(-1));
+  y := Col([1]);
+  IntegrateFixed(@FDecay, ofmRK4, y, 0, 1, 20);
+  e2 := Abs(y.DataPtr[0] - Exp(-1));
+  AssertTrue('error small', e1 < 1e-6);
+  AssertTrue('halving the step divides the error by about 16', (e1 / e2 > 13) and (e1 / e2 < 19));
+end;
+
+procedure TVMODETests.TestSSPRK3IsThirdOrder;
+var
+  y: TVMobj;
+  e1, e2: Double;
+begin
+  y := Col([1]);
+  IntegrateFixed(@FDecay, ofmSSPRK3, y, 0, 1, 10);
+  e1 := Abs(y.DataPtr[0] - Exp(-1));
+  y := Col([1]);
+  IntegrateFixed(@FDecay, ofmSSPRK3, y, 0, 1, 20);
+  e2 := Abs(y.DataPtr[0] - Exp(-1));
+  AssertTrue('halving the step divides the error by about 8', (e1 / e2 > 6.5) and (e1 / e2 < 9.5));
+end;
+
+procedure TVMODETests.TestRK45Oscillator;
+var
+  y: TVMobj;
+  St: TODEStats;
+begin
+  // one period: back to (1, 0)
+  y := Col([1, 0]);
+  AssertTrue(RK45(@FOscillator, y, 0, 2 * Pi, ODEOptions(1e-9, 1e-12), St) = odeOK);
+  AssertEquals(1.0, y.DataPtr[0], 1e-7);
+  AssertEquals(0.0, y.DataPtr[1], 1e-7);
+  AssertTrue('steps counted', (St.Steps > 10) and (St.FuncEvals = 1 + 6 * (St.Steps + St.Rejected)));
+end;
+
+procedure TVMODETests.TestRK45ErrorFollowsTolerance;
+var
+  y: TVMobj;
+  St: TODEStats;
+  e1, e2: Double;
+begin
+  y := Col([1, 0]);
+  RK45(@FOscillator, y, 0, 5, ODEOptions(1e-5, 1e-8), St);
+  e1 := Hypot(y.DataPtr[0] - Cos(5), y.DataPtr[1] + Sin(5));
+  y := Col([1, 0]);
+  RK45(@FOscillator, y, 0, 5, ODEOptions(1e-9, 1e-12), St);
+  e2 := Hypot(y.DataPtr[0] - Cos(5), y.DataPtr[1] + Sin(5));
+  AssertTrue('loose tolerance met roughly', e1 < 1e-3);
+  AssertTrue('tight tolerance met roughly', e2 < 1e-7);
+  AssertTrue('tighter is better', e2 < e1 / 100);
+end;
+
+procedure TVMODETests.TestRK45BackwardsAndStop;
+var
+  y: TVMobj;
+  St: TODEStats;
+  Opt: TODEOptions;
+begin
+  // backwards in time
+  y := Col([Exp(-2)]);
+  AssertTrue(RK45(@FDecay, y, 2, 0, ODEOptions(1e-9, 1e-12), St) = odeOK);
+  AssertEquals(1.0, y.DataPtr[0], 1e-7);
+  // OnStep stops it
+  Opt := ODEOptions(1e-6, 1e-9);
+  Opt.OnStep := @StopAtThree;
+  Opt.MaxStep := 0.25;
+  y := Col([1]);
+  AssertTrue(RK45(@FDecay, y, 0, 10, Opt, St) = odeStopped);
+  AssertTrue('stopped soon after t = 3', (y.DataPtr[0] <= Exp(-3) * 1.0001) and (y.DataPtr[0] > Exp(-3.3)));
+  // too few steps allowed
+  Opt := ODEOptions(1e-9, 1e-12);
+  Opt.MaxSteps := 3;
+  y := Col([1, 0]);
+  AssertTrue(RK45(@FOscillator, y, 0, 100, Opt, St) = odeTooManySteps);
+end;
+
+procedure TVMODETests.TestRosenbrockStiffLinear;
+var
+  y: TVMobj;
+  St: TODEStats;
+begin
+  y := Col([1, 1]);
+  AssertTrue(Rosenbrock(@FStiff, @JStiff, y, 0, 2, ODEOptions(1e-7, 1e-10), St) = odeOK);
+  AssertEquals(Exp(-2), y.DataPtr[1], 1e-6);
+  AssertEquals(Exp(-2) / 999, y.DataPtr[0], 1e-8);
+  AssertTrue('one factorisation and four solves a try',
+    (St.Solves = 4 * St.Factorisations) and (St.JacEvals = St.Steps));
+end;
+
+procedure TVMODETests.TestRosenbrockNumericalJacobian;
+var
+  ya, yn: TVMobj;
+  St: TODEStats;
+begin
+  ya := Col([1, 1]); yn := Col([1, 1]);
+  Rosenbrock(@FStiff, @JStiff, ya, 0, 2, ODEOptions(1e-7, 1e-10), St);
+  AssertTrue(Rosenbrock(@FStiff, nil, yn, 0, 2, ODEOptions(1e-7, 1e-10), St) = odeOK);
+  AssertEquals(ya.DataPtr[0], yn.DataPtr[0], 1e-9);
+  AssertEquals(ya.DataPtr[1], yn.DataPtr[1], 1e-7);
+end;
+
+procedure TVMODETests.TestRosenbrockNonAutonomous;
+var
+  y: TVMobj;
+  St: TODEStats;
+  ex: Double;
+begin
+  // y(0) = 0: C = -2500/2501
+  y := Col([0]);
+  AssertTrue(Rosenbrock(@FForced, @JForced, y, 0, 3, ODEOptions(1e-7, 1e-10), St) = odeOK);
+  ex := (2500 * Cos(3) + 50 * Sin(3)) / 2501 - 2500 / 2501 * Exp(-150);
+  AssertEquals(ex, y.DataPtr[0], 2e-6);
+  // and with the Jacobian and df/dt by differences
+  y := Col([0]);
+  AssertTrue(Rosenbrock(@FForced, nil, y, 0, 3, ODEOptions(1e-7, 1e-10), St) = odeOK);
+  AssertEquals(ex, y.DataPtr[0], 2e-6);
+end;
+
+procedure TVMODETests.TestRosenbrockNeedsFewerStepsThanRK45;
+var
+  y: TVMobj;
+  SR, SE: TODEStats;
+begin
+  // stiff: the explicit method is held to steps of about 3/1000
+  y := Col([1, 1]);
+  Rosenbrock(@FStiff, @JStiff, y, 0, 5, ODEOptions(1e-5, 1e-8), SR);
+  y := Col([1, 1]);
+  AssertTrue(RK45(@FStiff, y, 0, 5, ODEOptions(1e-5, 1e-8), SE) = odeOK);
+  AssertEquals(Exp(-5), y.DataPtr[1], 1e-5);
+  AssertTrue('Rosenbrock takes far fewer steps', SR.Steps * 10 < SE.Steps);
+end;
+
+procedure TVMODETests.TestMatExpRotation;
+var
+  A, E: TVMobj;
+begin
+  // exp of [0 th; -th 0] is the rotation [cos sin; -sin cos], here th = 40
+  // (many squarings)
+  A := TVMobj.Create(2, 2);
+  A[0, 1] := 40; A[1, 0] := -40;
+  E := MatExp(A);
+  AssertEquals(Cos(40), E[0, 0], 1e-12);
+  AssertEquals(Sin(40), E[0, 1], 1e-12);
+  AssertEquals(-Sin(40), E[1, 0], 1e-12);
+  AssertEquals(Cos(40), E[1, 1], 1e-12);
+end;
+
+procedure TVMODETests.TestMatPhiKnownValues;
+var
+  A: TVMobj;
+  P: TVMobjArray;
+  z: Double;
+begin
+  // the zero matrix: phi_k = I/k!
+  P := MatPhi(TVMobj.Create(2, 2), 3);
+  AssertEquals(4, Length(P));
+  AssertEquals(1.0, P[0][0, 0], 1e-14);
+  AssertEquals(1.0, P[1][1, 1], 1e-14);
+  AssertEquals(1 / 2, P[2][0, 0], 1e-14);
+  AssertEquals(1 / 6, P[3][1, 1], 1e-14);
+  AssertEquals(0.0, P[3][0, 1], 1e-14);
+  // a diagonal matrix: the scalar formulas, where they are safe to use
+  A := TVMobj.Create(2, 2);
+  A[0, 0] := -3; A[1, 1] := 2;
+  P := MatPhi(A, 3);
+  z := -3;
+  AssertEquals(Exp(z), P[0][0, 0], 1e-13);
+  AssertEquals((Exp(z) - 1) / z, P[1][0, 0], 1e-13);
+  AssertEquals((Exp(z) - 1 - z) / (z * z), P[2][0, 0], 1e-13);
+  AssertEquals((Exp(z) - 1 - z - z * z / 2) / (z * z * z), P[3][0, 0], 1e-13);
+  z := 2;
+  AssertEquals((Exp(z) - 1 - z - z * z / 2) / (z * z * z), P[3][1, 1], 1e-13);
+  // a very small one, where the formulas cancel: phi_3 -> 1/6 + z/24
+  A[0, 0] := 1e-9; A[1, 1] := -1e-9;
+  P := MatPhi(A, 3);
+  AssertEquals(1 / 6 + 1e-9 / 24, P[3][0, 0], 1e-14);
+end;
+
+procedure TVMODETests.TestLawsonExactForLinear;
+var
+  L, y: TVMobj;
+  S: TODESplitStepper;
+  t: Double;
+begin
+  // no remainder: the step is the exact exponential, whatever its size
+  L := TVMobj.Create(2, 2);
+  L[0, 1] := 1; L[1, 0] := -1;              // rotation
+  y := Col([1, 0]);
+  t := 0;
+  S := TLawsonRK4.Create(L, nil, 0.5);
+  try
+    S.Advance(t, y, 6);
+  finally
+    S.Free;
+  end;
+  AssertEquals(3.0, t, 1e-14);
+  AssertEquals(Cos(3), y.DataPtr[0], 1e-13);
+  AssertEquals(-Sin(3), y.DataPtr[1], 1e-13);
+end;
+
+procedure TVMODETests.TestETDRK4ExactForConstantForcing;
+var
+  L, y: TVMobj;
+  S: TODESplitStepper;
+  t: Double;
+begin
+  // y' = diag(-1, -2) y + (3, -1): y_i = c_i/a_i + (y0_i - c_i/a_i) e^(-a_i t)
+  L := TVMobj.Create(2, 2);
+  L[0, 0] := -1; L[1, 1] := -2;
+  y := Col([1, 1]);
+  t := 0;
+  S := TETDRK4.Create(L, @FConstant, 0.75);
+  try
+    S.Advance(t, y, 4);
+  finally
+    S.Free;
+  end;
+  AssertEquals(3 + (1 - 3) * Exp(-3), y.DataPtr[0], 1e-13);
+  AssertEquals(-0.5 + 1.5 * Exp(-6), y.DataPtr[1], 1e-13);
+end;
+
+// the Bernoulli problem to t = 1 from y = (0.5, 0.5): the larger error.
+// Kind 0 Lawson, 1 ETDRK4, 2 Strang, 3 SBDF2
+function TVMODETests.BernoulliError(Kind, NSteps: Integer; Full: Boolean): Double;
+var
+  y: TVMobj;
+  S: TODESplitStepper;
+  F: TODEFunc;
+  t, dt: Double;
+begin
+  FLmat := TVMobj.Create(2, 2);
+  FLmat[0, 0] := -1; FLmat[1, 1] := -2;
+  if Full then F := @FBernoulliFull else F := @FBernoulliRem;
+  dt := 1 / NSteps;
+  case Kind of
+    0: S := TLawsonRK4.Create(FLmat, F, dt, Full);
+    1: S := TETDRK4.Create(FLmat, F, dt, Full);
+    2: S := TStrangRK4.Create(FLmat, F, dt, Full);
+  else
+    S := TSBDF2.Create(FLmat, F, dt, Full);
+  end;
+  y := Col([0.5, 0.5]);
+  t := 0;
+  try
+    S.Advance(t, y, NSteps);
+  finally
+    S.Free;
+  end;
+  Result := Max(Abs(y.DataPtr[0] - 1 / (1 + Exp(1))),
+                Abs(y.DataPtr[1] - 2 / (1 + 3 * Exp(2))));
+end;
+
+procedure TVMODETests.TestSplitSteppersOrders;
+var
+  r: Double;
+begin
+  r := BernoulliError(0, 8, False) / BernoulliError(0, 16, False);
+  AssertTrue('Lawson is fourth order', (r > 12) and (r < 20));
+  r := BernoulliError(1, 8, False) / BernoulliError(1, 16, False);
+  AssertTrue('ETDRK4 is fourth order', (r > 12) and (r < 20));
+  r := BernoulliError(2, 16, False) / BernoulliError(2, 32, False);
+  AssertTrue('Strang is second order', (r > 3.5) and (r < 4.5));
+  r := BernoulliError(3, 64, False) / BernoulliError(3, 128, False);
+  AssertTrue('SBDF2 is second order', (r > 3.5) and (r < 4.5));
+  AssertTrue('all are accurate', (BernoulliError(0, 16, False) < 1e-6)
+    and (BernoulliError(1, 16, False) < 1e-6) and (BernoulliError(2, 32, False) < 1e-3)
+    and (BernoulliError(3, 128, False) < 1e-3));
+end;
+
+procedure TVMODETests.TestFullRHSMatchesRemainder;
+var
+  k: Integer;
+begin
+  for k := 0 to 3 do
+    AssertEquals(BernoulliError(k, 16, False), BernoulliError(k, 16, True), 1e-13);
+end;
+
+{$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
+// tridiagonal (1, -2, 1): eigenvectors sin(k pi i/(N+1)), eigenvalues
+// -4 sin^2(k pi/(2(N+1)))
+function TVMODETests.HeatMatrix(N: Integer): TVMSparseMtx;
+var
+  R, C: TIntegerArray;
+  V: TDoubleArray;
+  i, m: Integer;
+begin
+  SetLength(R, 3 * N); SetLength(C, 3 * N); SetLength(V, 3 * N);
+  m := 0;
+  for i := 0 to N - 1 do
+  begin
+    R[m] := i; C[m] := i; V[m] := -2; Inc(m);
+    if i > 0 then begin R[m] := i; C[m] := i - 1; V[m] := 1; Inc(m); end;
+    if i < N - 1 then begin R[m] := i; C[m] := i + 1; V[m] := 1; Inc(m); end;
+  end;
+  SetLength(R, m); SetLength(C, m); SetLength(V, m);
+  Result := TripletsToSparse(N, N, R, C, V);
+end;
+
+function TVMODETests.FHeat(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := SparseMatMult(HeatMatrix(y.Rows), y);
+end;
+
+procedure TVMODETests.JHeat(t: Double; const y: TVMobj; out dfdt: TVMobj; out dfdy: TVMSparseMtx);
+begin
+  dfdt := TVMobj.Create(y.Rows, 1);
+  dfdy := HeatMatrix(y.Rows);
+end;
+
+function TVMODETests.FZero(t: Double; const y: TVMobj): TVMobj;
+begin
+  Result := TVMobj.Create(y.Rows, 1);
+end;
+
+procedure TVMODETests.TestSparseHelpers;
+var
+  A, I3, C: TVMSparseMtx;
+  d, v: TVMobj;
+begin
+  A := HeatMatrix(3);
+  I3 := SparseIdentity(3);
+  AssertEquals(3, I3.NonZeros);
+  C := SparseCombine(2, I3, -1, A);          // 2 I - A: diagonal 4, off-diagonal -1
+  AssertTrue('same pattern as A', SparseSamePattern(C, A));
+  AssertFalse('not the identity''s', SparseSamePattern(C, I3));
+  d := SparseDiag(C);
+  AssertEquals(4.0, d.DataPtr[1], 1e-14);
+  v := SparseMatMult(C, Col([1, 1, 1]));
+  AssertEquals(3.0, v.DataPtr[0], 1e-14);
+  AssertEquals(2.0, v.DataPtr[1], 1e-14);
+  // an entry that cancels is kept
+  C := SparseCombine(1, A, -1, A);
+  AssertTrue('zeros kept', SparseSamePattern(C, A));
+end;
+
+procedure TVMODETests.TestRosenbrockSparseHeat;
+const
+  N = 20;
+var
+  y: TVMobj;
+  St: TODEStats;
+  i: Integer;
+  lam: Double;
+begin
+  // mode 1 plus mode N (the stiffest, eigenvalue nearly -4)
+  y := TVMobj.Create(N, 1);
+  for i := 0 to N - 1 do
+    y.DataPtr[i] := Sin(Pi * (i + 1) / (N + 1)) + Sin(N * Pi * (i + 1) / (N + 1));
+  AssertTrue(RosenbrockSparse(@FHeat, @JHeat, NoMass, y, 0, 30, ODEOptions(1e-7, 1e-10), St) = odeOK);
+  lam := -4 * Sqr(Sin(Pi / (2 * (N + 1))));
+  for i := 0 to N - 1 do
+    AssertEquals(Exp(30 * lam) * Sin(Pi * (i + 1) / (N + 1)), y.DataPtr[i], 2e-6);
+  AssertTrue('four solves a factorisation', St.Solves = 4 * St.Factorisations);
+end;
+
+procedure TVMODETests.TestRosenbrockSparseWithMass;
+const
+  N = 20;
+var
+  y: TVMobj;
+  M: TVMSparseMtx;
+  St: TODEStats;
+  i: Integer;
+  lam: Double;
+begin
+  // 2 I y' = K y: every rate halved
+  M := SparseCombine(2, SparseIdentity(N), 0, SparseIdentity(N));
+  y := TVMobj.Create(N, 1);
+  for i := 0 to N - 1 do y.DataPtr[i] := Sin(Pi * (i + 1) / (N + 1));
+  AssertTrue(RosenbrockSparse(@FHeat, @JHeat, M, y, 0, 30, ODEOptions(1e-7, 1e-10), St) = odeOK);
+  lam := -2 * Sqr(Sin(Pi / (2 * (N + 1))));
+  for i := 0 to N - 1 do
+    AssertEquals(Exp(30 * lam) * Sin(Pi * (i + 1) / (N + 1)), y.DataPtr[i], 2e-6);
+end;
+
+procedure TVMODETests.TestSBDF2SparseIsSecondOrder;
+const
+  N = 20;
+var
+  S: TSBDF2Sparse;
+  y: TVMobj;
+  e: array[0..1] of Double;
+  k, i, ns: Integer;
+  t, lam: Double;
+begin
+  lam := -4 * Sqr(Sin(Pi / (2 * (N + 1))));
+  for k := 0 to 1 do
+  begin
+    ns := 40 shl k;
+    y := TVMobj.Create(N, 1);
+    for i := 0 to N - 1 do y.DataPtr[i] := Sin(Pi * (i + 1) / (N + 1));
+    t := 0;
+    // the whole right-hand side given, so the remainder is zero
+    S := TSBDF2Sparse.Create(HeatMatrix(N), NoMass, @FHeat, 20 / ns, True);
+    try
+      S.Advance(t, y, ns);
+    finally
+      S.Free;
+    end;
+    e[k] := Abs(y.DataPtr[N div 2] - Exp(20 * lam) * Sin(Pi * (N div 2 + 1) / (N + 1)));
+  end;
+  AssertTrue('accurate', e[1] < 1e-3);
+  AssertTrue('second order', (e[0] / e[1] > 3.3) and (e[0] / e[1] < 4.7));
+end;
+{$ENDIF}
+
 initialization
   RegisterTest(TVMobjTests);
   RegisterTest(TVMobjSTests);
@@ -6989,6 +7521,7 @@ initialization
   RegisterTest(TPolynomialTests);
   RegisterTest(TVMDataTests);
   RegisterTest(TVMStatsTests);
+  RegisterTest(TVMODETests);
   {$IFDEF HAVE_OPENCL}
   RegisterTest(TVMobjCLTests);
   {$ENDIF}

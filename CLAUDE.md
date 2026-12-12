@@ -12,7 +12,7 @@ does not distinguish matrix and vector types: a vector is just an (N,1) or
 real/complex × double/single precision (see Architecture below), plus
 `newVMData.pas` and `newVMstats.pas` (a data table of continuous and
 categorical columns, and statistical models over it - LM, GLM, GAM,
-loess), and five
+loess), `newVMode.pas` (ODE integration), and five
 further non-duplicated companion units: `newVMI.pas`, providing an integer
 array/matrix type for index operations (pivot vectors, index lists) on the
 other four; `newPolymath.pas`, a polynomial type with a least-squares
@@ -1341,6 +1341,62 @@ intercept and slope are 0 and 1. Before those seven, also 377/377 with `PUREPASC
 `HAVE_BLAS` stay defined), and with `PUREPASCAL` on and `HAVE_LAPACKE`
 off together, where newVMstats has no library path compiled in and its
 fits run wholly in Pascal (2026-12-06).
+
+### `newVMode.pas` (ODE integration)
+
+Added 2026-12-12. Steppers for `dy/dt = f(t, y)` on `(N,1)` `TVMobj`
+columns, gathered from the demos (which still use their own copies),
+plus RK45 and a sparse Rosenbrock method. Double precision, `{$mode
+Delphi}`; the unit's header says which to use when. The right-hand side
+is a method, `function(t; const y): TVMobj of object`, returning a new
+vector (in an objfpc unit pass it with `@`).
+
+- **Adaptive** (`TODEOptions` in: `RelTol`, `AbsTol`, `FirstStep`,
+  `MinStep`, `MaxStep`, `MaxSteps`, `OnStep`; `TODEStats` out; result a
+  `TODEStatus`). Error test per component: `|e| <= AbsTol + RelTol
+  max(|y|, |y new|)`. To integrate in pieces set `FirstStep` to the
+  last `Stats.NextStep`.
+  - `RK45`: Dormand-Prince 5(4), first-same-as-last.
+  - `Rosenbrock(F, Jac, ...)`: Kaps-Rentrop with Shampine's parameters,
+    dense; `Jac = nil` uses forward differences (and for df/dt).
+  - `RosenbrockSparse(F, Jac, Mass, ...)`: the same for
+    `M dy/dt = f` with a sparse Jacobian and optional sparse mass
+    matrix (`NoMass` for the identity). `M/(gamma h) - J` goes to a
+    `TPardisoFactor`; `Refactor` while the pattern is unchanged
+    (checked), a new analysis otherwise. The dense and sparse methods
+    share one step routine (`KapsRentrop`) through a small solver class.
+- **Fixed step, explicit**: `RK4Step`, `SSPRK3Step`, `IntegrateFixed`.
+- **Fixed step, `dy/dt = L y + N(t, y)`** (classes made for one dt;
+  `Step`, `Advance`; the constructor takes N, or the whole f with
+  `FullRHS = True`): `TLawsonRK4`, `TETDRK4`, `TStrangRK4`, `TSBDF2`
+  (first step semi-implicit Euler), and `TSBDF2Sparse` (sparse L and
+  mass matrix, two `TPardisoFactor`s).
+- **`MatExp`, `MatPhi`, `MatNorm1`**: the matrix exponential (Higham's
+  (13,13) Pade, Al-Mohy & Higham's scaling) and exp plus phi_1..k from
+  one exponential of a block matrix.
+- **Sparse parts** are compiled only where `newVMsparse` exists
+  (`ODE_SPARSE`).
+- **`newVMsparse.pas` gained** `SparseCombine(alpha, A, beta, B)`
+  (union pattern, zeros that cancel kept), `SparseIdentity(N)` and
+  `SparseSamePattern(A, B)` for it.
+- **Tests**: `TVMODETests` (19; 15 without the sparse ones) in
+  `newVMTests.pas`: orders of accuracy (RK4 16-fold, SSP-RK3 8-fold,
+  Lawson and ETDRK4 16-fold, Strang and SBDF2 4-fold a halving) and
+  closed forms (oscillator, a stiff 2 x 2 system, a forced equation,
+  Bernoulli equations, the discrete heat equation's eigenmodes with and
+  without a mass matrix; Lawson exact with no remainder, ETDRK4 exact
+  for constant forcing; `MatPhi` against the scalar formulas).
+  408/408 with all libraries. Not run with `PUREPASCAL` forced.
+- **`demos/Benney/ukapsrentrop.pas` had a mistyped constant**, found
+  by comparing with this unit: `C31 = 6.0201572865` for Numerical
+  Recipes' `6.02015272865`. The method lost its order, so tight
+  tolerances took far more steps and failed (`TooManySteps`): on the
+  van der Pol equation at tolerance 1e-8 the error was 0.13, and 4.7e-9
+  once corrected. This is why Kaps-Rentrop failed at 1e-7 in the
+  `KdV_hybrid` and `Benney_hybrid` comparisons; their Kaps-Rentrop
+  timings (in `out/`, and in the notes below) predate the correction
+  and were not re-run. At the demos' own tolerances little changes:
+  KdV's default run 3.8e-5 against 3.9e-5, same 362 steps.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 
@@ -3431,9 +3487,28 @@ packages. Compiled binaries and each demo's own `lib/` output are
     stepper, dt. Defaults: mapped grid, N = 384, Lawson, dt 0.1, t = 60:
     error 1.3e-5 in 1.5 s; Kaps-Rentrop the same in 7 s; continuation
     513 points explicit 3.3e-5 in 1.3 s; plain Chebyshev N = 192 0.018.
-    `--grid=<0..2>`, `--stepper=<0..2>`, `--n`, `--alpha`, `--dt`,
+    `--grid=<0..2>`, `--stepper=<0..3>`, `--n`, `--alpha`, `--dt`,
     `--start=<0|1>`, `--re`, `--amp`, `--ax`, `--time`,
     `--snapshot=<prefix>`. Build with `--ws=gtk2`.
+  - **ETDRK4** (2026-12-12, Cox & Matthews; `PrepareETD`/`StepETD`,
+    window stepper 3, console `benneyetd.lpr`, `out/etd*.txt`). The
+    phi functions come from one exponential of the block matrix
+    `[A I 0 0; 0 0 I 0; 0 0 0 I; 0 0 0 0]` (`PhiFunctions`), whose
+    first block row is e^A, phi_1, phi_2, phi_3; no contour integral.
+    - **Solitary wave** (time error against dt = 0.0125 on the same
+      grid, Lawson / ETDRK4): continuation 513 points, dt 0.4 4.1e-7 /
+      1.4e-5, dt 0.1 2.2e-9 / 5.0e-8; mapped N = 384, dt 0.4 3.0e-6 /
+      1.4e-5. Both fourth order; Lawson 5-30 times smaller on the
+      resolved grids. The wave is nearly a translation, which the
+      linear part (it holds -v_x) carries exactly, so in Lawson's
+      variable the nonlinear term hardly changes over a step.
+    - **0.2 bump at Re 3** (`--re=3 --amp=0.2`): about level, within a
+      factor of 4 either way (513 points, dt 0.2: 1.7e-4 / 6.5e-5;
+      dt 0.1: 4.4e-6 / 5.9e-6).
+    - **Cost**: a step is 10 matrix products against Lawson's 5 + 4,
+      about 10 % slower; set-up 1-2 s against 0.1 s (the exponential
+      of a 4n matrix).
+    - No rounding floor seen in either down to 1e-9.
   - FPC: a local `m` beside the public field `M` is a duplicate
     identifier; a form field cannot be a `for` counter.
 - **`Burgers`** (added 2026-10-19) — shock formation in the inviscid

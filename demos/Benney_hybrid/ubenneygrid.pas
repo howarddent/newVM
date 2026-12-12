@@ -67,6 +67,46 @@ unit ubenneygrid;
                       c v_xxxx], advanced exactly by a matrix exponential
                       and the rest by RK4 (see KdV_hybrid's ukdvhybrid).
 
+     ETDRK4 (Cox & Matthews 2002)   exponential time differencing, the
+     other way of using the exact linear solution. With the equation
+     v_t = L v + N(v), the exact step is
+
+       v(t + dt) = e^(dt L) v + integral_0^dt e^((dt - s) L) N(v(t + s)) ds.
+
+     Lawson's method applies RK4 to the transformed equation, which
+     amounts to treating e^(-sL) N as a polynomial in s; ETD treats N
+     alone as a polynomial in s and integrates the exponential against it
+     exactly. The integrals are the functions
+
+       phi_1(z) = (e^z - 1)/z,   phi_2 = (e^z - 1 - z)/z^2,
+       phi_3 = (e^z - 1 - z - z^2/2)/z^3
+
+     of z = dt L, and the step is, with E = e^z, E2 = e^(z/2),
+     Q = (dt/2) phi_1(z/2),
+
+       a = E2 v + Q N(v)
+       b = E2 v + Q N(a)
+       c = E2 a + Q (2 N(b) - N(v))
+       v <- E v + dt [ (phi_1 - 3 phi_2 + 4 phi_3) N(v)
+                       + 2 (phi_2 - 2 phi_3) (N(a) + N(b))
+                       + (4 phi_3 - phi_2) N(c) ].
+
+     Where the linear part decays fast (dt |lambda| large) Lawson damps
+     the nonlinear term's contribution to nothing, e^(dt lambda) N, where
+     the true answer is -N/lambda; ETD gets that right, so its error
+     constant is smaller and it keeps a constant solution of
+     L v + N = 0 exactly.
+
+     The phi functions cancel badly if formed from their formulas.
+     Kassam & Trefethen's remedy is a contour integral; here they come
+     from one matrix exponential instead (PhiFunctions): for
+
+       W = [ A I 0 0 ]
+           [ 0 0 I 0 ]
+           [ 0 0 0 I ]
+           [ 0 0 0 0 ]      e^W has first block row  e^A, phi_1(A),
+                                                     phi_2(A), phi_3(A).
+
      On an even grid the equation is hardly stiff at all: the linear
      part's largest eigenvalue is eps c (pi/dx)^4, 22 at 513 points on
      -100 .. 100, against 1e10 for the plain Chebyshev grid.
@@ -97,6 +137,11 @@ type
     FE: TVMobj;
     FLawsonDt: Double;
     FLin: TVMobj;
+    FEtdDt: Double;
+    FEt, FEt2, FQ, FF1, FF2, FF3: TVMobj;
+    // exp(A) and phi_1..phi_Count(A), from one exponential - see ETDRK4
+    procedure PhiFunctions(const A: TVMobj; Count: Integer; out Ex: TVMobj;
+      out Phi: array of TVMobj);
     procedure BuildCheb;
     procedure BuildFC;
     function NonLin(const v: TVMobj): TVMobj;
@@ -117,6 +162,8 @@ type
     procedure StepExplicit(var v: TVMobj; Dt: Double);
     procedure PrepareLawson(Dt: Double);
     procedure StepLawson(var v: TVMobj);
+    procedure PrepareETD(Dt: Double);
+    procedure StepETD(var v: TVMobj);
     // demos/Benney's starting bump(s), as v
     function Bump: TVMobj;
     // (MD, NU): v at the points -> v at MD evenly spaced x on -Ax .. Ax
@@ -450,6 +497,64 @@ begin
   c := NonLin(Ev + b * (0.5 * Dt));
   d := NonLin(MatMult(FE, Ev + c * Dt));
   v := MatMult(FE, Ev + MatMult(FE, a) * (Dt / 6) + (b + c) * (Dt / 3)) + d * (Dt / 6);
+  FixBC(v);
+end;
+
+procedure TBenneyGrid.PhiFunctions(const A: TVMobj; Count: Integer; out Ex: TVMobj;
+  out Phi: array of TVMobj);
+var
+  n, b, i, k, big: Integer;
+  W, R: TVMobj;
+  WP: PDouble;
+begin
+  n := A.Rows;
+  b := Count + 1;
+  big := b * n;
+  W := TVMobj.Create(big, big);
+  WP := W.DataPtr;
+  for i := 0 to n - 1 do
+  begin
+    Move(A.DataPtr[i * n], WP[i * big], n * SizeOf(Double));
+    for k := 0 to Count - 1 do
+      WP[(k * n + i) * big + (k + 1) * n + i] := 1;
+  end;
+  R := ExpM(W);
+  Ex := SubMatrix(R, 0, 0, n, n);
+  for k := 1 to Count do
+    Phi[k - 1] := SubMatrix(R, 0, k * n, n, n);
+end;
+
+procedure TBenneyGrid.PrepareETD(Dt: Double);
+var
+  t0: QWord;
+  Ph: array[0..2] of TVMobj;
+  P1: array[0..0] of TVMobj;
+begin
+  t0 := GetTickCount64;
+  FEtdDt := Dt;
+  PhiFunctions(Linear * Dt, 3, FEt, Ph);
+  FF1 := (Ph[0] - Ph[1] * 3.0 + Ph[2] * 4.0) * Dt;
+  FF2 := (Ph[1] - Ph[2] * 2.0) * (2 * Dt);       // the 2 of 2 f2 (Na + Nb)
+  FF3 := (Ph[2] * 4.0 - Ph[1]) * Dt;
+  PhiFunctions(Linear * (0.5 * Dt), 1, FEt2, P1);
+  FQ := P1[0] * (0.5 * Dt);
+  SetupMs := SetupMs + (GetTickCount64 - t0);
+end;
+
+procedure TBenneyGrid.StepETD(var v: TVMobj);
+var
+  Nv, Na, Nb, Nc, a, b, c, E2v: TVMobj;
+begin
+  Inc(MatVecs, 10);
+  Nv := NonLin(v);
+  E2v := MatMult(FEt2, v);
+  a := E2v + MatMult(FQ, Nv);
+  Na := NonLin(a);
+  b := E2v + MatMult(FQ, Na);
+  Nb := NonLin(b);
+  c := MatMult(FEt2, a) + MatMult(FQ, Nb * 2.0 - Nv);
+  Nc := NonLin(c);
+  v := MatMult(FEt, v) + MatMult(FF1, Nv) + MatMult(FF2, Na + Nb) + MatMult(FF3, Nc);
   FixBC(v);
 end;
 
