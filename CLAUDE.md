@@ -3282,7 +3282,13 @@ packages. Compiled binaries and each demo's own `lib/` output are
   Chebyshev model, tried as an alternative to the implicit Kaps-Rentrop.
   `ukdvhybrid.pas` (`TKdVHybrid`; its header has the method) and the
   console comparison `kdvhybrideval.lpr` (build line in its header;
-  `--n`, `--l`, `--t`, `--mu`). No form. It uses `KdV`'s `TKdVModel`,
+  `--n`, `--l`, `--t`, `--mu`). The window is `KdVHybrid.lpi`
+  (`ukdvhybridmain.pas`, a copy of `KdV`'s form): a method list (the
+  four split schemes, Kaps-Rentrop, Fourier continuation, or the
+  mapped Chebyshev grid, `--method=<0..9>`, default 1) and
+  the step `dt` (`--dt`, default 0.0025), both created in code;
+  `--snapshot=<prefix>`. A step that is too large is reported as
+  unstable. It uses `KdV`'s `TKdVModel`,
   which gained `M1`/`M3` properties for it. Results in `out/`.
   - **Method**: the stiff linear part `u_t = -M3 u` is advanced exactly
     by `E = exp(-dt/2 M3)`, worked out once (`ExpM`); the nonlinear part
@@ -3311,6 +3317,69 @@ packages. Compiled binaries and each demo's own `lib/` output are
     with Al-Mohy and Higham's scaling: a (6,6) Pade stalled at 1e-3.
   - At N = 128 every method sits on the space error, 2.5e-3.
   - FPC: `As` is a reserved word.
+  - **Banded finite-difference Jacobian, tried in numpy only**
+    (2026-12-12, `prototype/fd.py`, `wm.py`, `tm.py`; they import
+    `proto.py`): spectral right-hand side, implicit solve with a
+    finite-difference matrix on the Chebyshev points. Not ported.
+    - Only the four-point stencil biased towards +x (nodes i-2 .. i+1,
+      node 0 at x = +L) is usable: eigenvalues of
+      (I + c F3)^-1 (I + c M3) within 0.93 .. 3.5 at N = 128 and 256.
+      Centred and oppositely biased stencils give 1e4 and far more.
+    - As the Jacobian of a W-method (ROS2) it is unstable at every dt
+      and scaling tried.
+    - As a GMRES preconditioner for the exact implicit step it
+      converges, but in 60-140 iterations a solve. One Kaps-Rentrop
+      step (4 solves, to 1e-4) against the dense LU: 29 / 3 ms at
+      N = 256, 35 / 10 at 512, 50 / 25 at 1024, 129 / 90 at 2048.
+  - **Fourier continuation** (2026-12-12, Bruno & Lyon's FC(Gram);
+    `ukdvfc.pas`, `TKdVFC`, whose header has the method; console
+    `kdvfceval.lpr`; window methods 5 and 6, on N+1 equispaced points).
+    - **Tables**: `fcgram.inc` (d = 5 matching points, C = 27
+      continuation points), written by `prototype/fcgram.py` with
+      mpmath at 80 digits (24 s). `prototype/fc.py` checks it on
+      exp(x) sin 5x: first derivative fourth order (5.6e-8 at 513
+      points), third derivative second order at the ends, stalling at
+      0.2. Here u ~ 0 at the ends, so that does not show.
+    - **Boundary conditions**: u = 0 at both ends and u_x(L) = 0 as
+      `u[N-2] = u[N-3]/4`. With u = 0 alone, or the slope condition at
+      the left end, the third-derivative matrix has eigenvalues with
+      real parts up to +600 and every run blows up
+      (`prototype/fceig.py`).
+    - **Step**: the largest eigenvalue is (pi/h)^3 (3e3 at 193 points,
+      against 1e8 for Chebyshev N = 192), so explicit RK4 works at
+      dt = 0.9 x 2.8 (h/pi)^3 (method 5); method 6 is Lawson with
+      `ExpM` of the continuation's third-derivative matrix.
+    - **Results** (error at t = 5.5, run ms; `out/eval_fc.txt`):
+      explicit, 129 points 4.6e-4 in 75; 161 1.8e-5 in 214; 193 6.5e-7
+      in 284; 257 2.0e-7 in 1238 (dt ~ h^3). Lawson, 193 points:
+      dt 0.0025 1.2e-5 in 298, dt 0.00125 9.3e-7 in 542; 257 points
+      5.1e-7 in 894, with no floor from the exponential. Chebyshev
+      Kaps-Rentrop at N = 192: 3.5e-5 in 319, 2.9e-6 in 623. So about
+      twice as fast for the same error, with fewer points.
+  - **Kosloff & Tal-Ezer mapping** (2026-12-12; `ukdvkte.pas`,
+    `TKdVKTE`, whose header has the formulas; console `kdvkteeval.lpr`;
+    window methods 7-9 and an `alpha` box, `--alpha`, default 0.999).
+    x = L asin(alpha xi)/asin(alpha) on the Chebyshev xi; still one
+    polynomial in xi with `KdV`'s boundary basis; x derivatives by the
+    chain rule from the first three xi derivatives. alpha = 0 is the
+    plain Chebyshev grid.
+    - **Largest eigenvalue** of the third derivative at N = 128:
+      9.9e6 unmapped, 8.9e4 at alpha 0.99, 5.4e3 at 0.999, 1.4e3 at
+      0.9999. Every eigenvalue keeps its stable sign.
+    - **The larger gain is in space.** The points move from the ends
+      to the middle. Error at t = 5.5, any stepper taken to its floor:
+      N = 96: 0.74 unmapped, 2.8e-3 / 1.2e-3 / 5.9e-4 at alpha 0.99 /
+      0.999 / 0.9999. N = 128: 2.5e-3, then 3.5e-5 / 1.2e-5 / 1.0e-5.
+      N = 160: 3.1e-5 (the exponential's floor), then 1.2e-6 / 3.1e-7 /
+      2.6e-7. No loss of accuracy seen up to 0.9999 (u ~ 0 at the ends).
+    - **Steppers** (`out/eval_kte.txt`, run ms): Kaps-Rentrop on the
+      mapped grid is the quickest: N = 128, alpha 0.999, 3.5e-5 in 115
+      and 1.5e-5 in 215, against the unmapped N = 192's 3.5e-5 in 246.
+      Explicit RK4 at alpha 0.9999: N = 128 1.0e-5 in 218 (3167
+      steps), N = 160 2.6e-7 in 707. Lawson no longer stalls on the
+      mapped grid: N = 160, dt 0.00125, 7.2e-7 in 531.
+    - Kaps-Rentrop at tolerance 1e-7 fails (too many steps in
+      `OdeInt`) on every grid, mapped or not.
 - **`Burgers`** (added 2026-10-19) — shock formation in the inviscid
   Burgers equation `u_t + (u^2/2)_x = 0` on a periodic domain, by finite
   volumes, as a `TVMPlotStack` waterfall like `KdV` (t = 0 in front).
