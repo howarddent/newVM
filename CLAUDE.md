@@ -2899,6 +2899,56 @@ packages. Compiled binaries and each demo's own `lib/` output are
     `--method=<0..4>`, `--compare`, `--mesh=<0..3>`, `--winding=<0..2>`, `--noflux`, `--elements`, `--nodes`,
     `--snapshot=<prefix>` (`_field.png`, `_axis.png`, `_uniform.png`,
     prints the memo). Build with `--ws=gtk2`.
+- **`MRIMagnet`** (added 2026-12-13; `umrimodel.pas` the numerics,
+  whose header has the method, `umriview.pas` the OpenGL picture,
+  `umrimain.pas` the form, `mricheck.lpr` console checks with the build
+  line in its header) — the stray field of a 3 T whole-body MRI magnet
+  (bore 0.6 m, length 1.5 m) by `TFace_QnV1` spectral elements, and the
+  surface outside which the field is below 0.5 mT (or 0.9 mT).
+  - **Magnet as modelled** (the question gave only bore, length and
+    field): one winding of rectangular section, inner radius 0.30 m,
+    thickness 25 / 50 / 100 mm, uniform current density scaled to 3 T
+    at the centre. "Active shielding" adds a second winding of the same
+    length at twice the radius with the opposite current that cancels
+    the dipole moment. Real magnets have several coils and end shield
+    coils; none of that is modelled.
+  - **Method**: `Helmholtz`'s equation and unknown (u = A/r), a
+    tensor mesh of rectangles doubling away from the winding's faces
+    (cap bore/4 inside), domain 30 m, the dipole's u on the boundary
+    (0 when shielded). It uses `LoopField`/`GaussRule` from
+    `../Helmholtz/uhelmmodel.pas` for the exact field.
+  - **Accuracy** (50 mm winding, against filaments in elliptic
+    integrals): order 8, no extra layers, 24,856 unknowns, 0.35 s:
+    field to 1.4e-4 at worst (mid plane, 3 m), 2e-9 in the bore; the
+    0.5 mT distances to 0.6 mm. Order 6: 12 mm. Order 10: 5.5e-6.
+    Layers at the winding's corners change nothing. Default order 8.
+  - **Results**, 0.5 mT from the centre, along the axis / across it:
+    unshielded 8.08 / 6.34 m (25 mm winding 7.85 / 6.16; 100 mm 8.53 /
+    6.70); shielded 3.23 / 2.38 m. 0.9 mT: 6.65 / 5.20 and 2.90 / 2.07.
+    Unshielded: 3.90 MA-turns, 52 A/mm2, 1.67 MJ, moment 1.30 MA m2.
+    Shielded: 5.05 and -1.37 MA-turns, 2.16 MJ.
+  - **Picture** (`TMRIView`, a `TOpenGLControl`, display lists): the
+    winding and a cut cryostat shell; translucent surfaces at the
+    safety level, 3 mT and 30 mT (the curve from marching squares on
+    log10 |B| over a 240 x 480 grid, turned about the axis); a quarter
+    cut away with the field coloured on the two cut faces; lines of
+    force; a floor (default 1 m below the axis) coloured by the field
+    with the levels as lines and a 1 m grid; a 1.8 m figure just
+    outside the surface. Drag turns, wheel zooms.
+    - Translucent order: far faces outermost first, then near faces
+      innermost first, depth writes off. The surface quads are wound
+      from the field's gradient so culling can tell the two.
+    - **Solids are lit one-sided**: with two-sided lighting a quad
+      strip wound the other way has its normal reversed and goes dark.
+    - The figure stands at the largest reach over its own height: the
+      surface is widest at the axis's height, not on the floor.
+  - Second tab: log10 of the field against distance, along and across
+    the axis, with the exact field as markers.
+  - `--shield`, `--thick=<0..2>`, `--order=<0..3>`, `--level=<0|1>`,
+    `--depth=<m>`, `--nofloor`, `--nocut`, `--snapshot=<prefix>`
+    (`_3d`, `_above`, `_side`, `_magnet`, `_distance` `.png`,
+    `_window.bmp`, prints the memo). `out/` holds both magnets'
+    pictures and figures (ignored by git). Build with `--ws=gtk2`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus

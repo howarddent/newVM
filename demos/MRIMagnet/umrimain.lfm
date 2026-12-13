@@ -1,0 +1,12 @@
+object Form1: TForm1
+  Left = 10
+  Height = 900
+  Top = 40
+  Width = 1700
+  Caption = 'newVM / FEM4 - stray field of a 3 T MRI magnet'
+  Position = poScreenCenter
+  LCLVersion = '4.99.0.0'
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  OnShow = FormShow
+end
