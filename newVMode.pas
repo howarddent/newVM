@@ -105,7 +105,14 @@ unit newVMode;
                          and inverses of L do not factorise). Rounding
                          error grows with EigCondition, so these are for
                          symmetric or Fourier operators, not Chebyshev
-                         differentiation matrices.
+                         differentiation matrices. CreateSymbol makes L
+                         any function of the two eigenvalues (mixed
+                         derivatives); CreateModes takes the eigenvectors
+                         themselves (Fourier, cosine modes) and
+                         CreateTransforms the transforms (FFTs).
+                         TSBDF2Tensor
+                         also steps with a variable step: Start, Trial,
+                         Accept.
 
      MatExp is Higham's scaling-and-squaring (13,13) Pade exponential
      with Al-Mohy & Higham's scaling; MatPhi gives exp(A) and
@@ -282,10 +289,11 @@ type
     FDt: Double;
     FNx, FNy: Integer;
     function Rem(t: Double; const U: TVMobj): TVMobj;
+    constructor CreateBare(F: TODEFunc; Dt: Double; FullRHS: Boolean; Nx, Ny: Integer);
   public
     FuncEvals: Integer;
     constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); virtual;
-    function ApplyL(const U: TVMobj): TVMobj;      // Ly U + U Lx'
+    function ApplyL(const U: TVMobj): TVMobj; virtual;   // Ly U + U Lx'
     procedure Step(var t: Double; var U: TVMobj); virtual; abstract;
     procedure Advance(var t: Double; var U: TVMobj; NSteps: Integer);
     property Dt: Double read FDt;
@@ -311,40 +319,89 @@ type
   end;
 
   // phi functions and inverses of L do not factorise, so these two work
-  // in the eigenvectors of Lx and Ly, where L is a multiplication by
-  // lambda_y(i) + lambda_x(j). EigCondition is the larger 1-norm
-  // condition number of the two eigenvector matrices: rounding error is
-  // multiplied by about that, so use these only when it is modest
-  // (symmetric or Fourier operators; NOT Chebyshev differentiation).
+  // in the eigenvectors of Lx and Ly, where L is a multiplication, mode
+  // by mode, by lambda_y(i) + lambda_x(j) - or by any other function of
+  // the two eigenvalues, the Symbol (CreateSymbol), which lets L hold
+  // mixed terms such as the d4/dx2dy2 of a squared Laplacian.
+  // CreateModes takes the eigenvectors (columns of Vx, Vy) and
+  // eigenvalues (Wx, Wy, any vector shape) themselves, for a spectral
+  // grid where they are known: Fourier modes, cosine modes.
+  // EigCondition is the larger 1-norm condition number of the two
+  // eigenvector matrices: rounding error is multiplied by about that,
+  // so use these only when it is modest (symmetric or Fourier
+  // operators; NOT Chebyshev differentiation).
+  // CreateTransforms takes instead the two transforms themselves, field
+  // to mode coefficients and back (FFTs, say), with the eigenvalues; the
+  // coefficients are (Wy's length, Wx's length), which need not be the
+  // field's shape (a half spectrum).
+  TODESymbol = function(const lx, ly: TComplex16): TComplex16 of object;
+  TODEToModes = function(const U: TVMobj): TVMobjZ of object;
+  TODEFromModes = function(const UH: TVMobjZ): TVMobj of object;
+
   TODETensorEigStepper = class(TODETensorStepper)
   protected
     FVy, FVyInv, FVxT, FVxInvT: TVMobjZ;
-    FLam: array of TComplex16;   // lambda_y(i) + lambda_x(j), row-major
+    FWx, FWy: TVMobjZ;           // the eigenvalues
+    FSymbol: TODESymbol;
+    FSumForm: Boolean;           // L is Ly U + U Lx' with Lx, Ly held
+    FLam: TVMobjZ;               // the symbol at (i, j), (My, Mx)
+    FMx, FMy: Integer;           // modes in x and y
+    FToModes: TODEToModes;
+    FFromModes: TODEFromModes;
     FCond: Double;
+    procedure SetEigenvectors(const Vx, Vy: TVMobjZ);
+    procedure FillSymbol;
+    procedure BuildTables; virtual;
     function ToEig(const U: TVMobj): TVMobjZ;
     function FromEig(const UH: TVMobjZ): TVMobj;
   public
     constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
+    constructor CreateSymbol(const Lx, Ly: TVMobj; Symbol: TODESymbol; F: TODEFunc;
+      Dt: Double; FullRHS: Boolean = False);
+    constructor CreateModes(const Vx, Wx, Vy, Wy: TVMobjZ; Symbol: TODESymbol; F: TODEFunc;
+      Dt: Double; FullRHS: Boolean = False);
+    constructor CreateTransforms(Nx, Ny: Integer; const Wx, Wy: TVMobjZ; Symbol: TODESymbol;
+      ToModes: TODEToModes; FromModes: TODEFromModes; F: TODEFunc;
+      Dt: Double; FullRHS: Boolean = False);
+    function ApplyL(const U: TVMobj): TVMobj; override;
+    procedure SetSymbol(Symbol: TODESymbol);       // e.g. a changed coefficient
     property EigCondition: Double read FCond;
   end;
 
   TETDRK4Tensor = class(TODETensorEigStepper)
   private
     FE, FE2, FQ, FF1, FF2, FF3: TVMobjZ;
+  protected
+    procedure BuildTables; override;
   public
-    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
     procedure Step(var t: Double; var U: TVMobj); override;
   end;
 
+  // Variable step. Step is the fixed-step form (the first step
+  // semi-implicit Euler); it keeps its own history, so after changing U
+  // by hand call Restart. For a step chosen from an error estimate:
+  // Start, then repeatedly Trial(h, Err) - the field one step of h on,
+  // and from the third step the largest difference from a quadratic
+  // through the last three, x 2/11 (the BDF2 local error; -1 before
+  // that) - followed by Accept, or by another Trial with a smaller h.
+  // A new step size costs nothing extra.
   TSBDF2Tensor = class(TODETensorEigStepper)
   private
-    FC1, FC2: TVMobjZ;           // 1/(1 - dt lambda), 1/(3/2 - dt lambda)
-    FYPrev, FNPrev: TVMobj;
-    FStarted: Boolean;
+    FCount: Integer;             // history levels held, newest at [2]
+    FTm: array[0..2] of Double;
+    FUh, FFh: array[0..2] of TVMobjZ;
+    FUr: array[0..2] of TVMobj;
+    FTrialUh: TVMobjZ;
+    FTrialU: TVMobj;
+    FTrialT: Double;
+    function EvalF(t: Double; const U: TVMobj): TVMobjZ;
   public
-    constructor Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean = False); override;
+    procedure Start(t0: Double; const U0: TVMobj);
+    function Trial(h: Double; out Err: Double): TVMobj;
+    procedure Accept;
     procedure Step(var t: Double; var U: TVMobj); override;
     procedure Restart;
+    function Time: Double;       // of the newest accepted level
   end;
 
   {$IFDEF ODE_SPARSE}
@@ -1120,6 +1177,16 @@ begin
   FNx := Lx.Rows; FNy := Ly.Rows;
 end;
 
+constructor TODETensorStepper.CreateBare(F: TODEFunc; Dt: Double; FullRHS: Boolean; Nx, Ny: Integer);
+const
+  s = 'TODETensorStepper.Create : ';
+begin
+  inherited Create;
+  assert(Dt <> 0, s + 'Dt must not be zero');
+  FF := F; FDt := Dt; FFull := FullRHS;
+  FNx := Nx; FNy := Ny;
+end;
+
 function TODETensorStepper.ApplyL(const U: TVMobj): TVMobj;
 const
   s = 'TODETensorStepper.ApplyL : ';
@@ -1282,24 +1349,108 @@ begin
   end;
 end;
 
-constructor TODETensorEigStepper.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+procedure TODETensorEigStepper.SetEigenvectors(const Vx, Vy: TVMobjZ);
 var
-  Wx, Wy, Vx, VxInv: TVMobjZ;
-  i, j: Integer;
+  VxInv: TVMobjZ;
 begin
-  inherited Create(Lx, Ly, F, Dt, FullRHS);
-  EigDecompose(Lx, Wx, Vx);
-  EigDecompose(Ly, Wy, FVy);
+  FVy := Vy;
   VxInv := InvertZ(Vx);
-  FVyInv := InvertZ(FVy);
-  FCond := Max(ZNorm1(Vx) * ZNorm1(VxInv), ZNorm1(FVy) * ZNorm1(FVyInv));
+  FVyInv := InvertZ(Vy);
+  FCond := Max(ZNorm1(Vx) * ZNorm1(VxInv), ZNorm1(Vy) * ZNorm1(FVyInv));
   FVxT := ZTranspose(Vx);
   FVxInvT := ZTranspose(VxInv);
-  SetLength(FLam, FNy * FNx);
-  for i := 0 to FNy - 1 do
-    for j := 0 to FNx - 1 do
-      FLam[i * FNx + j] := Cplx(Wy.DataPtr[i].re + Wx.DataPtr[j].re,
-                                Wy.DataPtr[i].im + Wx.DataPtr[j].im);
+end;
+
+procedure TODETensorEigStepper.FillSymbol;
+var
+  i, j: Integer;
+begin
+  FLam := TVMobjZ.Create(FMy, FMx);
+  for i := 0 to FMy - 1 do
+    for j := 0 to FMx - 1 do
+      if Assigned(FSymbol) then
+        FLam.DataPtr[i * FMx + j] := FSymbol(FWx.DataPtr[j], FWy.DataPtr[i])
+      else
+        FLam.DataPtr[i * FMx + j] := Cplx(FWy.DataPtr[i].re + FWx.DataPtr[j].re,
+                                          FWy.DataPtr[i].im + FWx.DataPtr[j].im);
+end;
+
+procedure TODETensorEigStepper.BuildTables;
+begin
+end;
+
+constructor TODETensorEigStepper.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+begin
+  CreateSymbol(Lx, Ly, nil, F, Dt, FullRHS);
+end;
+
+constructor TODETensorEigStepper.CreateSymbol(const Lx, Ly: TVMobj; Symbol: TODESymbol;
+  F: TODEFunc; Dt: Double; FullRHS: Boolean);
+var
+  Vx, Vy: TVMobjZ;
+begin
+  inherited Create(Lx, Ly, F, Dt, FullRHS);
+  EigDecompose(Lx, FWx, Vx);
+  EigDecompose(Ly, FWy, Vy);
+  SetEigenvectors(Vx, Vy);
+  FMx := FNx; FMy := FNy;
+  FSymbol := Symbol;
+  FSumForm := not Assigned(Symbol);
+  FillSymbol;
+  BuildTables;
+end;
+
+constructor TODETensorEigStepper.CreateModes(const Vx, Wx, Vy, Wy: TVMobjZ; Symbol: TODESymbol;
+  F: TODEFunc; Dt: Double; FullRHS: Boolean);
+const
+  s = 'TODETensorEigStepper.CreateModes : ';
+begin
+  assert(Vx.Rows = Vx.Cols, s + 'Vx must be square');
+  assert(Vy.Rows = Vy.Cols, s + 'Vy must be square');
+  assert(Wx.Rows * Wx.Cols = Vx.Rows, s + 'Wx must have one eigenvalue for each column of Vx');
+  assert(Wy.Rows * Wy.Cols = Vy.Rows, s + 'Wy must have one eigenvalue for each column of Vy');
+  CreateBare(F, Dt, FullRHS, Vx.Rows, Vy.Rows);
+  FWx := Wx; FWy := Wy;
+  FMx := FNx; FMy := FNy;
+  SetEigenvectors(Vx, Vy);
+  FSymbol := Symbol;
+  FSumForm := False;
+  FillSymbol;
+  BuildTables;
+end;
+
+constructor TODETensorEigStepper.CreateTransforms(Nx, Ny: Integer; const Wx, Wy: TVMobjZ;
+  Symbol: TODESymbol; ToModes: TODEToModes; FromModes: TODEFromModes; F: TODEFunc;
+  Dt: Double; FullRHS: Boolean);
+const
+  s = 'TODETensorEigStepper.CreateTransforms : ';
+begin
+  assert(Assigned(ToModes) and Assigned(FromModes), s + 'both transforms are required');
+  CreateBare(F, Dt, FullRHS, Nx, Ny);
+  FWx := Wx; FWy := Wy;
+  FMx := Wx.Rows * Wx.Cols; FMy := Wy.Rows * Wy.Cols;
+  FToModes := ToModes; FFromModes := FromModes;
+  FCond := 1;
+  FSymbol := Symbol;
+  FSumForm := False;
+  FillSymbol;
+  BuildTables;
+end;
+
+procedure TODETensorEigStepper.SetSymbol(Symbol: TODESymbol);
+begin
+  FSymbol := Symbol;
+  if Assigned(Symbol) then FSumForm := False;
+  FillSymbol;
+  BuildTables;
+end;
+
+function TODETensorEigStepper.ApplyL(const U: TVMobj): TVMobj;
+begin
+  if FSumForm then
+    Result := inherited ApplyL(U)
+  else
+    Result := FromEig(FLam * ToEig(U));          // elementwise
 end;
 
 // U = Vy UH Vx', so UH = Vy^-1 U Vx^-T
@@ -1308,35 +1459,42 @@ const
   s = 'TODETensorEigStepper : ';
 begin
   assert((U.Rows = FNy) and (U.Cols = FNx), s + 'the field must be (Ny, Nx)');
-  Result := MatMultZ(MatMultZ(FVyInv, RealToComplex(U)), FVxInvT);
+  if Assigned(FToModes) then
+    Result := FToModes(U)
+  else
+    Result := MatMultZ(MatMultZ(FVyInv, RealToComplex(U)), FVxInvT);
 end;
 
 function TODETensorEigStepper.FromEig(const UH: TVMobjZ): TVMobj;
 begin
-  Result := GetRealPart(MatMultZ(MatMultZ(FVy, UH), FVxT));
+  if Assigned(FFromModes) then
+    Result := FFromModes(UH)
+  else
+    Result := GetRealPart(MatMultZ(MatMultZ(FVy, UH), FVxT));
 end;
 
-constructor TETDRK4Tensor.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
+procedure TETDRK4Tensor.BuildTables;
 var
   k: Integer;
   z, e, p1, p2, p3: TComplex16;
+  h: Double;
 begin
-  inherited Create(Lx, Ly, F, Dt, FullRHS);
-  FE := TVMobjZ.Create(FNy, FNx);  FE2 := TVMobjZ.Create(FNy, FNx);
-  FQ := TVMobjZ.Create(FNy, FNx);  FF1 := TVMobjZ.Create(FNy, FNx);
-  FF2 := TVMobjZ.Create(FNy, FNx); FF3 := TVMobjZ.Create(FNy, FNx);
-  for k := 0 to FNy * FNx - 1 do
+  h := FDt;
+  FE := TVMobjZ.Create(FMy, FMx);  FE2 := TVMobjZ.Create(FMy, FMx);
+  FQ := TVMobjZ.Create(FMy, FMx);  FF1 := TVMobjZ.Create(FMy, FMx);
+  FF2 := TVMobjZ.Create(FMy, FMx); FF3 := TVMobjZ.Create(FMy, FMx);
+  for k := 0 to FMy * FMx - 1 do
   begin
-    z := Cplx(Dt * FLam[k].re, Dt * FLam[k].im);
+    z := Cplx(h * FLam.DataPtr[k].re, h * FLam.DataPtr[k].im);
     ZPhi(z, e, p1, p2, p3);
     FE.DataPtr[k] := e;
-    FF1.DataPtr[k] := Cplx(Dt * (p1.re - 3 * p2.re + 4 * p3.re), Dt * (p1.im - 3 * p2.im + 4 * p3.im));
-    FF2.DataPtr[k] := Cplx(2 * Dt * (p2.re - 2 * p3.re), 2 * Dt * (p2.im - 2 * p3.im));
-    FF3.DataPtr[k] := Cplx(Dt * (4 * p3.re - p2.re), Dt * (4 * p3.im - p2.im));
+    FF1.DataPtr[k] := Cplx(h * (p1.re - 3 * p2.re + 4 * p3.re), h * (p1.im - 3 * p2.im + 4 * p3.im));
+    FF2.DataPtr[k] := Cplx(2 * h * (p2.re - 2 * p3.re), 2 * h * (p2.im - 2 * p3.im));
+    FF3.DataPtr[k] := Cplx(h * (4 * p3.re - p2.re), h * (4 * p3.im - p2.im));
     z := Cplx(0.5 * z.re, 0.5 * z.im);
     ZPhi(z, e, p1, p2, p3);
     FE2.DataPtr[k] := e;
-    FQ.DataPtr[k] := Cplx(0.5 * Dt * p1.re, 0.5 * Dt * p1.im);
+    FQ.DataPtr[k] := Cplx(0.5 * h * p1.re, 0.5 * h * p1.im);
   end;
 end;
 
@@ -1359,39 +1517,148 @@ begin
   t := t + h;
 end;
 
-constructor TSBDF2Tensor.Create(const Lx, Ly: TVMobj; F: TODEFunc; Dt: Double; FullRHS: Boolean);
-var
-  k: Integer;
-begin
-  inherited Create(Lx, Ly, F, Dt, FullRHS);
-  FC1 := TVMobjZ.Create(FNy, FNx);
-  FC2 := TVMobjZ.Create(FNy, FNx);
-  for k := 0 to FNy * FNx - 1 do
-  begin
-    FC1.DataPtr[k] := ZDiv(Cplx(1, 0), Cplx(1 - Dt * FLam[k].re, -Dt * FLam[k].im));
-    FC2.DataPtr[k] := ZDiv(Cplx(1, 0), Cplx(1.5 - Dt * FLam[k].re, -Dt * FLam[k].im));
-  end;
-end;
+{ TSBDF2Tensor: the history is kept in the eigenvectors, the right-hand
+  side as given (whole or remainder), so the remainder is formed when it
+  is used and a new symbol needs nothing recomputed. }
 
 procedure TSBDF2Tensor.Restart;
 begin
-  FStarted := False;
+  FCount := 0;
+end;
+
+function TSBDF2Tensor.Time: Double;
+begin
+  Result := FTm[2];
+end;
+
+function TSBDF2Tensor.EvalF(t: Double; const U: TVMobj): TVMobjZ;
+begin
+  Inc(FuncEvals);
+  if Assigned(FF) then
+    Result := ToEig(FF(t, U))
+  else
+    Result := TVMobjZ.Create(FMy, FMx);
+end;
+
+procedure TSBDF2Tensor.Start(t0: Double; const U0: TVMobj);
+begin
+  FCount := 1;
+  FTm[2] := t0;
+  FUr[2] := CopyObj(U0);
+  FUh[2] := ToEig(U0);
+  FFh[2] := EvalF(t0, U0);
+end;
+
+function TSBDF2Tensor.Trial(h: Double; out Err: Double): TVMobj;
+const
+  s = 'TSBDF2Tensor.Trial : ';
+var
+  w, a0, tn, l0, l1, l2, d, c1, c2, d1, d2: Double;
+  R: TVMobjZ;
+  k: Integer;
+  den, num, n1, n2: TComplex16;
+  P0, P1, P2, PN: PDouble;
+  PR, PL, U1, U2, F1, F2: PComplex16;
+  two, sub: Boolean;
+begin
+  assert(FCount > 0, s + 'call Start first');
+  assert(h <> 0, s + 'h must not be zero');
+  // one pass over the modes, no temporaries: with N = F - lam U (or F),
+  //   Euler:  (U2 + h N2)/(1 - h lam)
+  //   BDF2:   ((1+w) U2 - w^2/(1+w) U1 + h ((1+w) N2 - w N1))/(a0 - h lam)
+  two := FCount > 1;
+  if two then
+  begin
+    w := h / (FTm[2] - FTm[1]);
+    a0 := (1 + 2 * w) / (1 + w);
+    c2 := 1 + w; c1 := -w * w / (1 + w);
+    d2 := h * (1 + w); d1 := -h * w;
+  end
+  else
+  begin
+    a0 := 1; c2 := 1; c1 := 0; d2 := h; d1 := 0;
+  end;
+  sub := FFull and Assigned(FF);
+  R := TVMobjZ.Create(FMy, FMx);
+  PR := R.DataPtr; PL := FLam.DataPtr;
+  U2 := FUh[2].DataPtr; F2 := FFh[2].DataPtr;
+  if two then
+  begin
+    U1 := FUh[1].DataPtr; F1 := FFh[1].DataPtr;
+  end
+  else
+  begin
+    U1 := U2; F1 := F2;                          // weights 0
+  end;
+  for k := 0 to FMy * FMx - 1 do
+  begin
+    n2 := F2[k]; n1 := F1[k];
+    if sub then
+    begin
+      n2.re := n2.re - (PL[k].re * U2[k].re - PL[k].im * U2[k].im);
+      n2.im := n2.im - (PL[k].re * U2[k].im + PL[k].im * U2[k].re);
+      n1.re := n1.re - (PL[k].re * U1[k].re - PL[k].im * U1[k].im);
+      n1.im := n1.im - (PL[k].re * U1[k].im + PL[k].im * U1[k].re);
+    end;
+    num.re := c2 * U2[k].re + c1 * U1[k].re + d2 * n2.re + d1 * n1.re;
+    num.im := c2 * U2[k].im + c1 * U1[k].im + d2 * n2.im + d1 * n1.im;
+    den := Cplx(a0 - h * PL[k].re, -h * PL[k].im);
+    PR[k] := ZDiv(num, den);
+  end;
+  tn := FTm[2] + h;
+  FTrialUh := R;
+  FTrialU := FromEig(R);
+  FTrialT := tn;
+  Result := FTrialU;
+  Err := -1;
+  if FCount = 3 then
+  begin
+    // the quadratic through the last three levels, at tn
+    l0 := (tn - FTm[1]) * (tn - FTm[0]) / ((FTm[2] - FTm[1]) * (FTm[2] - FTm[0]));
+    l1 := (tn - FTm[2]) * (tn - FTm[0]) / ((FTm[1] - FTm[2]) * (FTm[1] - FTm[0]));
+    l2 := (tn - FTm[2]) * (tn - FTm[1]) / ((FTm[0] - FTm[2]) * (FTm[0] - FTm[1]));
+    P2 := FUr[2].DataPtr; P1 := FUr[1].DataPtr; P0 := FUr[0].DataPtr;
+    PN := FTrialU.DataPtr;
+    Err := 0;
+    for k := 0 to FNy * FNx - 1 do
+    begin
+      d := Abs(PN[k] - (l0 * P2[k] + l1 * P1[k] + l2 * P0[k]));
+      if IsNan(d) or IsInfinite(d) then
+      begin
+        Err := Infinity;
+        Break;
+      end;
+      if d > Err then Err := d;
+    end;
+    Err := Err * 2 / 11;
+  end;
+end;
+
+procedure TSBDF2Tensor.Accept;
+var
+  i: Integer;
+begin
+  for i := 0 to 1 do
+  begin
+    FTm[i] := FTm[i + 1];
+    FUh[i] := FUh[i + 1];
+    FUr[i] := FUr[i + 1];
+    FFh[i] := FFh[i + 1];
+  end;
+  FTm[2] := FTrialT;
+  FUh[2] := FTrialUh;
+  FUr[2] := FTrialU;
+  FFh[2] := EvalF(FTrialT, FTrialU);
+  if FCount < 3 then Inc(FCount);
 end;
 
 procedure TSBDF2Tensor.Step(var t: Double; var U: TVMobj);
 var
-  Ny, r: TVMobj;
+  e: Double;
 begin
-  Ny := Rem(t, U);
-  if not FStarted then
-  begin
-    r := FromEig(FC1 * ToEig(U + FDt * Ny));     // semi-implicit Euler
-    FStarted := True;
-  end
-  else
-    r := FromEig(FC2 * ToEig(2.0 * U - 0.5 * FYPrev + FDt * (2.0 * Ny - FNPrev)));
-  FYPrev := U; FNPrev := Ny;
-  U := r;
+  if FCount = 0 then Start(t, U);
+  U := CopyObj(Trial(FDt, e));
+  Accept;
   t := t + FDt;
 end;
 

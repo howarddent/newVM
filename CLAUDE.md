@@ -1386,6 +1386,26 @@ vector (in an objfpc unit pass it with `@`).
     The unit now uses `newVMComplex`.
   - `RK45` takes a state of any shape (the column assert is gone for
     it; `Rosenbrock` keeps it). `RK4Step`/`SSPRK3Step` always did.
+  - **Symbol, modes, transforms, variable step** (same day, for
+    `Benney2D`): the eigen classes also take
+    `CreateSymbol(Lx, Ly, Symbol, ...)`, L being any function
+    `Symbol(lx, ly)` of the two eigenvalues (a mixed d4/dx2dy2 term);
+    `CreateModes(Vx, Wx, Vy, Wy, Symbol, ...)`, the eigenvectors and
+    eigenvalues given; and `CreateTransforms(Nx, Ny, Wx, Wy, Symbol,
+    ToModes, FromModes, ...)`, the caller's own transforms (FFTs; the
+    mode array may be a half spectrum). `SetSymbol` changes it later.
+    `TSBDF2Tensor` has `Start`, `Trial(h, out Err)` and `Accept` for a
+    step chosen from the error estimate (the gap to a quadratic
+    through three levels, x 2/11; -1 for the first two steps); its
+    history is kept in mode space with the right-hand side as given,
+    so a new symbol or step costs nothing. `Step` keeps its own
+    history: after changing U by hand call `Restart`.
+  - **Trial is one loop over the modes.** Written with `TVMobjZ`
+    operators (a dozen 67 kB temporaries a step) it took 2 ms a step
+    on a 65 x 65 mode array, more than the right-hand side.
+  - Tests (4 more, 416/416): the mixed symbol against the dense
+    Kronecker operator, `CreateModes` against `Create`, transforms
+    with `SetSymbol` (exact decay), the variable step's second order.
   - Tests (4 more, 412/412): each tensor class against its dense
     counterpart on the flattened field with a cubic remainder, to
     1e-12 (symmetric) and 1e-11 (unsymmetric, complex eigenvalues),
@@ -1398,7 +1418,7 @@ vector (in an objfpc unit pass it with `@`).
 - **`newVMsparse.pas` gained** `SparseCombine(alpha, A, beta, B)`
   (union pattern, zeros that cancel kept), `SparseIdentity(N)` and
   `SparseSamePattern(A, B)` for it.
-- **Tests**: `TVMODETests` (23; 19 without the sparse ones) in
+- **Tests**: `TVMODETests` (27; 23 without the sparse ones) in
   `newVMTests.pas`: orders of accuracy (RK4 16-fold, SSP-RK3 8-fold,
   Lawson and ETDRK4 16-fold, Strang and SBDF2 4-fold a halving) and
   closed forms (oscillator, a stiff 2 x 2 system, a forced equation,
@@ -1427,8 +1447,9 @@ vector (in an objfpc unit pass it with `@`).
     dies of an exception leaves its status field reading "done". That
     hid an assertion in the hybrid window's method 3 until its 0 steps
     were noticed.
-  - Not converted: `Benney2D` and `FilmWRM` (SBDF2 per Fourier mode on
-    complex blocks), `Burgers` and the film-plane model (SSP-RK3 on
+  - `Benney2D` was converted later the same day (see its section).
+    Not converted: `FilmWRM` (SBDF2 on three coupled fields, a 3 x 3
+    block a mode), `Burgers` and the film-plane model (SSP-RK3 on
     plain arrays, threaded).
 - **`demos/Benney/ukapsrentrop.pas` had a mistyped constant**, found
   by comparing with this unit: `C31 = 6.0201572865` for Numerical
@@ -3183,6 +3204,42 @@ packages. Compiled binaries and each demo's own `lib/` output are
     instability. The noise case's 3-D field is oblique waves at other
     kx growing beside the train. The fast break-up of 2-D waves in
     experiments (Re 20-70, ~1 m plates) is beyond the Benney equation.
+  - **Cosine series in y and `newVMode`'s `TSBDF2Tensor`**
+    (2026-12-12; the notes above on the Chebyshev grid, the per-mode
+    `LinearSolveZ` systems and their refactorisations are history).
+    - y is on Ny+1 equally spaced points, the film a cosine series:
+      every mode meets h_y = h_yyy = 0, so the walls need no rows. Three
+      matrices do the y derivatives: `FD1`, `FD2` (cosine series) and
+      `FD1s` (a sine series, for Qy).
+    - L is a multiplication on Fourier x cosine modes by
+      `-3A i kx + I kx^2 - beta G (kx^2+ky^2) - beta S (kx^2+ky^2)^2`
+      (`Symbol`). The stepper gets it through `CreateTransforms` with
+      the model's own transforms (row FFTs, then a matrix product in y)
+      and steps H itself with the whole right-hand side (`FullF`, which
+      holds the excitation and absorbing zone). `Advance` keeps the
+      accept/reject rule; a raised beta is one `SetSymbol`.
+    - **The last Fourier mode and the last cosine mode must be removed**
+      (`DropLastModes`, in both transforms). Their first derivative is
+      zero on the grid, so the right-hand side does not damp them, the
+      explicit remainder cancels L's damping and they grow: the top
+      cosine mode went from 1e-11 to 1e-5 hN in 60 s and seeded waves
+      (a trough of 0.037 hN at 60 s against 0.003).
+    - **Same film as before**: bump run, min/max H - 1 at 120 s, old /
+      new: tol 1e-5 -0.0026, 0.0192 / -0.0024, 0.0191; 256 x 128
+      -0.0024, 0.0193 / the same; tol 1e-4 (the default) -0.0102,
+      0.0387 / -0.0100, 0.0377 - at 1e-4 neither is converged by
+      120 s, the flat film being unstable. `check2d`'s figures agree
+      to three digits (growth 3.7086 against theory 3.7024; modulation
+      ratio 1.505).
+    - **Timing** (`check2d`, 20 s of film, serial): 2.8 s against 4.7 s,
+      2885 steps against 2887. Window, 120 s of film: stepping 12.5 s
+      of which right-hand sides 8.5 s (before: 20 s in all).
+    - The step still grows only when the error is under a fifth of
+      Tol. Growing from 1.1x (free now) took 15 % fewer steps and gave
+      a less accurate film at the same Tol.
+    - **A snapshot run with the display asleep takes about 1 s a
+      frame** (120 s for this demo, 43 s for KdV): the GL swap waits.
+      Not the model.
   - `--snapshot=<prefix>` (saves the window as BMP, prints the memo),
     `--time`, `--film`, `--angle`, `--serial`.
   - **`newVMComplex.pas` gained `TVMobjZ.DataPtr: PComplex16`**, mirroring

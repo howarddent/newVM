@@ -16,16 +16,16 @@ unit ubenney2dmain;
 
      Benney2D - a thin water film falling down an inclined plate, in two
      dimensions: the 2-D Benney equation (ubenney2dmodel.pas) on a
-     Fourier (down the slope, periodic) x Chebyshev (across the plate,
-     no-flux side walls) grid, stepped semi-implicitly, with the x and y
+     Fourier (down the slope, periodic) x cosine-series (across the
+     plate, no-flux side walls) grid, stepped semi-implicitly by
+     newVMode's TSBDF2Tensor, with the x and y
      derivatives of each right-hand side on two threads.
 
      Display:
        - left, a TVMPlot3D surface of the film's departure from the flat
          film, h - hN in micrometres, x down the slope and y across,
-         updated as each output time is reached. The Chebyshev rows are
-         interpolated onto equally spaced y (TVMPlot3D assumes an even
-         grid). The surface keeps the plate's proportions: x and y to
+         updated as each output time is reached. The grid's rows are
+         interpolated onto the display's rows (the cosine series). The surface keeps the plate's proportions: x and y to
          scale (TVMPlot3D.EqualAspect), and heights at a fixed vertical
          exaggeration, "height x" (default 5000; TVMPlot3D.ZExaggeration,
          with the 1e-3 for um over mm). The box is +-1/10 of the plate's
@@ -169,7 +169,7 @@ type
     FStack: TVMPlotStack;
     FModel: TBenney2DModel;
     FThread: TBenney2DThread;
-    FInterp: TVMobj;                 // Chebyshev rows -> uniform rows
+    FInterp: TVMobj;                 // the grid's rows -> the display's rows
     FFrames: array of TVMobj;        // h - hN in um, (Nyd, Nx)
     FTimes: array of Double;
     FZBox: Double;                   // the surface box's half-height, um
@@ -497,7 +497,7 @@ begin
   SetLength(FTimes, n + 1);
   FFrames[n] := F;
   FTimes[n] := t;
-  // the centre line, straight from the Chebyshev grid (y = 0 is a row)
+  // the centre line, straight from the grid (y = 0 is a row)
   Centre := TVMobj.Create(1, P.Nx);
   Move(H.DataPtr[CentreRow(P) * P.Nx], Centre.DataPtr^, P.Nx * SizeOf(Double));
   FStack.AddGraph(AddScalar(Centre, -1) * (P.hN * 1000));
@@ -667,11 +667,10 @@ begin
         L.Add('  WARNING: longer than the domain allows');
     end;
     L.Add('');
-    L.Add(Format('grid: %d Fourier (dx %.2f mm) x %d Chebyshev', [P.Nx, P.Lx / P.Nx, P.Ny + 1]));
-    L.Add(Format('  (dy %.2f mm at the walls, %.2f mid-plate)',
-      [P.W / 2 * (1 - Cos(Pi / P.Ny)), P.W / 2 * Sin(Pi / P.Ny)]));
+    L.Add(Format('grid: %d Fourier (dx %.2f mm) x %d cosine (dy %.2f mm)',
+      [P.Nx, P.Lx / P.Nx, P.Ny + 1, P.W / P.Ny]));
     L.Add('walls: no flux, h_y = h_yyy = 0');
-    L.Add(Format('semi-implicit BDF2, adaptive, tol %.0e hN', [P.Tol]));
+    L.Add(Format('semi-implicit BDF2 (newVMode), adaptive, tol %.0e hN', [P.Tol]));
     if P.Threaded then
       L.Add('x and y derivatives on two threads')
     else
@@ -692,11 +691,10 @@ begin
       else
         L.Add(Format('Done to t = %.4g s in %.1f s', [FTimes[High(FTimes)], FRunTime]));
       L.Add(Format('  %d steps (%d rejected), dt now %.3g s', [FModel.Steps, FModel.Rejected, FModel.Dt]));
-      L.Add(Format('  %d sets of mode factorisations', [FModel.Factorisations]));
       L.Add(Format('  right-hand sides %d: %.2f s', [FModel.RHSCalls, FModel.RHSTime]));
       L.Add(Format('    x half %.2f s, y half %.2f s', [FModel.XTime, FModel.YTime]));
-      L.Add(Format('  mode solves %.2f s, L E %.2f s, x-transforms %.2f s',
-        [FModel.SolveTime, FModel.ApplyLTime, FModel.ModesTime]));
+      L.Add(Format('  stepping %.2f s in all, x-transforms %.2f s',
+        [FModel.StepTime, FModel.ModesTime]));
       mn := 0; mx := 0;
       with FFrames[High(FFrames)] do
         for i := 0 to Rows * Cols - 1 do

@@ -86,12 +86,12 @@ begin
     begin
       mx := -1e9; mn := 1e9;
       for i := 0 to (P.Ny + 1) * P.Nx - 1 do begin mx := Max(mx, M.H.DataPtr[i]); mn := Min(mn, M.H.DataPtr[i]); end;
-      WriteLn(Format('t %5.1f  min %.4f max %.4f  steps %d rej %d  dt %.4f  facts %d  wall %.1f s',
-        [M.Time, mn, mx, M.Steps, M.Rejected, M.Dt, M.Factorisations, GetTickCount64 / 1000 - t0]));
+      WriteLn(Format('t %5.1f  min %.4f max %.4f  steps %d rej %d  dt %.4f  wall %.1f s',
+        [M.Time, mn, mx, M.Steps, M.Rejected, M.Dt, GetTickCount64 / 1000 - t0]));
       next := next + 10;
     end;
   end;
-  WriteLn(Format('solve %.2f applyL %.2f modes %.2f', [M.SolveTime, M.ApplyLTime, M.ModesTime]));
+  WriteLn(Format('stepping %.2f s in all', [M.StepTime]));
   WriteLn(Format('threaded=%s: RHS calls %d, RHS wall %.2f s, x half %.2f s, y half %.2f s',
     [BoolToStr(Threaded, True), M.RHSCalls, M.RHSTime, M.XTime, M.YTime]));
   M.Free;

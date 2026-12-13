@@ -615,6 +615,11 @@ type
     function FCubicFullField(t: Double; const y: TVMobj): TVMobj;
     procedure TensorOperators(Symmetric: Boolean; out Lx, Ly, U: TVMobj);
     function TensorAgainstDense(Kind: Integer; Symmetric, Full: Boolean): Double;
+    function MixedSymbol(const lx, ly: TComplex16): TComplex16;
+    function DoubledSymbol(const lx, ly: TComplex16): TComplex16;
+    function AsModes(const U: TVMobj): TVMobjZ;
+    function FromTheModes(const UH: TVMobjZ): TVMobj;
+    function VariableStepError(N: Integer): Double;
     {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
     function HeatMatrix(N: Integer): TVMSparseMtx;
     function FHeat(t: Double; const y: TVMobj): TVMobj;
@@ -641,6 +646,10 @@ type
     procedure TestTensorLawsonExactEigenmode;
     procedure TestTensorSteppersMatchDense;
     procedure TestTensorEigCondition;
+    procedure TestTensorSymbolWithMixedTerm;
+    procedure TestTensorCreateModesMatchesCreate;
+    procedure TestTensorTransformsAndSetSymbol;
+    procedure TestTensorSBDF2VariableStep;
     {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}
     procedure TestSparseHelpers;
     procedure TestRosenbrockSparseHeat;
@@ -7552,6 +7561,191 @@ begin
   try
     AssertTrue(S.EigCondition >= 1);
     AssertTrue(S.EigCondition <= 5.0001);
+  finally
+    S.Free;
+  end;
+end;
+
+// lx + ly - 0.3 lx ly: a mixed term, as a squared Laplacian has
+function TVMODETests.MixedSymbol(const lx, ly: TComplex16): TComplex16;
+begin
+  Result := Cplx(lx.re + ly.re - 0.3 * (lx.re * ly.re - lx.im * ly.im),
+                 lx.im + ly.im - 0.3 * (lx.re * ly.im + lx.im * ly.re));
+end;
+
+function TVMODETests.DoubledSymbol(const lx, ly: TComplex16): TComplex16;
+begin
+  Result := Cplx(2 * (lx.re + ly.re), 2 * (lx.im + ly.im));
+end;
+
+// "transforms" that leave the field as it is: L is then a multiplication
+// of each element by its own number
+function TVMODETests.AsModes(const U: TVMobj): TVMobjZ;
+begin
+  Result := RealToComplex(U);
+end;
+
+function TVMODETests.FromTheModes(const UH: TVMobjZ): TVMobj;
+begin
+  Result := GetRealPart(UH);
+end;
+
+procedure TVMODETests.TestTensorSymbolWithMixedTerm;
+var
+  Lx, Ly, U0, U, L, y, Ix, Iy: TVMobj;
+  T: TODETensorStepper;
+  D: TODESplitStepper;
+  Kind, i: Integer;
+  tt, td, e: Double;
+begin
+  // the flattened operator is Kron(Ly, I) + Kron(I, Lx) - 0.3 Kron(Ly, Lx)
+  TensorOperators(True, Lx, Ly, U0);
+  Ix := TVMobj.Create(5, 5); Ix.Id;
+  Iy := TVMobj.Create(4, 4); Iy.Id;
+  L := Kron(Ly, Ix) + Kron(Iy, Lx) - 0.3 * Kron(Ly, Lx);
+  for Kind := 0 to 1 do
+  begin
+    U := CopyObj(U0);
+    y := Reshape(U0, 20, 1);
+    if Kind = 0 then
+    begin
+      T := TETDRK4Tensor.CreateSymbol(Lx, Ly, @MixedSymbol, @FCubic, 0.05);
+      D := TETDRK4.Create(L, @FCubic, 0.05);
+    end
+    else
+    begin
+      T := TSBDF2Tensor.CreateSymbol(Lx, Ly, @MixedSymbol, @FCubic, 0.05);
+      D := TSBDF2.Create(L, @FCubic, 0.05);
+    end;
+    try
+      tt := 0; td := 0;
+      T.Advance(tt, U, 10);
+      D.Advance(td, y, 10);
+      // and L itself, applied to the field
+      e := 0;
+      for i := 0 to 19 do
+        e := Max(e, Abs(T.ApplyL(U0).DataPtr[i] - MatMult(L, Reshape(U0, 20, 1)).DataPtr[i]));
+      AssertTrue('ApplyL, kind ' + IntToStr(Kind), e < 1e-12);
+    finally
+      T.Free; D.Free;
+    end;
+    e := 0;
+    for i := 0 to 19 do e := Max(e, Abs(U.DataPtr[i] - y.DataPtr[i]));
+    AssertTrue('kind ' + IntToStr(Kind), e < 1e-12);
+  end;
+end;
+
+procedure TVMODETests.TestTensorCreateModesMatchesCreate;
+var
+  Lx, Ly, U0, Ua, Ub: TVMobj;
+  Wx, Vx, Wy, Vy: TVMobjZ;
+  A, B: TODETensorStepper;
+  ta, tb: Double;
+  i: Integer;
+begin
+  // the eigenvectors handed over give the same steps as Create finding them
+  TensorOperators(False, Lx, Ly, U0);
+  EigDecompose(Lx, Wx, Vx);
+  EigDecompose(Ly, Wy, Vy);
+  A := TETDRK4Tensor.Create(Lx, Ly, @FCubic, 0.05);
+  B := TETDRK4Tensor.CreateModes(Vx, Wx, Vy, Wy, nil, @FCubic, 0.05);
+  try
+    Ua := CopyObj(U0); Ub := CopyObj(U0);
+    ta := 0; tb := 0;
+    A.Advance(ta, Ua, 5);
+    B.Advance(tb, Ub, 5);
+  finally
+    A.Free; B.Free;
+  end;
+  for i := 0 to 19 do
+    AssertEquals(Ua.DataPtr[i], Ub.DataPtr[i], 1e-13);
+end;
+
+procedure TVMODETests.TestTensorTransformsAndSetSymbol;
+var
+  Wx, Wy: TVMobjZ;
+  U: TVMobj;
+  S: TETDRK4Tensor;
+  i, j: Integer;
+  t: Double;
+begin
+  // with the field as its own modes each element decays at its own rate
+  // wy(i) + wx(j), exactly; SetSymbol then doubles the rates
+  Wx := TVMobjZ.Create(1, 3);
+  Wy := TVMobjZ.Create(1, 2);
+  for j := 0 to 2 do Wx.DataPtr[j] := Cplx(-0.5 * j, 0);
+  for i := 0 to 1 do Wy.DataPtr[i] := Cplx(-1 - i, 0);
+  U := TVMobj.Create(2, 3);
+  for i := 0 to 5 do U.DataPtr[i] := 1 + i;
+  t := 0;
+  S := TETDRK4Tensor.CreateTransforms(3, 2, Wx, Wy, nil, @AsModes, @FromTheModes, nil, 0.4);
+  try
+    S.Advance(t, U, 2);
+    for i := 0 to 1 do
+      for j := 0 to 2 do
+        AssertEquals((1 + i * 3 + j) * Exp(0.8 * (-1 - i - 0.5 * j)), U[i, j], 1e-13);
+    S.SetSymbol(@DoubledSymbol);
+    S.Step(t, U);
+    for i := 0 to 1 do
+      for j := 0 to 2 do
+        AssertEquals((1 + i * 3 + j) * Exp(1.6 * (-1 - i - 0.5 * j)), U[i, j], 1e-13);
+  finally
+    S.Free;
+  end;
+end;
+
+// an eigenmode of the two second-difference matrices to t = 1 in steps
+// alternately h and h/2, 2N of them: the error against exp(lambda t)
+function TVMODETests.VariableStepError(N: Integer): Double;
+var
+  Lx, Ly, U, Un: TVMobj;
+  S: TSBDF2Tensor;
+  i, j, k: Integer;
+  h, lam, err: Double;
+begin
+  TensorOperators(True, Lx, Ly, U);
+  for i := 0 to 3 do
+    for j := 0 to 4 do
+      U[i, j] := Sin(Pi * (i + 1) / 5) * Sin(Pi * (j + 1) / 6);
+  lam := 1.5 * (2 * Cos(Pi / 5) - 2) + (2 * Cos(Pi / 6) - 2);
+  h := 2 / (3 * N);        // not 1/(1.5 N): FPC works 1.5 N in single precision
+  S := TSBDF2Tensor.Create(Lx, Ly, nil, h);
+  try
+    S.Start(0, U);
+    for k := 1 to 2 * N do
+    begin
+      if Odd(k) then Un := S.Trial(h, err) else Un := S.Trial(0.5 * h, err);
+      if k <= 2 then AssertTrue(err < 0) else AssertTrue(err >= 0);
+      S.Accept;
+    end;
+    AssertEquals(1.0, S.Time, 1e-12);
+  finally
+    S.Free;
+  end;
+  Result := Abs(Un[1, 2] - U[1, 2] * Exp(lam));
+end;
+
+procedure TVMODETests.TestTensorSBDF2VariableStep;
+var
+  Lx, Ly, U, A, B: TVMobj;
+  S: TSBDF2Tensor;
+  e1, e2, err: Double;
+begin
+  // second order with the step changing every step
+  e1 := VariableStepError(40);
+  e2 := VariableStepError(80);
+  AssertTrue(e1 / e2 > 3.3);
+  AssertTrue(e1 / e2 < 4.7);
+  // a second Trial replaces the first, and Accept takes the last
+  TensorOperators(True, Lx, Ly, U);
+  S := TSBDF2Tensor.Create(Lx, Ly, nil, 0.1);
+  try
+    S.Start(0, U);
+    A := CopyObj(S.Trial(0.1, err));
+    B := CopyObj(S.Trial(0.05, err));
+    AssertTrue(Abs(A[1, 1] - B[1, 1]) > 1e-4);
+    S.Accept;
+    AssertEquals(0.05, S.Time, 1e-15);
   finally
     S.Free;
   end;
