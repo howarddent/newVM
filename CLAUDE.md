@@ -2949,6 +2949,71 @@ packages. Compiled binaries and each demo's own `lib/` output are
     (`_3d`, `_above`, `_side`, `_magnet`, `_distance` `.png`,
     `_window.bmp`, prints the memo). `out/` holds both magnets'
     pictures and figures (ignored by git). Build with `--ws=gtk2`.
+- **`rf_coil`** (added 2026-12-15; project `RFCoil`; `urfcoilmodel.pas`
+  the numerics, whose header has the method, `urfcoilview.pas` the OpenGL
+  picture, `urfcoilmain.pas` the form, `rfcheck.lpr` console checks with
+  the build line in its header) — a small air-cored VHF coil (default 4
+  turns of 20 SWG, 0.914 mm, on a 4 mm inner diameter, gap one wire
+  diameter, for 88-108 MHz) by `TFace_QnV1` spectral elements: inductance,
+  resistance, self-capacitance, self-resonance and Q, with the coil and
+  its lines of force in 3-D. Controls: wire gauge/diameter, inner
+  diameter, turns (1-12), gap between turns, frequency, element order.
+  - **Model**: N coaxial rings of round wire, axisymmetric. At 98 MHz the
+    skin depth is 6.7 um (wire radius / 68), so the wire is a perfect
+    conductor for the field (no flux inside) and the loss comes from the
+    surface current and Rs = sqrt(pi f mu0 rho). Not modelled: the legs,
+    the helix's pitch (its length is used for R), board, enamel,
+    radiation.
+  - **Magnetic**: u = A/r as `Helmholtz`, psi = r^2 u constant on each
+    turn. One solve a turn (psi = 1 on it), one `TPardisoFactor`.
+    `G[i,j]` = the energy integral, from the reactions at the turn's
+    nodes weighted by 1/r^2 plus `4 integral r^-3` over the wire's section
+    (left by the change of variable psi -> u; closed form for a polygon,
+    `-2 sum dz/(r1 r2)`). `L = 2 pi mu0 sum(G^-1)`. Surface current
+    `K = (1/(mu0 r)) dpsi/dn` from the element's own derivative;
+    `R = Rs integral K^2 2 pi r ds / I^2`; internal inductance R/omega.
+  - **Electric**: weight r on the same mesh, the capacitance matrix from
+    the reactions. Self-capacitance = stored energy with each turn's
+    share of the voltage equal to its share of the flux, coil floating
+    (no net charge) or one end earthed. One turn has none here.
+  - **Mesh**: tensor lines doubling away from the coil to 200 coil sizes;
+    each wire in a box of 4 x Sides (8) elements holding an O-grid of two
+    layers. So the mesh is unstructured: nodes are numbered by corner,
+    edge (sorted keys) and interior, and the unit assembles the triplets
+    itself from `Elem.K` (several right-hand sides; zeros skipped). The
+    wire is a polygon of 32 sides of the circle's area: an inscribed one
+    converges more slowly (32.46 against 32.40 nH at 32 sides).
+  - **Default coil at 98 MHz**: L 32.53 nH (thin-wire rings 35.6, Wheeler
+    39.9: at VHF the current is on the inside of the turns), R 78.1 mOhm
+    (skin effect alone 55.9, proximity x 1.40; d.c. 1.63), Q 256,
+    self-capacitance 0.110 pF floating / 0.206 one end earthed,
+    self-resonance 2.66 / 1.94 GHz, tuning capacitance 100.4 / 81.0 /
+    66.7 pF at 88 / 98 / 108 MHz. 48,326 unknowns, 0.65 s.
+  - **Checks** (`rfcheck`): order 4-8 and 16-64 sides change L by 3e-4
+    and R by 1e-3; a thin ring (a/R 0.02) against mu0 R (ln(8R/a) - 2) to
+    6e-4 and its capacitance to 3e-3; two rings' mutual inductance
+    against Maxwell to 3e-3; six thin turns 946.01 nH against 946.09;
+    Wheeler's incremental-inductance rule (dL/dn from two solves) 30.09
+    squares against the surface integral's 30.03; net current round each
+    turn 1.0003; boundary at 100/200/400 sizes moves the earthed
+    capacitance 0.2 %.
+  - **The current density has a weak singularity at every polygon
+    corner** (spikes in a node-by-node plot); the second tab plots the
+    mean over each side.
+  - **Picture**: the helix as a tube (legs for show), lines of constant
+    flux function at equal steps in a chosen number of half planes
+    (marching squares element by element on a 10 x 10 sub-grid, so no
+    point location), each segment oriented along B (larger flux on its
+    right) with an arrowhead where it crosses the mid plane; optionally
+    the elements' edges.
+  - "Sweep the gap" tabulates L, R, Q, self-capacitance and tuning
+    capacitance for gaps of 0.1 to 4 wire diameters (`--sweep`).
+  - FPC: a local `Q` beside the public field `Q` took the field's
+    assignment ("got Double expected LongInt").
+  - `--dia`, `--wire`, `--turns`, `--gap`, `--freq`, `--order`,
+    `--mesh`, `--sweep`, `--snapshot=<prefix>` (`_3d`, `_side`, `_end`,
+    `_current` `.png`, `_window.bmp`, prints the memo). Build with
+    `--ws=gtk2`.
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus
