@@ -299,9 +299,15 @@ begin
   FMemo := TMemo.Create(Self);
   FMemo.Parent := Left1;
   FMemo.SetBounds(8, 344, Left1.Width - 16, 600);
+  FMemo.AnchorSideRight.Control := Left1;
+  FMemo.AnchorSideRight.Side := asrBottom;
+  FMemo.AnchorSideBottom.Control := Left1;
+  FMemo.AnchorSideBottom.Side := asrBottom;
+  FMemo.BorderSpacing.Right := 8;
+  FMemo.BorderSpacing.Bottom := 8;
   FMemo.Anchors := [akLeft, akTop, akRight, akBottom];
   FMemo.ReadOnly := True;
-  FMemo.ScrollBars := ssAutoBoth;
+  FMemo.ScrollBars := ssBoth;
   FMemo.WordWrap := False;
   FMemo.Font.Name := 'Monospace';
   FMemo.Font.Size := 9;
@@ -334,7 +340,6 @@ begin
   FTimer.Enabled := False;
   FTimer.Interval := 450;
   FTimer.OnTimer := @TimerTick;
-  FMemo.Height := ClientHeight - 352;
   ViewChange(nil);
 end;
 
