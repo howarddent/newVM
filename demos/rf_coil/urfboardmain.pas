@@ -23,7 +23,7 @@ unit urfboardmain;
   copper, mm> --board=<mm> --thick=<mm> --eps=<relative permittivity>
   --back (copper underneath as well) --find50
   --ct=<pF across the connector> --cs=<pF in series> (given: not matched
-  automatically)
+  automatically) --capq=<the capacitors' Q, 0 = lossless>
   --snapshot=<prefix> (saves <prefix>_3d.png, _top.png, _side.png,
   _impedance.png, _smith.png, _s11.png and _window.bmp, prints the figures and exits). }
 
@@ -47,7 +47,7 @@ type
     FBoard: TRFBoard;
     FView: TRFBoardView;
     FPlot, FRL: TVMPlot2D;
-    FCt, FCs: TFloatSpinEdit;
+    FCt, FCs, FCapQ: TFloatSpinEdit;
     FAuto: TCheckBox;
     FSmith: TPaintBox;
     FPages: TPageControl;
@@ -74,6 +74,7 @@ type
     procedure ShowS11;
     procedure ApplyMatch;
     procedure CapChange(Sender: TObject);
+    procedure CapQChange(Sender: TObject);
     procedure AutoChange(Sender: TObject);
     function Bandwidth(Level: Double): Double;
     procedure SmithPaint(Sender: TObject);
@@ -277,9 +278,27 @@ begin
   FAuto := AddCheck('Match at the frequency', 400, 176,
     not (Application.HasOption('ct') or Application.HasOption('cs')), @AutoChange);
 
+  Inc(Y, 30);
+  with TLabel.Create(Self) do begin
+    Parent := Left1;
+    SetBounds(8, Y + 4, 190, 18);
+    Caption := 'Capacitors'' Q (0: lossless)';
+  end;
+  FCapQ := TFloatSpinEdit.Create(Self);
+  FCapQ.Parent := Left1;
+  FCapQ.SetBounds(198, Y, 84, 26);
+  FCapQ.DecimalPlaces := 0;
+  FCapQ.MinValue := 0;
+  FCapQ.MaxValue := 100000;
+  FCapQ.Increment := 50;
+  FCapQ.Value := StrToFloatDef(Application.GetOptionValue('capq'), 500);
+  FCapQ.Hint := 'Each capacitor has a series resistance of its reactance / Q';
+  FCapQ.ShowHint := True;
+  FCapQ.OnChange := @CapQChange;
+
   FMemo := TMemo.Create(Self);
   FMemo.Parent := Left1;
-  FMemo.SetBounds(8, 314, Left1.Width - 16, 600);
+  FMemo.SetBounds(8, 344, Left1.Width - 16, 600);
   FMemo.Anchors := [akLeft, akTop, akRight, akBottom];
   FMemo.ReadOnly := True;
   FMemo.ScrollBars := ssAutoBoth;
@@ -315,7 +334,7 @@ begin
   FTimer.Enabled := False;
   FTimer.Interval := 450;
   FTimer.OnTimer := @TimerTick;
-  FMemo.Height := ClientHeight - 322;
+  FMemo.Height := ClientHeight - 352;
   ViewChange(nil);
 end;
 
@@ -444,6 +463,7 @@ begin
     FView.SetBoard(NewBoard);
     FBoard.Free;
     FBoard := NewBoard;
+    FBoard.CapQ := FCapQ.Value;
     if FAuto.Checked then ApplyMatch;
     ShowFigures;
     ShowPlot;
@@ -480,6 +500,16 @@ begin
   FBusy := True;
   FAuto.Checked := False;
   FBusy := False;
+  ShowFigures;
+  ShowS11;
+  FSmith.Invalidate;
+end;
+
+procedure TForm1.CapQChange(Sender: TObject);
+begin
+  if FBusy or (FBoard = nil) then Exit;
+  FBoard.CapQ := FCapQ.Value;
+  if FAuto.Checked then ApplyMatch;
   ShowFigures;
   ShowS11;
   FSmith.Invalidate;
@@ -524,7 +554,7 @@ var
   C: TRFCoil;
   P: TRFBoardParams;
   K: Integer;
-  F, W, Lam, Deg, Loss, Rp, XL, Ct: Double;
+  F, W, Lam, Deg, Loss, Rp, XL, Ct, ShB, ShT, ShS: Double;
   Z, Gm: TCx;
 begin
   B := FBoard;
@@ -620,22 +650,35 @@ begin
     else
       L.Add('  no capacitor in series');
     Gm := B.NetGamma(F, FCt.Value * 1e-12, FCs.Value * 1e-12);
-    L.Add(Format('  at %.1f MHz: |S11| %.4f, return loss %.1f dB, %.2f %% of the power',
+    if B.CapQ > 0 then
+      L.Add(Format('  both of Q %.0f (series resistance %.0f and %.0f mOhm at %.1f MHz)',
+        [B.CapQ, 1e3 / (W * Max(FCt.Value, 1e-6) * 1e-12 * B.CapQ),
+         1e3 / (W * Max(FCs.Value, 1e-6) * 1e-12 * B.CapQ), F * 1e-6]))
+    else
+      L.Add('  both lossless');
+    L.Add(Format('  at %.1f MHz: |S11| %.4f, return loss %.1f dB, %.2f %% of the power taken',
       [F * 1e-6, CxAbs(Gm), -20 * Log10(Max(CxAbs(Gm), 1e-9)), 100 * (1 - Sqr(CxAbs(Gm)))]));
-    L.Add('    taken (it all goes into the copper''s and the board''s losses)');
+    B.PowerShares(F, FCt.Value * 1e-12, FCs.Value * 1e-12, ShB, ShT, ShS);
+    L.Add(Format('    of that: %.1f %% in the coil, legs and strip, %.1f %% in the capacitor',
+      [100 * ShB, 100 * ShT]));
+    L.Add(Format('    across, %.1f %% in the series capacitor', [100 * ShS]));
     if Bandwidth(0.31623) > 0 then begin
       L.Add(Format('  |S11| below -10 dB over %.0f kHz, below -3 dB over %.0f kHz',
         [Bandwidth(0.31623) * 1e-3, Bandwidth(0.70795) * 1e-3]));
-      L.Add(Format('  loaded Q about %.0f (half the unloaded %.0f when matched)',
+      L.Add(Format('  loaded Q about %.0f; unloaded, the coil on its board %.0f, and',
         [F / Max(Bandwidth(0.70711), 1), Z.Im / Z.Re]));
+      if B.CapQ > 0 then
+        L.Add(Format('    with the capacitors'' loss %.0f', [1 / (Z.Re / Z.Im + 1 / B.CapQ)]))
+      else
+        L.Add('    the same with lossless capacitors');
     end;
     Gm := B.NetGamma(F, Ct, 0);
     L.Add(Format('  A capacitor across the connector alone (%.1f pF) tunes it but leaves',
       [Ct * 1e12]));
     L.Add(Format('  %.2f kohm there: |S11| %.4f, return loss %.2f dB. The small series',
-      [Rp * 1e-3, CxAbs(Gm), -20 * Log10(CxAbs(Gm))]));
+      [B.Par.PortZ * (1 + CxAbs(Gm)) / (1 - CxAbs(Gm)) * 1e-3, CxAbs(Gm),
+       -20 * Log10(CxAbs(Gm))]));
     L.Add('  capacitor is what brings that down to the source''s impedance.');
-    L.Add('  The capacitors are taken as lossless.');
     L.Add('');
     L.Add('FINITE ELEMENTS (TFace_QnV1)');
     L.Add(Format('  coil: %d elements of order %d, %d unknowns, %d solves, %.0f ms',

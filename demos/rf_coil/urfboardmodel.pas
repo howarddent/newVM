@@ -129,6 +129,10 @@ type
       CLine, LLine, FRes: Double;
     CMatPlane: TRFMatrix;
     ImageMs: Double;
+    { the Q of the capacitors at the connector, the same at every
+      frequency: each has a series resistance of its reactance / CapQ.
+      0 = lossless. }
+    CapQ: Double;
     constructor Create(const Params: TRFBoardParams);
     destructor Destroy; override;
     { the coil and its legs, with its self-capacitance, to ground }
@@ -140,8 +144,11 @@ type
     function TuneCap(F: Double): Double;
     { a capacitor Ct across the connector and a capacitor Cs in series
       from there to the source (Cs = 0: none): the reflection the source
-      sees. The capacitors are taken as lossless. }
+      sees }
     function NetGamma(F, Ct, Cs: Double): TCx;
+    { where the power the source delivers goes: fractions in the board
+      (coil, legs, strip), in Ct and in Cs }
+    procedure PowerShares(F, Ct, Cs: Double; out InBoard, InCt, InCs: Double);
     { the two capacitors that match the board to the source at F: Ct
       leaves the connector a little inductive, with a series resistance
       of PortZ, and Cs cancels what reactance is left }
@@ -759,34 +766,78 @@ begin
   Result := -Y.Im / (2 * Pi * F);
 end;
 
+{ the admittance of a capacitor of quality QC }
+function CapY(W, C, QC: Double): TCx;
+begin
+  if C <= 0 then Exit(Cx(0, 0));
+  if QC <= 0 then Exit(Cx(0, W * C));
+  Result := CxDiv(Cx(W * C, 0), Cx(1 / QC, -1));
+end;
+
 function TRFBoard.NetGamma(F, Ct, Cs: Double): TCx;
 var
   W: Double;
   Y, Z: TCx;
 begin
   W := 2 * Pi * F;
-  Y := CxDiv(Cx(1, 0), PortZ(F));
-  Y.Im := Y.Im + W * Ct;
+  Y := CxAdd(CxDiv(Cx(1, 0), PortZ(F)), CapY(W, Ct, CapQ));
   Z := CxDiv(Cx(1, 0), Y);
-  if Cs > 0 then Z.Im := Z.Im - 1 / (W * Cs);
+  if Cs > 0 then Z := CxAdd(Z, CxDiv(Cx(1, 0), CapY(W, Cs, CapQ)));
   Result := CxDiv(Cx(Z.Re - Par.PortZ, Z.Im), Cx(Z.Re + Par.PortZ, Z.Im));
+end;
+
+procedure TRFBoard.PowerShares(F, Ct, Cs: Double; out InBoard, InCt, InCs: Double);
+var
+  W, PB, PT, PS, Tot: Double;
+  YB, YT, Y, ZS: TCx;
+begin
+  { one volt across the connector }
+  W := 2 * Pi * F;
+  YB := CxDiv(Cx(1, 0), PortZ(F));
+  YT := CapY(W, Ct, CapQ);
+  Y := CxAdd(YB, YT);
+  PB := YB.Re;
+  PT := YT.Re;
+  PS := 0;
+  if Cs > 0 then begin
+    ZS := CxDiv(Cx(1, 0), CapY(W, Cs, CapQ));
+    PS := (Sqr(Y.Re) + Sqr(Y.Im)) * ZS.Re;
+  end;
+  Tot := PB + PT + PS;
+  InBoard := PB / Tot;
+  InCt := PT / Tot;
+  InCs := PS / Tot;
 end;
 
 function TRFBoard.MatchAt(F: Double; out Ct, Cs: Double): Boolean;
 var
-  W, Bp: Double;
-  Y: TCx;
+  W, Bp, Gt, Rt, X, K: Double;
+  Y, YT: TCx;
+  It: Integer;
 begin
   Ct := 0;
   Cs := 0;
   W := 2 * Pi * F;
   Y := CxDiv(Cx(1, 0), PortZ(F));
-  Result := (Y.Re > 0) and (Y.Re < 1 / Par.PortZ);
-  if not Result then Exit;
-  Bp := -Sqrt(Y.Re / Par.PortZ - Sqr(Y.Re));
-  Ct := (Bp - Y.Im) / W;
-  Cs := (Sqr(Y.Re) + Sqr(Bp)) / (-Bp * W);
-  Result := Ct > 0;
+  K := 1;
+  if CapQ > 0 then K := 1 + 1 / Sqr(CapQ);
+  X := 0;
+  Result := False;
+  { with lossy capacitors: Ct's own conductance adds to the board's, and
+    Cs's series resistance comes off what the rest has to show }
+  for It := 1 to 60 do begin
+    YT := CapY(W, Ct, CapQ);
+    Gt := Y.Re + YT.Re;
+    Rt := Par.PortZ;
+    if CapQ > 0 then Rt := Rt - X / CapQ;
+    if (Gt <= 0) or (Rt <= 0) or (Gt >= 1 / Rt) then Exit;
+    Bp := -Sqrt(Gt / Rt - Sqr(Gt));
+    Ct := (Bp - Y.Im) / W * K;
+    if Ct <= 0 then Exit;
+    X := -Bp / (Sqr(Gt) + Sqr(Bp));
+    Cs := 1 / (W * X);
+  end;
+  Result := True;
 end;
 
 function TRFBoard.FieldAt(PX, PY, PZ: Double; out BX, BY, BZ: Double): Boolean;

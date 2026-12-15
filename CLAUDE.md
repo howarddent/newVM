@@ -3076,6 +3076,15 @@ packages. Compiled binaries and each demo's own `lib/` output are
       over 316 kHz, loaded Q 103. The Smith chart shows the three
       cases; a fourth tab plots |S11| in dB from 50 to 150 MHz
       (`_s11.png`).
+    - **Capacitor loss** (same day; `TRFBoard.CapQ`, a "Capacitors' Q"
+      spin edit, default 500, 0 = lossless, `--capq`): each capacitor
+      has a series resistance of its reactance / Q, the same Q at every
+      frequency. `MatchAt` iterates to allow for it; `PowerShares`
+      gives where the power goes. Matched at 98 MHz, Q 500 / 100 /
+      lossless: 60.67 + 3.840 pF, 58.94 + 5.669, 61.25 + 3.234; power
+      in the coil, legs and strip 71 / 33 / 100 % (27 / 61 % in the
+      capacitor across); -10 dB width 445 / 960 / 316 kHz; loaded Q
+      73 / 34 / 103.
     - **A statement placed before the control it used was created
       gave an access violation at start-up** that the build did not
       show; `gdb -batch -ex run -ex bt` named the line.
