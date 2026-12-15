@@ -3014,6 +3014,61 @@ packages. Compiled binaries and each demo's own `lib/` output are
     `--mesh`, `--sweep`, `--snapshot=<prefix>` (`_3d`, `_side`, `_end`,
     `_current` `.png`, `_window.bmp`, prints the memo). Build with
     `--ws=gtk2`.
+  - **On a board, from an SMA connector** (2026-12-15; project `RFBoard`:
+    `urfboardmodel.pas`, whose header has the method, `urfboardview.pas`,
+    `urfboardmain.pas`, console checks `rfboardcheck.lpr`). The coil lies
+    over the middle of a 40 x 40 mm copper-clad board (FR4 1.6 mm, 4.4,
+    35 um; top copper only unless "Copper underneath"), axis along the
+    strip, lowest wire 2 mm above the copper. An SMA on the edge feeds a
+    2 mm strip with a 1 mm gap in the copper either side, to the first
+    leg; the second leg is soldered to the ground copper. All of those
+    are controls; the layout is my reading of the request.
+    - **Three 2-D spectral element problems joined by images and circuit
+      theory**, not a 3-D field solution (`TFace_QnV1` is 2-D): the coil
+      in free space (`TRFCoil`); the strip's cross-section (`SolveCPW`,
+      rectangles graded to the copper's edges, half the section, box at
+      5 board widths: C with and without the board give Z0 and the
+      effective permittivity; copper loss by Wheeler's rule from two
+      solves with every face moved 4 % of the thickness; dielectric loss
+      from dC/d eps); and the ground copper as a perfect conductor, by
+      images of the coil's own computed fields.
+    - **Images**: a coil with its axis along the plane has an image of
+      the same sense. Its flux through the turns (`FieldAt` over each
+      turn's disc) lowers L; the loss is Rs integral (2 H_t)^2 over the
+      board; the capacitance matrix becomes C (I - A)^-1, A[i,j] the mean
+      over turn i's mirror ring of turn j's unit potential. The coil's
+      current distribution is taken as unchanged. Legs: straight wires
+      and their images, closed formulas.
+    - `TRFCoil` gained `Locate`, `Interp`, `FieldAt` and `TurnPhi` for it.
+    - **Results** (98 MHz): L 33.85 nH (free 32.53, image -0.39, legs
+      +1.71), R 82.9 mOhm (coil 78.1, ground copper 0.33, legs 4.4),
+      Q 252, self-capacitance 0.261 pF (0.206 free), self-resonance
+      1.69 GHz. Strip: 75.7 ohm (not 50; a 0.268 mm gap would be),
+      effective permittivity 2.38, 16.3 mm = 1.11 pF, 6.36 nH, 3 degrees.
+      With copper underneath 56.2 ohm. At the connector: 0.125 + j 25.2
+      ohm (40.9 nH, Q 202), |S11| 0.996, 64.5 pF tunes it at 98 MHz
+      (80.2 / 52.9 at 88 / 108); first resonance of the whole 723 MHz.
+    - **Checks**: the line in air with 2 um copper 120.29 ohm at orders
+      4-8 against conformal mapping's 120.83 (the copper's thickness and
+      the box); the image at 20 and 40 mm clearance follows 1/d^3 and is
+      that of dipoles of 0.91 of the turns' area (the wire keeps flux
+      out); the capacitance formula with the free matrix reproduces
+      `Cearth`; order 8 changes nothing to four digits.
+    - **Picture**: `TRFBoardView` descends from `TRFCoilView` (its
+      `Build...` methods are virtual now, with a `BuildExtra` list for lit
+      solids): board, copper with the strip's gaps, SMA, solder, and
+      lines of force of coil plus image traced in 3-D from points inside
+      the coil (`TRFBoard.FieldLines`). Second tab: log |Z| against
+      frequency at the connector and for the coil alone.
+    - **Third tab, a Smith chart** (`DrawSmith`, on a `TPaintBox`'s
+      canvas; `SaveSmith` draws the same on a bitmap, `_smith.png`): S11
+      at the connector from 50 to 150 MHz, as the board is and with the
+      capacitor across the connector that tunes it at the chosen
+      frequency. Untuned it runs just inside the rim, |S11| 0.9969 at
+      151.5 degrees to 0.9957 at 103.4.
+    - `--clear`, `--strip`, `--slot`, `--board`, `--thick`, `--eps`,
+      `--back`, `--find50`, `--snapshot=<prefix>` (`_3d`, `_top`, `_side`,
+      `_close`, `_impedance` `.png`, `_window.bmp`).
 - **`Benney`** (added 2026-10-15) — the 1-D Benney equation for a
   liquid film on an inclined plane, ported from the user's Delphi/MtxVec
   project `~/Benney/prjkapstest` (`ukapsmain.pas` plus

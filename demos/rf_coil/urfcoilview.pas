@@ -43,7 +43,8 @@ type
 
   { TRFCoilView }
   TRFCoilView = class(TOpenGLControl)
-  private
+  protected
+    FLegLen: Double;                 { 0: a length for show }
     FModel: TRFCoil;
     FExt: Double;
     FShowLines, FShowArrows, FShowMesh, FShowLegs: Boolean;
@@ -54,9 +55,11 @@ type
     FListBase: GLuint;
     FHaveLists, FDirty: Boolean;
     procedure BuildLists;
-    procedure BuildCoil;
-    procedure BuildLines;
-    procedure BuildMesh;
+    procedure BuildCoil; virtual;
+    procedure BuildLines; virtual;
+    procedure BuildMesh; virtual;
+    { lit solids besides the coil: none here }
+    procedure BuildExtra; virtual;
     procedure Tube(const PX, PY, PZ: array of Double; Rad: Double);
     procedure Ball(CX, CY, CZ, Rad: Double);
     procedure SetOpt(Index: Integer; Value: Boolean);
@@ -76,7 +79,7 @@ type
     procedure Paint; override;
     { the model stays the caller's }
     procedure SetModel(M: TRFCoil);
-    procedure ResetView;
+    procedure ResetView; virtual;
     procedure SetView(Yaw, Pitch, Zoom: Double);
     function SaveToPNG(const FileName: string): Boolean;
     property ShowLines: Boolean index 0 read GetOpt write SetOpt;
@@ -96,7 +99,8 @@ const
   ListCoil = 0;
   ListLines = 1;
   ListMesh = 2;
-  ListCount = 3;
+  ListExtra = 3;
+  ListCount = 4;
 
 procedure FluxColour(F: Double; out CR, CG, CB: Single);
 const
@@ -310,6 +314,7 @@ begin
   Ball(PX[N], PY[N], PZ[N], FModel.WireRad);
   if FShowLegs then begin
     Leg := 0.8 * Rm + 3 * FModel.WireRad;
+    if FLegLen > 0 then Leg := FLegLen;
     for I := 0 to 1 do begin
       LX[0] := PX[I * N];  LY[0] := PY[I * N];          LZ[0] := 0;
       LX[1] := PX[I * N];  LY[1] := PY[I * N] - Leg;    LZ[1] := 0;
@@ -408,6 +413,10 @@ begin
   glEnd;
 end;
 
+procedure TRFCoilView.BuildExtra;
+begin
+end;
+
 procedure TRFCoilView.BuildLists;
 begin
   if not FHaveLists then begin
@@ -417,6 +426,7 @@ begin
   glNewList(FListBase + ListCoil, GL_COMPILE);   BuildCoil;   glEndList;
   glNewList(FListBase + ListLines, GL_COMPILE);  BuildLines;  glEndList;
   glNewList(FListBase + ListMesh, GL_COMPILE);   BuildMesh;   glEndList;
+  glNewList(FListBase + ListExtra, GL_COMPILE);  BuildExtra;  glEndList;
   FDirty := False;
 end;
 
@@ -469,6 +479,7 @@ begin
   glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, @Specular[0]);
   glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, 40);
   glCallList(FListBase + ListCoil);
+  glCallList(FListBase + ListExtra);
   glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, @NoSpec[0]);
   glDisable(GL_LIGHTING);
   glCallList(FListBase + ListMesh);

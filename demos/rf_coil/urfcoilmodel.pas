@@ -103,7 +103,9 @@ type
     FVR, FVZ: TDoubleArray;
     FQuad: array of TQuadVerts;
     FConn, FSurfElem, FSurfWire, FCondOf, FFree: TIntegerArray;
-    FSol: array[0..1] of array of TDoubleArray;
+    FSol: array[0..1] of TRFMatrix;
+    FLast, FLast2: Integer;
+    FBoxR0, FBoxR1, FBoxZ0, FBoxZ1: TDoubleArray;
     FReact: array[0..1] of TRFMatrix;
     FPolyR: Double;
     procedure BuildMesh;
@@ -125,10 +127,18 @@ type
       from the outward direction) and the surface current density over
       the uniform I/(2 pi a) }
     SurfAngle, SurfK: array of TDoubleArray;
+    { the electric potential with turn k at 1 V and the others at 0 }
+    TurnPhi: TRFMatrix;
     constructor Create(const Params: TRFCoilParams);
     { capacitance to resonate at F, less the coil's own; farads }
     function TuneCap(F: Double): Double;
     function UAt(PR, PZ: Double): Double;
+    { the element that holds a point and where in it; False inside a wire }
+    function Locate(PR, PZ: Double; out E: Integer; out Xi, Eta: Double): Boolean;
+    { a nodal field there }
+    function Interp(const Fld: TDoubleArray; PR, PZ: Double): Double;
+    { B / (mu0 I) there, 1/mm:  B_z = 2 u + r du/dr,  B_r = -r du/dz }
+    function FieldAt(PR, PZ: Double; out BR, BZ: Double): Boolean;
     { pieces of the lines psi = Levels[k] x largest psi within r < RMax,
       |z| < ZMax }
     function FluxLines(RMax, ZMax: Double; const Levels: array of Double): TRFSegArray;
@@ -138,6 +148,14 @@ type
   end;
 
 function DefaultCoil: TRFCoilParams;
+function FillLines(A, B, HA, HB, Cap: Double): TDoubleArray;
+procedure AppendTo(var Lst: TDoubleArray; const More: TDoubleArray);
+procedure Append1(var Lst: TDoubleArray; V: Double);
+procedure SortLines(var Lst: TDoubleArray; Tol: Double);
+function FindLine(const Lst: TDoubleArray; V, Tol: Double): Integer;
+procedure InvertSmall(const M: TRFMatrix; out Inv: TRFMatrix);
+{ complete elliptic integrals of modulus squared K2 }
+procedure EllipticKE(K2: Double; out KK, EE: Double);
 { mutual inductance of two coaxial circular filaments, radii RA, RB,
   D apart (metres, henries) }
 function FilamentMutual(RA, RB, D: Double): Double;
@@ -710,6 +728,22 @@ begin
       Inc(Unknowns);
     end
     else FFree[I] := -1;
+  SetLength(FBoxR0, NQ);
+  SetLength(FBoxR1, NQ);
+  SetLength(FBoxZ0, NQ);
+  SetLength(FBoxZ1, NQ);
+  for E := 0 to NQ - 1 do begin
+    FBoxR0[E] := 1e300;  FBoxR1[E] := -1e300;
+    FBoxZ0[E] := 1e300;  FBoxZ1[E] := -1e300;
+    for Le := 0 to 3 do begin
+      FBoxR0[E] := Min(FBoxR0[E], FVR[FQuad[E][Le]]);
+      FBoxR1[E] := Max(FBoxR1[E], FVR[FQuad[E][Le]]);
+      FBoxZ0[E] := Min(FBoxZ0[E], FVZ[FQuad[E][Le]]);
+      FBoxZ1[E] := Max(FBoxZ1[E], FVZ[FQuad[E][Le]]);
+    end;
+  end;
+  FLast := 0;
+  FLast2 := 0;
 end;
 
 { Kind 0: the magnetic problem, weight r^3, u = 1/r^2 on a turn.
@@ -1000,9 +1034,9 @@ begin
     Fsrf := 1 / (2 * Pi * Sqrt(L * Cfloat));
     FsrfEarth := 1 / (2 * Pi * Sqrt(L * Cearth));
   end;
-  { the solutions one turn at a time are no longer needed }
+  { the magnetic solutions one turn at a time are no longer needed }
   SetLength(FSol[0], 0);
-  SetLength(FSol[1], 0);
+  TurnPhi := FSol[1];
 end;
 
 function TRFCoil.TuneCap(F: Double): Double;
@@ -1010,25 +1044,24 @@ begin
   Result := 1 / (Sqr(2 * Pi * F) * L) - Cfloat;
 end;
 
-function TRFCoil.UAt(PR, PZ: Double): Double;
+function TRFCoil.Locate(PR, PZ: Double; out E: Integer; out Xi, Eta: Double): Boolean;
 var
-  E, I, J, It, C: Integer;
-  X, Y: array[0..3] of Double;
-  Xi, Eta, FX, FY, XXi, XEta, YXi, YEta, Det, DXi, DEta, S, Tol: Double;
-  PhiA, PhiB: TDoubleArray;
-begin
-  Result := 0;
-  PR := Abs(PR);
-  Tol := 1e-9 * CoilSize;
-  SetLength(PhiA, FN1);
-  SetLength(PhiB, FN1);
-  for E := 0 to NElem - 1 do begin
+  Tol: Double;
+  K: Integer;
+
+  function TryElem(Q: Integer): Boolean;
+  var
+    X, Y: array[0..3] of Double;
+    C, It: Integer;
+    FX, FY, XXi, XEta, YXi, YEta, Det, DXi, DEta: Double;
+  begin
+    Result := False;
+    if (PR < FBoxR0[Q] - Tol) or (PR > FBoxR1[Q] + Tol) or (PZ < FBoxZ0[Q] - Tol)
+      or (PZ > FBoxZ1[Q] + Tol) then Exit;
     for C := 0 to 3 do begin
-      X[C] := FVR[FQuad[E][C]];
-      Y[C] := FVZ[FQuad[E][C]];
+      X[C] := FVR[FQuad[Q][C]];
+      Y[C] := FVZ[FQuad[Q][C]];
     end;
-    if (PR < MinValue(X) - Tol) or (PR > MaxValue(X) + Tol)
-      or (PZ < MinValue(Y) - Tol) or (PZ > MaxValue(Y) + Tol) then Continue;
     Xi := 0;
     Eta := 0;
     for It := 1 to 30 do begin
@@ -1046,17 +1079,115 @@ begin
       Xi := Xi - DXi;
       Eta := Eta - DEta;
       if Abs(DXi) + Abs(DEta) < 1e-13 then Break;
+      if (Abs(Xi) > 5) or (Abs(Eta) > 5) then Exit;
     end;
-    if (Abs(Xi) > 1 + 1e-7) or (Abs(Eta) > 1 + 1e-7) then Continue;
-    Lagrange(EnsureRange(Xi, -1, 1), PhiA);
-    Lagrange(EnsureRange(Eta, -1, 1), PhiB);
-    for J := 0 to FOrd do begin
-      S := 0;
-      for I := 0 to FOrd do S := S + PhiA[I] * U[FConn[E * FNE + J * FN1 + I]];
-      Result := Result + PhiB[J] * S;
-    end;
-    Exit;
+    if (Abs(Xi) > 1 + 1e-7) or (Abs(Eta) > 1 + 1e-7) then Exit;
+    Xi := EnsureRange(Xi, -1, 1);
+    Eta := EnsureRange(Eta, -1, 1);
+    E := Q;
+    Result := True;
   end;
+
+begin
+  PR := Abs(PR);
+  Tol := 1e-9 * CoilSize;
+  E := -1;
+  Xi := 0;
+  Eta := 0;
+  if TryElem(FLast) then Exit(True);
+  if TryElem(FLast2) then begin
+    K := FLast;  FLast := FLast2;  FLast2 := K;
+    Exit(True);
+  end;
+  for K := 0 to NElem - 1 do
+    if TryElem(K) then begin
+      FLast2 := FLast;
+      FLast := K;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function TRFCoil.Interp(const Fld: TDoubleArray; PR, PZ: Double): Double;
+var
+  E, I, J: Integer;
+  Xi, Eta, S: Double;
+  PhiA, PhiB: TDoubleArray;
+begin
+  Result := 0;
+  if not Locate(PR, PZ, E, Xi, Eta) then Exit;
+  SetLength(PhiA, FN1);
+  SetLength(PhiB, FN1);
+  Lagrange(Xi, PhiA);
+  Lagrange(Eta, PhiB);
+  for J := 0 to FOrd do begin
+    S := 0;
+    for I := 0 to FOrd do S := S + PhiA[I] * Fld[FConn[E * FNE + J * FN1 + I]];
+    Result := Result + PhiB[J] * S;
+  end;
+end;
+
+function TRFCoil.UAt(PR, PZ: Double): Double;
+begin
+  Result := Interp(U, PR, PZ);
+end;
+
+function TRFCoil.FieldAt(PR, PZ: Double; out BR, BZ: Double): Boolean;
+var
+  E, I, J, Qx, C: Integer;
+  Xi, Eta, S, SD, UV, UXi, UEta, XXi, XEta, YXi, YEta, Det, UR, UZ, Val: Double;
+  X, Y: array[0..3] of Double;
+  PhiA, PhiB, DA, DB: TDoubleArray;
+begin
+  BR := 0;
+  BZ := 0;
+  PR := Abs(PR);
+  Result := Locate(PR, PZ, E, Xi, Eta);
+  if not Result then Exit;
+  SetLength(PhiA, FN1);
+  SetLength(PhiB, FN1);
+  SetLength(DA, FN1);
+  SetLength(DB, FN1);
+  Lagrange(Xi, PhiA);
+  Lagrange(Eta, PhiB);
+  for I := 0 to FOrd do begin
+    S := 0;
+    SD := 0;
+    for Qx := 0 to FOrd do begin
+      S := S + PhiA[Qx] * FDm[Qx][I];
+      SD := SD + PhiB[Qx] * FDm[Qx][I];
+    end;
+    DA[I] := S;
+    DB[I] := SD;
+  end;
+  Val := 0;
+  UXi := 0;
+  UEta := 0;
+  for J := 0 to FOrd do begin
+    S := 0;
+    SD := 0;
+    for I := 0 to FOrd do begin
+      UV := U[FConn[E * FNE + J * FN1 + I]];
+      S := S + PhiA[I] * UV;
+      SD := SD + DA[I] * UV;
+    end;
+    Val := Val + PhiB[J] * S;
+    UXi := UXi + PhiB[J] * SD;
+    UEta := UEta + DB[J] * S;
+  end;
+  for C := 0 to 3 do begin
+    X[C] := FVR[FQuad[E][C]];
+    Y[C] := FVZ[FQuad[E][C]];
+  end;
+  XXi := 0.25 * ((1 - Eta) * (X[1] - X[0]) + (1 + Eta) * (X[2] - X[3]));
+  YXi := 0.25 * ((1 - Eta) * (Y[1] - Y[0]) + (1 + Eta) * (Y[2] - Y[3]));
+  XEta := 0.25 * ((1 - Xi) * (X[3] - X[0]) + (1 + Xi) * (X[2] - X[1]));
+  YEta := 0.25 * ((1 - Xi) * (Y[3] - Y[0]) + (1 + Xi) * (Y[2] - Y[1]));
+  Det := XXi * YEta - XEta * YXi;
+  UR := (YEta * UXi - YXi * UEta) / Det;
+  UZ := (-XEta * UXi + XXi * UEta) / Det;
+  BZ := 2 * Val + PR * UR;
+  BR := -PR * UZ;
 end;
 
 function TRFCoil.FluxLines(RMax, ZMax: Double; const Levels: array of Double): TRFSegArray;
