@@ -3066,6 +3066,19 @@ packages. Compiled binaries and each demo's own `lib/` output are
       capacitor across the connector that tunes it at the chosen
       frequency. Untuned it runs just inside the rim, |S11| 0.9969 at
       151.5 degrees to 0.9957 at 103.4.
+    - **Tuning and matching capacitors** (same day; `TRFBoard.NetGamma`,
+      `MatchAt`): Ct across the connector and Cs in series from the
+      source, both lossless, as spin edits; "Match at the frequency"
+      (on by default) sets them, editing one unticks it; `--ct`, `--cs`.
+      A capacitor across the connector alone tunes the coil but leaves
+      5.09 kohm (|S11| 0.98). Matched at 98 MHz: 61.25 pF and 3.234 pF,
+      return loss 45 dB (limited by the edits' decimals), below -10 dB
+      over 316 kHz, loaded Q 103. The Smith chart shows the three
+      cases; a fourth tab plots |S11| in dB from 50 to 150 MHz
+      (`_s11.png`).
+    - **A statement placed before the control it used was created
+      gave an access violation at start-up** that the build did not
+      show; `gdb -batch -ex run -ex bt` named the line.
     - `--clear`, `--strip`, `--slot`, `--board`, `--thick`, `--eps`,
       `--back`, `--find50`, `--snapshot=<prefix>` (`_3d`, `_top`, `_side`,
       `_close`, `_impedance` `.png`, `_window.bmp`).

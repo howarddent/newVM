@@ -22,8 +22,10 @@ unit urfboardmain;
   --clear=<coil above the copper, mm> --strip=<mm> --slot=<gap in the
   copper, mm> --board=<mm> --thick=<mm> --eps=<relative permittivity>
   --back (copper underneath as well) --find50
+  --ct=<pF across the connector> --cs=<pF in series> (given: not matched
+  automatically)
   --snapshot=<prefix> (saves <prefix>_3d.png, _top.png, _side.png,
-  _impedance.png, _smith.png and _window.bmp, prints the figures and exits). }
+  _impedance.png, _smith.png, _s11.png and _window.bmp, prints the figures and exits). }
 
 {$mode objfpc}{$H+}
 
@@ -44,7 +46,9 @@ type
   private
     FBoard: TRFBoard;
     FView: TRFBoardView;
-    FPlot: TVMPlot2D;
+    FPlot, FRL: TVMPlot2D;
+    FCt, FCs: TFloatSpinEdit;
+    FAuto: TCheckBox;
     FSmith: TPaintBox;
     FPages: TPageControl;
     FMemo: TMemo;
@@ -67,6 +71,11 @@ type
     procedure Solve;
     procedure ShowFigures;
     procedure ShowPlot;
+    procedure ShowS11;
+    procedure ApplyMatch;
+    procedure CapChange(Sender: TObject);
+    procedure AutoChange(Sender: TObject);
+    function Bandwidth(Level: Double): Double;
     procedure SmithPaint(Sender: TObject);
     procedure DrawSmith(Cv: TCanvas; W, H: Integer);
     function SaveSmith(const FileName: string): Boolean;
@@ -231,9 +240,46 @@ begin
   AddButton('Save picture', 124, 120, @SaveClick);
   AddButton('Find the gap for 50 ohm', 296, 270, @Find50Click);
 
+  { the capacitors at the connector }
+  Inc(Y, 34);
+  with TLabel.Create(Self) do begin
+    Parent := Left1;
+    SetBounds(8, Y + 4, 100, 18);
+    Caption := 'C across (pF)';
+  end;
+  FCt := TFloatSpinEdit.Create(Self);
+  FCt.Parent := Left1;
+  FCt.SetBounds(104, Y, 84, 26);
+  FCt.DecimalPlaces := 2;
+  FCt.MinValue := 0;
+  FCt.MaxValue := 2000;
+  FCt.Increment := 0.1;
+  FCt.Value := StrToFloatDef(Application.GetOptionValue('ct'), 0);
+  FCt.Hint := 'Tuning capacitor across the connector';
+  FCt.ShowHint := True;
+  FCt.OnChange := @CapChange;
+  with TLabel.Create(Self) do begin
+    Parent := Left1;
+    SetBounds(198, Y + 4, 100, 18);
+    Caption := 'C in series (pF)';
+  end;
+  FCs := TFloatSpinEdit.Create(Self);
+  FCs.Parent := Left1;
+  FCs.SetBounds(306, Y, 84, 26);
+  FCs.DecimalPlaces := 3;
+  FCs.MinValue := 0;
+  FCs.MaxValue := 2000;
+  FCs.Increment := 0.05;
+  FCs.Value := StrToFloatDef(Application.GetOptionValue('cs'), 0);
+  FCs.Hint := 'Capacitor from the source to the connector; 0 = none';
+  FCs.ShowHint := True;
+  FCs.OnChange := @CapChange;
+  FAuto := AddCheck('Match at the frequency', 400, 176,
+    not (Application.HasOption('ct') or Application.HasOption('cs')), @AutoChange);
+
   FMemo := TMemo.Create(Self);
   FMemo.Parent := Left1;
-  FMemo.SetBounds(8, 282, Left1.Width - 16, 600);
+  FMemo.SetBounds(8, 314, Left1.Width - 16, 600);
   FMemo.Anchors := [akLeft, akTop, akRight, akBottom];
   FMemo.ReadOnly := True;
   FMemo.ScrollBars := ssAutoBoth;
@@ -255,17 +301,21 @@ begin
   FPlot.Parent := Tab;
   FPlot.Align := alClient;
   Tab := FPages.AddTabSheet;
-  Tab.Caption := 'Smith chart, S11';
-  FSmith := TPaintBox.Create(Self);
+  Tab.Caption := 'Smith chart, S11';  FSmith := TPaintBox.Create(Self);
   FSmith.Parent := Tab;
   FSmith.Align := alClient;
   FSmith.OnPaint := @SmithPaint;
+  Tab := FPages.AddTabSheet;
+  Tab.Caption := 'S11 against frequency';
+  FRL := TVMPlot2D.Create(Self);
+  FRL.Parent := Tab;
+  FRL.Align := alClient;
 
   FTimer := TTimer.Create(Self);
   FTimer.Enabled := False;
   FTimer.Interval := 450;
   FTimer.OnTimer := @TimerTick;
-  FMemo.Height := ClientHeight - 290;
+  FMemo.Height := ClientHeight - 322;
   ViewChange(nil);
 end;
 
@@ -347,6 +397,7 @@ begin
       case FPages.ActivePageIndex of
         0: FView.SaveToPNG(Dlg.FileName);
         1: FPlot.SaveToPNG(Dlg.FileName);
+        3: FRL.SaveToPNG(Dlg.FileName);
       else
         SaveSmith(Dlg.FileName);
       end;
@@ -393,13 +444,75 @@ begin
     FView.SetBoard(NewBoard);
     FBoard.Free;
     FBoard := NewBoard;
+    if FAuto.Checked then ApplyMatch;
     ShowFigures;
     ShowPlot;
+    ShowS11;
     FSmith.Invalidate;
   finally
     Screen.Cursor := crDefault;
     FBusy := False;
   end;
+end;
+
+{ the two capacitors that match the board at the chosen frequency }
+procedure TForm1.ApplyMatch;
+var
+  Ct, Cs: Double;
+  Was: Boolean;
+begin
+  if FBoard = nil then Exit;
+  Was := FBusy;
+  FBusy := True;
+  try
+    if FBoard.MatchAt(FBoard.Par.Coil.Freq, Ct, Cs) then begin
+      FCt.Value := Ct * 1e12;
+      FCs.Value := Cs * 1e12;
+    end;
+  finally
+    FBusy := Was;
+  end;
+end;
+
+procedure TForm1.CapChange(Sender: TObject);
+begin
+  if FBusy or (FBoard = nil) then Exit;
+  FBusy := True;
+  FAuto.Checked := False;
+  FBusy := False;
+  ShowFigures;
+  ShowS11;
+  FSmith.Invalidate;
+end;
+
+procedure TForm1.AutoChange(Sender: TObject);
+begin
+  if FBusy or (FBoard = nil) then Exit;
+  if FAuto.Checked then ApplyMatch;
+  ShowFigures;
+  ShowS11;
+  FSmith.Invalidate;
+end;
+
+{ the width of the band about the chosen frequency in which |S11| is
+  below Level with the capacitors as set; 0 if it is not below it there }
+function TForm1.Bandwidth(Level: Double): Double;
+var
+  F, Lo, Hi, Step, Ct, Cs: Double;
+begin
+  Result := 0;
+  F := FBoard.Par.Coil.Freq;
+  Ct := FCt.Value * 1e-12;
+  Cs := FCs.Value * 1e-12;
+  if CxAbs(FBoard.NetGamma(F, Ct, Cs)) >= Level then Exit;
+  Step := F * 2e-5;
+  Lo := F;
+  while (Lo > 0.5 * F) and (CxAbs(FBoard.NetGamma(Lo - Step, Ct, Cs)) < Level) do
+    Lo := Lo - Step;
+  Hi := F;
+  while (Hi < 1.5 * F) and (CxAbs(FBoard.NetGamma(Hi + Step, Ct, Cs)) < Level) do
+    Hi := Hi + Step;
+  Result := Hi - Lo;
 end;
 
 procedure TForm1.ShowFigures;
@@ -500,6 +613,30 @@ begin
     if B.FRes > 0 then
       L.Add(Format('  First resonance of coil, legs and strip together: %.0f MHz', [B.FRes * 1e-6]));
     L.Add('');
+    L.Add('WITH THE CAPACITORS AT THE CONNECTOR');
+    L.Add(Format('  %.2f pF across the connector (tuning)', [FCt.Value]));
+    if FCs.Value > 0 then
+      L.Add(Format('  %.3f pF in series from the source (matching)', [FCs.Value]))
+    else
+      L.Add('  no capacitor in series');
+    Gm := B.NetGamma(F, FCt.Value * 1e-12, FCs.Value * 1e-12);
+    L.Add(Format('  at %.1f MHz: |S11| %.4f, return loss %.1f dB, %.2f %% of the power',
+      [F * 1e-6, CxAbs(Gm), -20 * Log10(Max(CxAbs(Gm), 1e-9)), 100 * (1 - Sqr(CxAbs(Gm)))]));
+    L.Add('    taken (it all goes into the copper''s and the board''s losses)');
+    if Bandwidth(0.31623) > 0 then begin
+      L.Add(Format('  |S11| below -10 dB over %.0f kHz, below -3 dB over %.0f kHz',
+        [Bandwidth(0.31623) * 1e-3, Bandwidth(0.70795) * 1e-3]));
+      L.Add(Format('  loaded Q about %.0f (half the unloaded %.0f when matched)',
+        [F / Max(Bandwidth(0.70711), 1), Z.Im / Z.Re]));
+    end;
+    Gm := B.NetGamma(F, Ct, 0);
+    L.Add(Format('  A capacitor across the connector alone (%.1f pF) tunes it but leaves',
+      [Ct * 1e12]));
+    L.Add(Format('  %.2f kohm there: |S11| %.4f, return loss %.2f dB. The small series',
+      [Rp * 1e-3, CxAbs(Gm), -20 * Log10(CxAbs(Gm))]));
+    L.Add('  capacitor is what brings that down to the source''s impedance.');
+    L.Add('  The capacitors are taken as lossless.');
+    L.Add('');
     L.Add('FINITE ELEMENTS (TFace_QnV1)');
     L.Add(Format('  coil: %d elements of order %d, %d unknowns, %d solves, %.0f ms',
       [C.NElem, C.Order, C.Unknowns, 2 * P.Coil.Turns, C.MeshMs + C.SolveMs]));
@@ -555,6 +692,50 @@ begin
   FPlot.AddXBand(Log10(88), Log10(108), $0060C060, 'FM');
 end;
 
+{ |S11| in decibels from 50 to 150 MHz: the board as it is, with the
+  capacitor across the connector only, and with both capacitors }
+procedure TForm1.ShowS11;
+const
+  NPts = 4000;
+var
+  I: Integer;
+  XV, Y0, Y1, Y2: TVMobj;
+  F, Ct, Cs: Double;
+
+  function dB(const G: TCx): Double;
+  begin
+    Result := Max(20 * Log10(Max(CxAbs(G), 1e-9)), -60);
+  end;
+
+begin
+  if FBoard = nil then Exit;
+  Ct := FCt.Value * 1e-12;
+  Cs := FCs.Value * 1e-12;
+  FRL.ClearSeries;
+  FRL.Title := Format('S11 at the source: %.2f pF across the connector, %.3f pF in series',
+    [FCt.Value, FCs.Value]);
+  FRL.XAxisTitle := 'frequency (MHz)';
+  FRL.YAxisTitle := '|S11| (dB)';
+  XV := TVMobj.Create(1, NPts);
+  Y0 := TVMobj.Create(1, NPts);
+  Y1 := TVMobj.Create(1, NPts);
+  Y2 := TVMobj.Create(1, NPts);
+  for I := 0 to NPts - 1 do begin
+    F := 50e6 + 100e6 * I / (NPts - 1);
+    XV[0, I] := F * 1e-6;
+    Y0[0, I] := dB(FBoard.NetGamma(F, 0, 0));
+    Y1[0, I] := dB(FBoard.NetGamma(F, Ct, 0));
+    Y2[0, I] := dB(FBoard.NetGamma(F, Ct, Cs));
+  end;
+  FRL.SetData(XV, [Y0, Y1, Y2]);
+  FRL.SetSeriesStyle(0, $002828C8, 2, plsSolid, 'the board as it is');
+  FRL.SetSeriesStyle(1, $00C85028, 2, plsDash, 'capacitor across the connector only');
+  FRL.SetSeriesStyle(2, $00289628, 2, plsSolid, 'with the series capacitor as well');
+  FRL.LegendCorner := lcBottomRight;
+  FRL.ClearXBands;
+  FRL.AddXBand(88, 108, $0060C060, 'FM');
+end;
+
 procedure TForm1.SmithPaint(Sender: TObject);
 begin
   DrawSmith(FSmith.Canvas, FSmith.Width, FSmith.Height);
@@ -588,15 +769,16 @@ procedure TForm1.DrawSmith(Cv: TCanvas; W, H: Integer);
 const
   F0 = 50e6;
   F1 = 150e6;
-  NPts = 400;
+  NPts = 4000;
   GridV: array[0..4] of Double = (0.2, 0.5, 1, 2, 5);
   Marks: array[0..4] of Double = (50e6, 88e6, 98e6, 108e6, 150e6);
   ColGrid = $00C8C8C8;
   ColBare = $002828C8;
   ColTuned = $00C85028;
+  ColMatch = $00289628;
 var
   CX0, CY0, Rad, I, K, S, TY: Integer;
-  Z0, Ct, F, T, RV, XV: Double;
+  Z0, Ct, Cs, F, T, RV, XV: Double;
   G: TCx;
   P, Q: TPoint;
   Txt: string;
@@ -617,22 +799,7 @@ var
     Result.Im := 2 * X1 / Dn;
   end;
 
-  { at the connector, with C1 farads across it }
-  function GammaAt(Fq, C1: Double): TCx;
-  var
-    Zp: TCx;
-    D2, YR, YI, Dn: Double;
-  begin
-    Zp := FBoard.PortZ(Fq);
-    D2 := Sqr(Zp.Re) + Sqr(Zp.Im);
-    YR := Z0 * Zp.Re / D2;
-    YI := Z0 * (-Zp.Im / D2 + 2 * Pi * Fq * C1);
-    Dn := Sqr(1 + YR) + Sqr(YI);
-    Result.Re := ((1 - YR) * (1 + YR) - Sqr(YI)) / Dn;
-    Result.Im := -2 * YI / Dn;
-  end;
-
-  procedure Trace(C1: Double; Col: TColor; Dashed: Boolean);
+  procedure Trace(C1, C2: Double; Col: TColor; Dashed: Boolean);
   var
     J: Integer;
     A, B: TPoint;
@@ -641,23 +808,23 @@ var
     Cv.Pen.Width := 3;
     if Dashed then Cv.Pen.Style := psDash else Cv.Pen.Style := psSolid;
     if Dashed then Cv.Pen.Width := 2;
-    A := Pt(GammaAt(F0, C1));
+    A := Pt(FBoard.NetGamma(F0, C1, C2));
     for J := 1 to NPts do begin
-      B := Pt(GammaAt(F0 + (F1 - F0) * J / NPts, C1));
+      B := Pt(FBoard.NetGamma(F0 + (F1 - F0) * J / NPts, C1, C2));
       Cv.Line(A, B);
       A := B;
     end;
     Cv.Pen.Style := psSolid;
   end;
 
-  procedure Mark(Fq, C1: Double; Col: TColor; Outside: Boolean);
+  procedure Mark(Fq, C1, C2: Double; Col: TColor; Outside: Boolean);
   var
     A: TPoint;
     Gm: TCx;
     M, OX, OY: Double;
     Sx: string;
   begin
-    Gm := GammaAt(Fq, C1);
+    Gm := FBoard.NetGamma(Fq, C1, C2);
     A := Pt(Gm);
     Cv.Pen.Color := clBlack;
     Cv.Pen.Width := 1;
@@ -732,15 +899,16 @@ begin
   Cv.Ellipse(CX0 - Rad, CY0 - Rad, CX0 + Rad + 1, CY0 + Rad + 1);
 
   { the traces }
-  Ct := FBoard.TuneCap(FBoard.Par.Coil.Freq);
-  Trace(Ct, ColTuned, True);
-  Trace(0, ColBare, False);
+  Ct := FCt.Value * 1e-12;
+  Cs := FCs.Value * 1e-12;
+  Trace(Ct, 0, ColTuned, True);
+  if Cs > 0 then Trace(Ct, Cs, ColMatch, False);
+  Trace(0, 0, ColBare, False);
   Cv.Font.Size := 9;
   Cv.Font.Style := [fsBold];
-  for K := 0 to High(Marks) do Mark(Marks[K], 0, ColBare, True);
-  Mark(Marks[0], Ct, ColTuned, False);
-  Mark(FBoard.Par.Coil.Freq, Ct, ColTuned, False);
-  Mark(Marks[4], Ct, ColTuned, False);
+  for K := 0 to High(Marks) do Mark(Marks[K], 0, 0, ColBare, True);
+  Mark(FBoard.Par.Coil.Freq, Ct, 0, ColTuned, False);
+  if Cs > 0 then Mark(FBoard.Par.Coil.Freq, Ct, Cs, ColMatch, False);
 
   { title and figures }
   Cv.Font.Color := clBlack;
@@ -761,10 +929,22 @@ begin
   Cv.Pen.Style := psDash;
   Cv.Line(I, TY + 8, I + 40, TY + 8);
   Cv.Pen.Style := psSolid;
-  Cv.TextOut(I + 48, TY, Format('with %.1f pF across the connector', [Ct * 1e12]));
-  Inc(TY, 18);
-  Cv.TextOut(I + 48, TY, Format('(tuned at %.1f MHz)', [FBoard.Par.Coil.Freq * 1e-6]));
-  Inc(TY, 34);
+  Cv.TextOut(I + 48, TY, Format('with %.2f pF across the connector', [Ct * 1e12]));
+  Inc(TY, 22);
+  if Cs > 0 then begin
+    Cv.Pen.Color := ColMatch;
+    Cv.Pen.Width := 3;
+    Cv.Line(I, TY + 8, I + 40, TY + 8);
+    Cv.TextOut(I + 48, TY, Format('and %.3f pF in series from the source', [Cs * 1e12]));
+    Inc(TY, 18);
+    G := FBoard.NetGamma(FBoard.Par.Coil.Freq, Ct, Cs);
+    Cv.TextOut(I + 48, TY, Format('at %.1f MHz: |S11| %.4f, %.1f dB', [FBoard.Par.Coil.Freq * 1e-6,
+      CxAbs(G), 20 * Log10(Max(CxAbs(G), 1e-9))]));
+    Inc(TY, 18);
+    Cv.TextOut(I + 48, TY, Format('below -10 dB over %.0f kHz', [Bandwidth(0.31623) * 1e-3]));
+    Inc(TY, 22);
+  end;
+  Inc(TY, 12);
   Cv.Font.Name := 'Monospace';
   Cv.TextOut(I, TY, Format('reference %.0f ohm, the board as it is:', [Z0]));
   Inc(TY, 20);
@@ -772,18 +952,18 @@ begin
   Inc(TY, 18);
   for K := 0 to 10 do begin
     F := F0 + (F1 - F0) * K / 10;
-    G := GammaAt(F, 0);
+    G := FBoard.NetGamma(F, 0, 0);
     Cv.TextOut(I, TY, Format('%5.0f  %5.3f  %6.2f  %6.4f  %6.1f', [F * 1e-6,
       FBoard.PortZ(F).Re, FBoard.PortZ(F).Im, CxAbs(G), RadToDeg(ArcTan2(G.Im, G.Re))]));
     Inc(TY, 17);
   end;
   Inc(TY, 12);
   Cv.Font.Name := 'Sans';
-  Cv.TextOut(I, TY, 'An inductor with little loss: the trace runs');
+  Cv.TextOut(I, TY, 'As it is, an inductor with little loss: the');
   Inc(TY, 17);
-  Cv.TextOut(I, TY, 'just inside the rim of the upper half,');
+  Cv.TextOut(I, TY, 'trace runs just inside the rim. Matched, it follows');
   Inc(TY, 17);
-  Cv.TextOut(I, TY, 'clockwise as the frequency rises.');
+  Cv.TextOut(I, TY, 'the 50 ohm resistance circle through the centre.');
 end;
 
 procedure TForm1.Snapshot(Data: PtrInt);
@@ -815,6 +995,9 @@ begin
   Application.ProcessMessages;
   Report(FPlot.SaveToPNG(Prefix + '_impedance.png'), Prefix + '_impedance.png');
   Report(SaveSmith(Prefix + '_smith.png'), Prefix + '_smith.png');
+  FPages.ActivePageIndex := 3;
+  Application.ProcessMessages;
+  Report(FRL.SaveToPNG(Prefix + '_s11.png'), Prefix + '_s11.png');
   FPages.ActivePageIndex := 0;
   Application.ProcessMessages;
   Bmp := GetFormImage;

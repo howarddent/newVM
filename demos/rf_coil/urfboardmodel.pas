@@ -138,6 +138,14 @@ type
     function Reflection(F: Double): TCx;
     { capacitance across the connector that resonates it at F }
     function TuneCap(F: Double): Double;
+    { a capacitor Ct across the connector and a capacitor Cs in series
+      from there to the source (Cs = 0: none): the reflection the source
+      sees. The capacitors are taken as lossless. }
+    function NetGamma(F, Ct, Cs: Double): TCx;
+    { the two capacitors that match the board to the source at F: Ct
+      leaves the connector a little inductive, with a series resistance
+      of PortZ, and Cs cancels what reactance is left }
+    function MatchAt(F: Double; out Ct, Cs: Double): Boolean;
     { B / (mu0 I), 1/mm, above the copper: the coil and its image }
     function FieldAt(PX, PY, PZ: Double; out BX, BY, BZ: Double): Boolean;
     function FieldLines(Rings, Around: Integer): TRFPolylines;
@@ -749,6 +757,36 @@ var
 begin
   Y := CxDiv(Cx(1, 0), PortZ(F));
   Result := -Y.Im / (2 * Pi * F);
+end;
+
+function TRFBoard.NetGamma(F, Ct, Cs: Double): TCx;
+var
+  W: Double;
+  Y, Z: TCx;
+begin
+  W := 2 * Pi * F;
+  Y := CxDiv(Cx(1, 0), PortZ(F));
+  Y.Im := Y.Im + W * Ct;
+  Z := CxDiv(Cx(1, 0), Y);
+  if Cs > 0 then Z.Im := Z.Im - 1 / (W * Cs);
+  Result := CxDiv(Cx(Z.Re - Par.PortZ, Z.Im), Cx(Z.Re + Par.PortZ, Z.Im));
+end;
+
+function TRFBoard.MatchAt(F: Double; out Ct, Cs: Double): Boolean;
+var
+  W, Bp: Double;
+  Y: TCx;
+begin
+  Ct := 0;
+  Cs := 0;
+  W := 2 * Pi * F;
+  Y := CxDiv(Cx(1, 0), PortZ(F));
+  Result := (Y.Re > 0) and (Y.Re < 1 / Par.PortZ);
+  if not Result then Exit;
+  Bp := -Sqrt(Y.Re / Par.PortZ - Sqr(Y.Re));
+  Ct := (Bp - Y.Im) / W;
+  Cs := (Sqr(Y.Re) + Sqr(Bp)) / (-Bp * W);
+  Result := Ct > 0;
 end;
 
 function TRFBoard.FieldAt(PX, PY, PZ: Double; out BX, BY, BZ: Double): Boolean;
