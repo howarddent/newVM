@@ -23,7 +23,7 @@ unit uaecutmain;
      doi:10.1111/j.0006-341X.2004.00196.x (PMID 15180677).
 
      THE DATA are those of demos/AandE. The program reads
-     demos/AandE/a_and_e_data.csv (failing that,
+     data/a_and_e_data.csv in the newVM tree (failing that,
      ~/data/stats data/a_and_e_data.csv), or takes
      --data=<file>, or the "Open CSV" button.
 
@@ -241,8 +241,8 @@ begin
   F := Application.GetOptionValue('data');
   if F = '' then
   begin
-    //the repository's copy, in demos/AandE beside this demo's folder
-    F := ExpandFileName(ExtractFilePath(Application.ExeName) + '..' + PathDelim + 'AandE' +
+    //the repository's copy, in data/ at the top of the newVM tree
+    F := ExpandFileName(ExtractFilePath(Application.ExeName) + '..' + PathDelim + '..' + PathDelim + 'data' +
       PathDelim + 'a_and_e_data.csv');
     if not FileExists(F) then
       F := GetUserDir + 'data' + PathDelim + 'stats data' + PathDelim + 'a_and_e_data.csv';

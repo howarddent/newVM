@@ -20,8 +20,8 @@ unit uaemain;
      THE DATA is a CSV of patients seen in accident and emergency:
      Sex (0/1), Conscious Level (1-4), respiratory rate, heart rate,
      systolic blood pressure and Outcome (0/1). It is anonymous
-     and is in the repository beside this demo, a_and_e_data.csv; the
-     program reads that copy (failing that,
+     and is in the repository, data/a_and_e_data.csv at the top of the
+     newVM tree; the program reads that copy (failing that,
      ~/data/stats data/a_and_e_data.csv),
      or takes --data=<file>, or the "Open CSV" button.
      Outcome 1 is taken to be death: it is the outcome of every patient
@@ -240,8 +240,8 @@ begin
   F := Application.GetOptionValue('data');
   if F = '' then
   begin
-    //the repository's copy, in demos/AandE beside this demo's folder
-    F := ExpandFileName(ExtractFilePath(Application.ExeName) + '..' + PathDelim + 'AandE' +
+    //the repository's copy, in data/ at the top of the newVM tree
+    F := ExpandFileName(ExtractFilePath(Application.ExeName) + '..' + PathDelim + '..' + PathDelim + 'data' +
       PathDelim + 'a_and_e_data.csv');
     if not FileExists(F) then
       F := GetUserDir + 'data' + PathDelim + 'stats data' + PathDelim + 'a_and_e_data.csv';
