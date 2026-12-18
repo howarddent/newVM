@@ -4579,6 +4579,40 @@ packages. Compiled binaries and each demo's own `lib/` output are
   - `--snapshot=<prefix>` (runs the splits first), `--point=<log odds>`,
     `--repeats=<n>`, `--seed=<n>` (without it the splits are new each
     time). Build with `--ws=gtk2`.
+- **`Metabolic`** (added 2026-12-07) — VO2, VCO2, respiratory quotient and
+  metabolic rate (Weir) of a ventilated patient from the anaesthetic
+  monitor, and the alveolar PCO2 rise to expect in apnoea, as text and on
+  a `TVMPlot2D`. `uMetabolic.pas` is the calculation (plain Doubles, no
+  LCL; its header gives every formula and constant); `uMetabolicMain.pas`
+  builds the spin edits in code. Things worth knowing:
+  - Alveolar ventilation is (VT - VD) x rate with VD = 2.2 mL/kg of the
+    lesser of actual and predicted (Devine) body weight, plus apparatus
+    dead space; it is converted BTPS to STPD dry.
+  - VO2 uses the Haldane (inert gas) transformation on inspired and
+    end-tidal O2, so it fails as the inert fraction goes to zero: below
+    5 % inert gas VO2 is assumed from VCO2 at RQ 0.8 and marked as such.
+    A half-percent rounding of each O2 reading moves VO2 by about 30 %
+    (shown as a range), which is the method's real limit.
+  - End-tidal CO2 is taken as alveolar partial pressure (dry fraction =
+    P / (Pb - 6.27 kPa)). That is an assumption about the monitor.
+  - Apnoea: P0 + venous step (1 - exp(-t/20 s)) + r t, with the step
+    VCO2 / (3.0 L/min/m2 x BSA x 50 mL/L/kPa) and r = VCO2 /
+    (6.75 mL/kg/kPa x weight). The constants are chosen to give the
+    published 0.4 kPa/min; they are not fitted to data.
+  - Defaults (male, 50 y, 75 kg, 175 cm, 6 L/min at 12, O2 50/44 %,
+    EtCO2 5 kPa): VA 4.14 L/min, VCO2 180, VO2 230, RQ 0.78, 1593
+    kcal/day, apnoea 5.95 kPa at 1 min and 7.41 at 5.
+  - `--snapshot=<prefix>` saves `<prefix>.png` and `.txt` and exits;
+    `--sex= --age= --weight= --height= --mv= --rr= --vdapp= --fio2=
+    --eto2= --etco2= --fico2= --pb= --apnoea= --temp= --anaes=` set the
+    starting values.
+  - Core temperature and anaesthesia (added 2026-12-18) scale the
+    Mifflin and Harris-Benedict predictions only, shown as "Expected"
+    lines under the plain ones: Q10 2.3 (about 8 % per degree C, no
+    shivering) and 1 - reduction/100 (20 % by default, 0 if awake).
+    Both figures are round textbook values, not looked up or fitted.
+    VO2, VCO2 and the apnoea curve do not change: the ventilator's
+    volumes stay BTPS at 37 C.
 - **`newPoly`** — least-squares polynomial fitting with
   `newPolymath.pas`'s `TPolynomial.Fit` (see its own section above),
   shown on two `TVMPlot2D` components stacked in one form, the fit above

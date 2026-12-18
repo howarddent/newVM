@@ -1,0 +1,10 @@
+object Form1: TForm1
+  Left = 160
+  Height = 860
+  Top = 60
+  Width = 1340
+  Caption = 'Metabolic'
+  Position = poScreenCenter
+  OnCreate = FormCreate
+  OnShow = FormShow
+end
