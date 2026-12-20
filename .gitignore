@@ -91,6 +91,14 @@ Delphi OOFEM/FEM4/Development/Examples/*/[A-Za-z0-9]*
 # repeating here for the same reason, e.g. Graphs/Plot2D/Plot2D.compiled.
 *.exe
 *.compiled
+# Likewise *.o and *.ppu (ignored unscoped at the top): a plain fpc build
+# of a console program (demos/InclinedPlane/filmplane.lpr with -Fu../FilmWRM)
+# leaves them beside the sources, not under lib/.
+*.o
+*.ppu
+
+# Python bytecode caches left by the data scripts (demos/healthKent)
+__pycache__/
 
 # Delphi/RAD Studio build artifacts and IDE-local state - demos/Chebyshev/
 # ChebBVP and demos/Chebyshev/Normal_Integration keep the original Delphi/
