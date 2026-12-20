@@ -144,6 +144,7 @@ uses
 {$I cvddata.inc}
 {$I drivedata.inc}
 {$I catchmentdata.inc}
+{$I fundingdata.inc}
 
 const
   // the domains a user can choose: DriveBestDomain stands for the best site
@@ -163,6 +164,10 @@ const
   RouteRail = 3;
   MostDeprivedDecile = 1;
   NationalLsoaCount = 33755;       // LSOAs ranked in IoD 2025
+
+  // NHS Kent and Medway ICB's budget for 2025/26 as its website states it
+  // ("Who we are"), billion pounds; update by hand
+  FundIcbBudgetBn = 4.7;
 
   // sub-areas (see the header)
   AreaCount = 3;
@@ -188,7 +193,7 @@ type
   end;
 
 const
-  Sources: array[0..24] of TSourceEntry = (
+  Sources: array[0..25] of TSourceEntry = (
     (Title: 'Lower layer Super Output Area population estimates (small area, 2021-based), mid-2024';
      Publisher: 'Office for National Statistics (via Nomis, dataset NM_2014_1)';
      Edition: 'mid-2024 estimates, released 7 November 2025 - the latest published';
@@ -354,7 +359,17 @@ const
      URL: 'https://geoportal.statistics.gov.uk';
      Use: 'Map context only (make_sussex_data.py, the East Sussex layer): the county''s five districts and Brighton and '
        + 'Hove, and its 11 built-up areas over 10,000 people in outline. None of it is in any total, rate, barycentre, '
-       + 'drive time or table.')
+       + 'drive time or table.'),
+    (Title: 'Supporting spreadsheets for 2025/26 allocations: J - Overall weighted populations by ICB and GP practice';
+     Publisher: 'NHS England';
+     Edition: '2025/26 allocations, v1.1 (February 2025)';
+     Licence: 'Open Government Licence v3.0';
+     URL: 'https://www.england.nhs.uk/publication/supporting-spreadsheets-for-2025-26-allocations/';
+     Use: 'NHS funding need (make_funding_data.py): registered patients, the core services weighted population and the '
+       + 'target allocation of NHS Kent and Medway ICB''s 183 practices, summed by the district the spreadsheet gives '
+       + 'each practice. The need index is weighted over registered (England 1). The ICB''s own stated budget for '
+       + '2025/26, about 4.7 billion pounds (kentandmedway.icb.nhs.uk, "Who we are"), is shared out by weighted '
+       + 'population for a rough total per head; that budget is the ICB''s figure, not audited spending.')
   );
 
   Glossary: array[0..21] of TGlossaryEntry = (

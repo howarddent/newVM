@@ -4393,6 +4393,27 @@ packages. Compiled binaries and each demo's own `lib/` output are
       none) fits Kent and East Sussex together, so Kent draws smaller. A
       choice of areas still fits only its districts. Ticking or unticking
       the layer resets the view.
+  - **NHS funding need** (2026-12-20, memo section `FundingSummary`, after
+    the district table; a 26th Sources entry). NHS England's 2025/26
+    allocation spreadsheet J, summed over the ICB's 183 practices by the
+    district the spreadsheet gives each (LAD21): practices, registered
+    patients, core services weighted population, need index (weighted over
+    registered, England 1), target allocation and target a head; rows for
+    the chosen districts, the three areas, Kent and Medway and England.
+    - **Data**: `make_funding_data.py <J...xlsx>` writes `fundingdata.inc`
+      (13 numbers a column). It reads the workbook with the standard
+      library (no openpyxl on the P620). The file is in
+      `~/data/healthKent-src/funding/`.
+    - **Budget a head**: `uKentData.FundIcbBudgetBn` (4.7, the ICB's own
+      stated 2025/26 budget, set by hand) shared out by weighted
+      population. A rough total, not money known to be spent in a place.
+    - **Results**: East Kent 722,869 registered, 754,506 weighted, index
+      1.044, target GBP 1,846 a head, 37.4 % of the weighted population,
+      about GBP 2,430 a head of the budget (Kent and Medway 0.990, 1,751,
+      2,308; North 0.985; West 0.927). Thanet 1.190, Tunbridge Wells 0.912.
+    - A head is a registered patient; lists (2.04 M) are larger than the
+      mid-2024 residents (1.93 M). The target leaves out GP contracts and
+      specialised services.
   - `--snapshot=<prefix>` saves density/IMD/health/admissions (per km2 and
     ratio)/zoomed maps and the window, prints the memo and exits;
     `--colour=<0..5>`, `--domain=<0..7>`, `--cvd=<0|1>`, `--areas=<list>`,

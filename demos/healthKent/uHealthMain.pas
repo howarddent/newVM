@@ -175,6 +175,7 @@ type
     procedure AddPhysical(L: TStrings);
     procedure QuartersSummary(L: TStrings);
     procedure UpdateQuarters;
+    procedure FundingSummary(L: TStrings);
     procedure CvdSummary(L: TStrings);
     procedure CorridorSummary(L: TStrings; Total: Double);
     procedure DriveSummary(L: TStrings);
@@ -864,6 +865,8 @@ begin
     L.Add('  * population-weighted mean of the LSOA scores; deciles 1-2 = the most deprived');
     L.Add('    20 % of LSOAs in England.');
     L.Add('');
+    FundingSummary(L);
+    L.Add('');
     CvdSummary(L);
     L.Add('');
     DriveSummary(L);
@@ -957,6 +960,75 @@ begin
   for k := 0 to High(Rows) do
     with Rows[k] do
       L.Add(Format('  %-27s %-23s %-23s %s', [Name, GridRef(BE, BN), GridRef(CE, CN), GridRef(GE, GN)]));
+end;
+
+// NHS England's allocation formula (fundingdata.inc): registered patients,
+// weighted population and target allocation by area and by district, and
+// the ICB's stated budget shared out by weighted population
+procedure TForm1.FundingSummary(L: TStrings);
+var
+  KReg, KW, KT: Double;
+
+  procedure Row(const AName: string; N: Integer; Reg, W, T: Double; Budget: Boolean);
+  var
+    s: string;
+  begin
+    s := Format('  %-24s %5d %11s %11s %7.3f %9.1f %8s', [AName, N, Thousands(Reg), Thousands(W),
+      W / Reg, T / 1000, Thousands(T * 1000 / Reg)]);
+    if Budget then
+      s := s + Format(' %7.1f %% %9s', [100 * W / KW, Thousands(FundIcbBudgetBn * 1e9 * (W / KW) / Reg)]);
+    L.Add(s);
+  end;
+
+  procedure SetRow(const AName: string; const Mask: TBoolArray);
+  var
+    d, N: Integer;
+    Reg, W, T: Double;
+  begin
+    N := 0; Reg := 0; W := 0; T := 0;
+    for d := 0 to DistrictCount - 1 do
+      if Mask[d] then begin
+        N := N + FundPractices[d];
+        Reg := Reg + FundRegistered[d];
+        W := W + FundWeighted[d];
+        T := T + FundTargetK[d];
+      end;
+    Row(AName, N, Reg, W, T, True);
+  end;
+
+var
+  d, a: Integer;
+  All: TBoolArray;
+begin
+  KReg := 0; KW := 0; KT := 0;
+  for d := 0 to DistrictCount - 1 do begin
+    KReg := KReg + FundRegistered[d];
+    KW := KW + FundWeighted[d];
+    KT := KT + FundTargetK[d];
+  end;
+  L.Add('NHS FUNDING NEED (NHS England allocation formula, ' + FundYear + ', by GP practice)');
+  L.Add('                                    registered    weighted    need    target   target   share of  budget');
+  L.Add('  area                    practices   patients  population   index      GBP m  a head    weighted  a head*');
+  for d := 0 to DistrictCount - 1 do
+    if FDistInc[d] then
+      Row(DistrictName[d], FundPractices[d], FundRegistered[d], FundWeighted[d], FundTargetK[d], True);
+  L.Add('');
+  for a := 0 to AreaCount - 1 do SetRow(AreaName[a], AreaDistrictMask([a]));
+  if (FAreas <> AllAreas) and (FAreas <> [0]) and (FAreas <> [1]) and (FAreas <> [2]) and (FAreas <> []) then
+    SetRow(AreaSetName(FAreas), FDistInc);
+  All := AreaDistrictMask(AllAreas);
+  SetRow('Kent and Medway', All);
+  Row('England', FundEnglandPractices, FundEnglandRegistered, FundEnglandRegistered, FundEnglandTargetK, False);
+  L.Add('  Weighted population: registered patients weighted for age, need, health inequalities');
+  L.Add('  and unavoidable costs, scaled so that England''s equals its registered patients; the need');
+  L.Add('  index is weighted over registered. Target: the formula''s share of core services money');
+  L.Add('  (hospital, community, mental health, maternity, prescribing, other primary care); GP');
+  L.Add('  contracts and specialised services are not in it. A practice counts in the district');
+  L.Add('  the spreadsheet gives it, and a head means a registered patient: lists are larger than');
+  L.Add('  the resident population.');
+  L.Add(Format('  * the ICB''s stated %s budget, GBP %.1f bn, shared out by weighted population: a rough',
+    [FundYear, FundIcbBudgetBn]));
+  L.Add('    total a head. It is a share of the need, not money known to be spent there.');
 end;
 
 // the admissions model, for the chosen areas and by district
