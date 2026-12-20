@@ -2912,6 +2912,42 @@ packages. Compiled binaries and each demo's own `lib/` output are
     length at twice the radius with the opposite current that cancels
     the dipole moment. Real magnets have several coils and end shield
     coils; none of that is modelled.
+  - **Multi-coil shielded magnet** (2026-12-13, third choice of the
+    "Magnet" list, which replaced the shielding tick box;
+    `--magnet=<0..2>`, `--shield` is 1; `TMRIMagnet.MultiCoil`). Eight
+    main coils (inner radius 0.50 m) and two shield coils (0.95 m,
+    reverse current), one current density, inside |z| <= 0.70 m: a
+    1.5 m cryostat with a 0.9 m warm bore, the 0.6 m patient bore
+    being what a gradient/body coil tube leaves. A plausible layout,
+    not a maker's.
+    - **Design**: `design_magnet.py` writes `mricoils.inc` (3 minutes;
+      numpy, scipy). For given coil positions and widths a Newton
+      solve finds the five thicknesses and the current density that
+      give 3 T, no z^2, z^4, z^6 terms on the axis, no dipole and no
+      octupole moment; an outer least-squares search over positions
+      and widths from 150 random starts reduces z^8 .. z^12.
+    - **One least-squares search over everything, and differential
+      evolution, both failed**: 30-50 ppm left, or no convergence.
+      Without the octupole condition the 0.5 mT surface was 5.21 m
+      along the axis by 4.15 m across.
+    - **Result**: 153 A/mm2 (just over the 150 asked for), 6.42
+      MA-turns main and -1.85 shield, largest field 6.71 T in the end
+      coils, 11.3 MJ; uniform to 19.8 ppm peak to peak over a 40 cm
+      sphere (the axis terms alone suggested 15); 0.5 mT at 3.74 m
+      along the axis and 3.21 m across, 0.9 mT at 3.43 / 2.96. Makers
+      quote roughly 2.5-3 m across by 4.5-5 m along for 3 T (from
+      memory, not checked).
+    - Order 8: 89,648 unknowns, 1.1 s, 0.5 mT distances to 0.1 mm of
+      the exact ones; order 6 5 mm; uniformity needs order 8 (order 6
+      gives 20.0 ppm for 19.8).
+    - `TMRIMagnet.Create` now takes any list of coils (`R1, R2, Z1, Z2,
+      J`); `Solenoid` and `MultiCoil` are class functions over it. The
+      mesh puts every coil face on a line and grades from each.
+      `Uniformity(Diameter)` is the ppm figure. The solenoids' results
+      are unchanged.
+    - Picture: main coils copper and whole, shield coils blue and cut
+      with the cryostat; the field map is drawn with a polygon offset
+      so the magnet's own cut faces, in the same planes, show.
   - **Method**: `Helmholtz`'s equation and unknown (u = A/r), a
     tensor mesh of rectangles doubling away from the winding's faces
     (cap bore/4 inside), domain 30 m, the dipole's u on the boundary
@@ -2944,10 +2980,10 @@ packages. Compiled binaries and each demo's own `lib/` output are
       surface is widest at the axis's height, not on the floor.
   - Second tab: log10 of the field against distance, along and across
     the axis, with the exact field as markers.
-  - `--shield`, `--thick=<0..2>`, `--order=<0..3>`, `--level=<0|1>`,
+  - `--magnet=<0..2>`, `--thick=<0..2>`, `--order=<0..3>`, `--level=<0|1>`,
     `--depth=<m>`, `--nofloor`, `--nocut`, `--snapshot=<prefix>`
     (`_3d`, `_above`, `_side`, `_magnet`, `_distance` `.png`,
-    `_window.bmp`, prints the memo). `out/` holds both magnets'
+    `_window.bmp`, prints the memo). `out/` holds the three magnets'
     pictures and figures (ignored by git). Build with `--ws=gtk2`.
 - **`rf_coil`** (added 2026-12-15; project `RFCoil`; `urfcoilmodel.pas`
   the numerics, whose header has the method, `urfcoilview.pas` the OpenGL

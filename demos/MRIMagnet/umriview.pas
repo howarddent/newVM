@@ -16,8 +16,10 @@ unit umriview;
 
      An OpenGL picture of an MRI magnet's stray field (umrimodel.pas):
 
-       - the magnet: its windings, inside a cryostat drawn as a shell
-         with a quarter cut away;
+       - the magnet: its coils (copper; shield coils, which carry the
+         reverse current, blue), inside a cryostat drawn as a shell
+         with a quarter cut away, and the gradient and body coil tube
+         when the patient bore is narrower than the cryostat's;
        - the surfaces of constant field strength at the safety level
          (0.5 or 0.9 mT), 3 mT and 30 mT, translucent, each the curve
          |B| = level in the (r, z) half plane turned about the axis;
@@ -534,6 +536,9 @@ begin
   if not (FCutAway and FShowSection) then Exit;
   Lev := Log10(FLevels[0]);
   for Side := 0 to 1 do begin
+    { behind the magnet's own cut faces, which are in the same planes }
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2, 2);
     glBegin(GL_QUADS);
     for J := 0 to 2 * FNG - 1 do
       for I := 0 to FNG - 1 do begin
@@ -547,6 +552,7 @@ begin
         end;
       end;
     glEnd;
+    glDisable(GL_POLYGON_OFFSET_FILL);
     { the levels' own curves on the face }
     for L := 0 to MRILevelCount - 1 do begin
       Segs := March(FLogB, FNG + 1, 2 * FNG + 1, Log10(FLevels[L]));
@@ -586,7 +592,7 @@ begin
   glColor4f(0.1, 0.1, 0.25, 0.75);
   glBegin(GL_LINES);
   for K := 1 to NLines do begin
-    RK := FModel.Windings[0].R1 * (K - 0.5) / NLines;
+    RK := FModel.CoilRadius * (K - 0.5) / NLines;
     Segs := March(FPsiG, FNG + 1, 2 * FNG + 1, RK * RK * FModel.UAt(RK, 0));
     for I := 0 to High(Segs) do begin
       glVertex3d((Segs[I].A1 - FNG) * FH, Segs[I].A0 * FH, Off);
@@ -600,7 +606,7 @@ end;
 procedure TMRIView.BuildMagnet;
 var
   W: Integer;
-  RC, HC, RBore, P0, P1: Double;
+  RC, HC, RI, P0, P1: Double;
 begin
   if FCutAway then begin
     P0 := 90;  P1 := 360;
@@ -608,24 +614,32 @@ begin
   else begin
     P0 := 0;  P1 := 360;
   end;
-  { the windings: the main one whole, a shield winding cut like the
-    cryostat so that it does not hide the main one }
-  glColor3f(0.85, 0.50, 0.22);
+  { the coils: the main ones whole, shield coils (reverse current) cut
+    like the cryostat so that they do not hide the main ones }
   for W := 0 to High(FModel.Windings) do
     with FModel.Windings[W] do
-      if W = 0 then Ring(R1, R2, -HalfLen, HalfLen, 0, 360)
-      else Ring(R1, R2, -HalfLen, HalfLen, P0, P1);
+      if J > 0 then begin
+        glColor3f(0.85, 0.50, 0.22);
+        Ring(R1, R2, Z1, Z2, 0, 360);
+      end
+      else begin
+        glColor3f(0.35, 0.55, 0.80);
+        Ring(R1, R2, Z1, Z2, P0, P1);
+      end;
   { the cryostat: a shell round them }
-  with FModel.Windings[High(FModel.Windings)] do begin
-    RC := R2 + 0.12;
-    HC := HalfLen + 0.12;
-  end;
-  RBore := FModel.Windings[0].R1;
+  RC := FModel.CryoR2;
+  HC := FModel.CryoHalfLen;
+  RI := FModel.CryoR1;
   glColor3f(0.82, 0.84, 0.88);
   Ring(RC - 0.02, RC, -HC, HC, P0, P1);
-  Ring(RBore - 0.02, RBore - 0.005, -HC, HC, P0, P1);
-  Ring(RBore - 0.02, RC, -HC, -HC + 0.02, P0, P1);
-  Ring(RBore - 0.02, RC, HC - 0.02, HC, P0, P1);
+  Ring(RI, RI + 0.015, -HC, HC, P0, P1);
+  Ring(RI, RC, -HC, -HC + 0.02, P0, P1);
+  Ring(RI, RC, HC - 0.02, HC, P0, P1);
+  { what narrows the warm bore to the patient's: gradient and body coils }
+  if FModel.BoreRadius < RI - 0.03 then begin
+    glColor3f(0.62, 0.64, 0.68);
+    Ring(FModel.BoreRadius, RI - 0.01, -0.85 * HC, 0.85 * HC, P0, P1);
+  end;
 end;
 
 { someone 1.8 m tall on the floor at the safety line, abreast of the

@@ -11,7 +11,7 @@ uses
   {$IFDEF UNIX} cthreads, {$ENDIF}
   SysUtils, Math, cblas, newVM, umrimodel;
 
-procedure Run(Shielded: Boolean; Thick: Double; Order, Layers: Integer; Outer: Double);
+procedure Run(Kind: Integer; Thick: Double; Order: Integer);
 const
   PR: array[0..7] of Double = (0, 0.15, 0, 1.0, 0, 3.0, 2.0, 5.0);
   PZ: array[0..7] of Double = (0, 0.5, 1.0, 0, 3.0, 0, 2.0, 5.0);
@@ -21,7 +21,8 @@ var
   BR, BZ, ER, EZ, E, D, Worst: Double;
   S: string;
 begin
-  M := TMRIMagnet.Create(0.6, 1.5, Thick, 3.0, Shielded, 2.0, Order, Layers, Outer);
+  if Kind = 2 then M := TMRIMagnet.MultiCoil(3.0, Order)
+  else M := TMRIMagnet.Solenoid(0.6, 1.5, Thick, 3.0, Kind = 1, 2.0, Order);
   try
     Worst := 0;
     S := '';
@@ -32,8 +33,8 @@ begin
       Worst := Max(Worst, E);
       S := S + Format(' %.1e', [E]);
     end;
-    WriteLn(Format('shield %d thick %.3f order %2d layers %d outer %3.0f: %6d unknowns, %5.0f ms; centre exact %.6f T; rel err%s',
-      [Ord(Shielded), Thick, Order, Layers, Outer, M.Unknowns,
+    WriteLn(Format('%s, thick %.3f order %2d: %6d unknowns, %5.0f ms; centre exact %.6f T; rel err%s',
+      [M.Description, Thick, Order, M.Unknowns,
        M.MeshMs + M.AssembleMs + M.SolveMs, M.ExactCentre, S]));
     Write('   0.5 mT reach along the axis / at 45 deg / across: ');
     for I := 0 to 2 do begin
@@ -45,6 +46,8 @@ begin
     WriteLn(Format('   moment %.4g A m2, ampere-turns %.4g, J %.4g A/mm2, peak %.3f T at r %.3f z %.3f, energy %.3f MJ',
       [M.Moment, M.AmpereTurns(0), M.Windings[0].J * 1e-6, M.PeakB, M.PeakR,
        M.PeakZ, M.Energy * 1e-6]));
+    WriteLn(Format('   uniformity over 40 cm: %.3f ppm (exact %.3f)',
+      [M.Uniformity(0.4), M.Uniformity(0.4, True)]));
   finally
     M.Free;
   end;
@@ -54,10 +57,9 @@ var
   P: Integer;
 begin
   {$IFDEF HAVE_BLAS} InitializeCBLAS; {$ENDIF}
-  for P := 2 to 5 do Run(False, 0.05, 2 * P, 2, 30);
-  Run(False, 0.05, 8, 0, 30);
-  Run(False, 0.05, 8, 2, 60);
-  Run(False, 0.025, 8, 2, 30);
-  Run(False, 0.1, 8, 2, 30);
-  for P := 3 to 5 do Run(True, 0.05, 2 * P, 2, 30);
+  for P := 2 to 5 do Run(0, 0.05, 2 * P);
+  Run(0, 0.025, 8);
+  Run(0, 0.1, 8);
+  for P := 3 to 5 do Run(1, 0.05, 2 * P);
+  for P := 2 to 5 do Run(2, 0, 2 * P);
 end.

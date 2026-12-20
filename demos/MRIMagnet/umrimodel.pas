@@ -27,7 +27,17 @@ unit umrimodel;
      the centre field uniform, which changes the field far away very
      little (it is the dipole moment that counts there).
 
-     ACTIVE SHIELDING (optional). A second winding of the same length
+     MULTI-COIL MAGNET (MultiCoil). Nearer a real one: eight main coils
+     of inner radius 0.50 m and two shield coils of inner radius 0.95 m
+     carrying the reverse current, all at one current density, inside
+     |z| <= 0.70 m - what a cryostat 1.5 m long with a 0.9 m warm bore
+     holds; the 0.6 m patient bore is what the gradient and body coils
+     leave of that. The coils' positions and sections (mricoils.inc)
+     come from design_magnet.py, a least-squares search that makes the
+     axial field's terms to z^12 and the dipole moment vanish. It is a
+     plausible layout, not any maker's design.
+
+     ACTIVE SHIELDING of the solenoid (optional). A second winding of the same length
      and thickness at ShieldFactor x the bore radius, carrying the
      opposite current, of the size that cancels the magnet's dipole
      moment (current density x (R2^3 - R1^3) equal for the two). The
@@ -48,13 +58,12 @@ unit umrimodel;
      boundary u is a point dipole's, mu0 m/(4 pi rho^3), with the
      windings' own moment m (zero when shielded).
 
-     MESH. Lines r = const and z = const. The windings' faces are on
+     MESH. Lines r = const and z = const. Every coil's faces are on
      lines, so the current density's jump is on element edges. From
-     each face the elements double in size, inside the bore up to half
-     its radius and outside without limit: the field's own length
-     scale is the distance from the magnet. With Layers > 0 further
-     lines close in on the windings' faces at Thick x 0.15^k, for the
-     singular higher derivatives at the windings' corners.
+     each face the elements double in size from Step, among the coils
+     up to 0.15 m and outside them without limit: the field's own
+     length scale is the distance from the magnet. (Further lines
+     closing in on the coils' corners were tried and change nothing.)
 
      EXACT FIELD, for checking: a circular filament's field in complete
      elliptic integrals (uhelmmodel.LoopField), summed over Gauss
@@ -75,7 +84,7 @@ uses
 
 type
   TMRIWinding = record
-    R1, R2, HalfLen: Double;    { cross-section R1..R2 by -HalfLen..HalfLen }
+    R1, R2, Z1, Z2: Double;     { cross-section R1..R2 by Z1..Z2 }
     J: Double;                  { current density, A/m2, signed }
   end;
 
@@ -88,7 +97,6 @@ type
     FRB, FZB: TDoubleArray;            { the mesh lines }
     FNR, FNZ: Integer;                 { nodes along r and along z }
     FOuter, FB0: Double;
-    FShielded: Boolean;
     function Fill(A, B, HA, HB, Cap: Double): TDoubleArray;
     procedure Basis(const Bk: TDoubleArray; V: Double; out E: Integer;
       out Phi, DPhi: TDoubleArray);
@@ -99,11 +107,26 @@ type
     MeshMs, AssembleMs, SolveMs: Double;
     Moment: Double;                    { dipole moment, A m2 }
     PeakB, PeakR, PeakZ: Double;       { largest field at a node, and where }
-    { Bore: its diameter. Len: the winding's length. Thick: its radial
-      thickness. B0: the centre field. ShieldFactor: the shield
-      winding's inner radius over the bore's. }
-    constructor Create(Bore, Len, Thick, B0: Double; Shielded: Boolean;
-      ShieldFactor: Double; Order, Layers: Integer; Outer: Double = 30);
+    Description: string;
+    { for the picture: the patient bore's radius, the cryostat's inner
+      and outer radii and half length, and the inner radius of the
+      main coils }
+    BoreRadius, CryoR1, CryoR2, CryoHalfLen, CoilRadius: Double;
+    { Coils: their sections, with relative current densities, which
+      are scaled to give B0 at the centre. Step: the elements' size at
+      the coils' faces. }
+    constructor Create(const Coils: array of TMRIWinding; B0, Step: Double;
+      Order: Integer; Outer: Double = 30);
+    { a solenoid. Bore: its diameter. Len: the winding's length. Thick:
+      its radial thickness. ShieldFactor: the shield winding's inner
+      radius over the bore's. }
+    class function Solenoid(Bore, Len, Thick, B0: Double; Shielded: Boolean;
+      ShieldFactor: Double; Order: Integer): TMRIMagnet;
+    { the multi-coil shielded magnet of mricoils.inc }
+    class function MultiCoil(B0: Double; Order: Integer): TMRIMagnet;
+    { peak-to-peak variation of B_z over a sphere of the given diameter
+      about the centre, parts per million of B0 }
+    function Uniformity(Diameter: Double; Exact: Boolean = False): Double;
     { the field at a point (|PR| is used), tesla }
     procedure FieldAt(PR, PZ: Double; out BR, BZ: Double);
     function BMag(PR, PZ: Double): Double;
@@ -127,7 +150,6 @@ type
     property Order: Integer read FP;
     property Outer: Double read FOuter;
     property B0: Double read FB0;
-    property Shielded: Boolean read FShielded;
     property RLines: TDoubleArray read FRB;
     property ZLines: TDoubleArray read FZB;
   end;
@@ -136,6 +158,63 @@ implementation
 
 uses
   hirestimer, CXS.FEMLAP.Assembly, CXS.FEMLAP.Face_QnV1;
+
+{$I mricoils.inc}
+
+class function TMRIMagnet.Solenoid(Bore, Len, Thick, B0: Double;
+  Shielded: Boolean; ShieldFactor: Double; Order: Integer): TMRIMagnet;
+var
+  C: array of TMRIWinding;
+begin
+  if Shielded then SetLength(C, 2) else SetLength(C, 1);
+  C[0].R1 := 0.5 * Bore;
+  C[0].R2 := 0.5 * Bore + Thick;
+  C[0].Z1 := -0.5 * Len;
+  C[0].Z2 := 0.5 * Len;
+  C[0].J := 1;
+  if Shielded then begin
+    C[1] := C[0];
+    C[1].R1 := ShieldFactor * 0.5 * Bore;
+    C[1].R2 := C[1].R1 + Thick;
+    { the current that cancels the dipole moment }
+    C[1].J := -(Power(C[0].R2, 3) - Power(C[0].R1, 3))
+      / (Power(C[1].R2, 3) - Power(C[1].R1, 3));
+  end;
+  Result := TMRIMagnet.Create(C, B0, Thick, Order);
+  if Shielded then Result.Description := 'solenoid with a shield winding'
+  else Result.Description := 'solenoid, unshielded';
+  Result.BoreRadius := 0.5 * Bore;
+  Result.CoilRadius := 0.5 * Bore;
+  Result.CryoR1 := 0.5 * Bore - 0.02;
+  Result.CryoR2 := C[High(C)].R2 + 0.12;
+  Result.CryoHalfLen := 0.5 * Len + 0.12;
+end;
+
+class function TMRIMagnet.MultiCoil(B0: Double; Order: Integer): TMRIMagnet;
+var
+  C: array of TMRIWinding;
+  K: Integer;
+begin
+  SetLength(C, 2 * MultiCoilCount);
+  for K := 0 to MultiCoilCount - 1 do begin
+    C[2 * K].R1 := MultiCoils[K, 0];
+    C[2 * K].R2 := MultiCoils[K, 1];
+    C[2 * K].Z1 := MultiCoils[K, 2];
+    C[2 * K].Z2 := MultiCoils[K, 3];
+    C[2 * K].J := MultiCoils[K, 4];
+    C[2 * K + 1] := C[2 * K];
+    C[2 * K + 1].Z1 := -MultiCoils[K, 3];
+    C[2 * K + 1].Z2 := -MultiCoils[K, 2];
+  end;
+  Result := TMRIMagnet.Create(C, B0, 0.04, Order);
+  Result.Description := Format('%d main coils and 2 shield coils',
+    [2 * MultiCoilCount - 2]);
+  Result.BoreRadius := 0.30;
+  Result.CoilRadius := MultiCoils[0, 0];
+  Result.CryoR1 := 0.45;
+  Result.CryoR2 := 1.08;
+  Result.CryoHalfLen := 0.75;
+end;
 
 { lines from A to B: steps of HA from A and of HB from B (0 = no limit
   at that end), doubling as they go, to Cap at most (0 = none), until
@@ -182,15 +261,17 @@ begin
   end;
 end;
 
-constructor TMRIMagnet.Create(Bore, Len, Thick, B0: Double; Shielded: Boolean;
-  ShieldFactor: Double; Order, Layers: Integer; Outer: Double);
+constructor TMRIMagnet.Create(const Coils: array of TMRIWinding; B0, Step: Double;
+  Order: Integer; Outer: Double);
+const
+  CapIn = 0.15;
 var
   Elem: TFace_QnV1;
   Assembly: TAssembly;
   NER, NEZ, ER, EZ, I, J, K, W, Id, Cnt, MSize, NE: Integer;
-  T0, S, Rho, HR, HZ, UR, UZ, MC, ZC, Scale, BR, BZ, V, JHere, HalfLen: Double;
+  T0, S, Rho, HR, HZ, UR, UZ, MC, ZC, Scale, BR, BZ, V, JHere, RTop, ZTop: Double;
   IsFixed: TBooleanArray;
-  Known, Val, Cond, Src, Weight, BzN, BrN, ZHalf: TDoubleArray;
+  Known, Val, Cond, Src, Weight, BzN, BrN, Hard: TDoubleArray;
   OldToNew, RowI, ColI: TIntegerArray;
   NodeId: array of Integer;
   Ke, Fe, Fg, Ug: TVMobj;
@@ -211,24 +292,10 @@ var
     L[High(L)] := V1;
   end;
 
-  { a face of a winding at X, with the graded lines either side of it:
-    RoomLo and RoomHi are the spaces to the next faces }
-  procedure FaceLines(var L: TDoubleArray; X, RoomLo, RoomHi: Double);
-  var
-    Q: Integer;
-    G: Double;
-  begin
-    Append1(L, X);
-    for Q := 1 to Layers do begin
-      G := Thick * Power(0.15, Q);
-      if G < 0.45 * RoomLo then Append1(L, X - G);
-      if G < 0.45 * RoomHi then Append1(L, X + G);
-    end;
-  end;
-
+  { in order, and each value once }
   procedure Sort(var L: TDoubleArray);
   var
-    Q, P: Integer;
+    Q, P, N: Integer;
     V1: Double;
   begin
     for Q := 1 to High(L) do begin
@@ -240,6 +307,31 @@ var
       end;
       L[P + 1] := V1;
     end;
+    N := 1;
+    for Q := 1 to High(L) do
+      if L[Q] - L[N - 1] > 1e-9 then begin
+        L[N] := L[Q];
+        Inc(N);
+      end;
+    SetLength(L, N);
+  end;
+
+  { the lines between the faces in Hd (in order, from Lo to the outer
+    boundary): doubling from Step at each face, to CapIn at most as far
+    as Top, the coils' own extent }
+  procedure Grade(var L: TDoubleArray; const Hd: TDoubleArray; Lo, Top: Double);
+  var
+    Q: Integer;
+    HA, HB, Cap: Double;
+  begin
+    for Q := 0 to High(Hd) - 1 do begin
+      if Hd[Q] <= Lo then HA := 0 else HA := Step;
+      if Q + 1 = High(Hd) then HB := 0 else HB := Step;
+      if Hd[Q + 1] <= Top + 1e-9 then Cap := CapIn else Cap := 0;
+      if (HA = 0) and (HB = 0) then Continue;
+      Append(L, Fill(Hd[Q], Hd[Q + 1], HA, HB, Cap));
+    end;
+    Append(L, Hd);
   end;
 
   procedure SetElement(QR, QZ: Integer; JJ: Double);
@@ -267,58 +359,48 @@ begin
   FP := Order;
   FOuter := Outer;
   FB0 := B0;
-  FShielded := Shielded;
-  HalfLen := 0.5 * Len;
+  SetLength(Windings, Length(Coils));
+  for W := 0 to High(Coils) do Windings[W] := Coils[W];
 
-  { the windings, for unit current density in the main one }
-  if Shielded then SetLength(Windings, 2) else SetLength(Windings, 1);
-  Windings[0].R1 := 0.5 * Bore;
-  Windings[0].R2 := 0.5 * Bore + Thick;
-  Windings[0].HalfLen := HalfLen;
-  Windings[0].J := 1;
-  if Shielded then begin
-    Windings[1].R1 := ShieldFactor * 0.5 * Bore;
-    Windings[1].R2 := Windings[1].R1 + Thick;
-    Windings[1].HalfLen := HalfLen;
-    Windings[1].J := -(Power(Windings[0].R2, 3) - Power(Windings[0].R1, 3))
-      / (Power(Windings[1].R2, 3) - Power(Windings[1].R1, 3));
-  end;
   { dipole moment: integral of J pi r^2 over the cross-sections }
   MC := 0;
-  for W := 0 to High(Windings) do
-    MC := MC + Windings[W].J * Pi * 2 * Windings[W].HalfLen
+  RTop := 0;
+  ZTop := 0;
+  for W := 0 to High(Windings) do begin
+    MC := MC + Windings[W].J * Pi * (Windings[W].Z2 - Windings[W].Z1)
       * (Power(Windings[W].R2, 3) - Power(Windings[W].R1, 3)) / 3;
-  if Shielded then MC := 0;
+    RTop := Max(RTop, Windings[W].R2);
+    ZTop := Max(ZTop, Max(Abs(Windings[W].Z1), Abs(Windings[W].Z2)));
+  end;
 
   T0 := HighResTimer.MilliSeconds;
   { the lines along r }
-  SetLength(FRB, 0);
-  Append1(FRB, 0);
-  Append1(FRB, FOuter);
-  Append(FRB, Fill(0, Windings[0].R1, 0, Thick, 0.25 * Bore));
+  SetLength(Hard, 0);
+  Append1(Hard, 0);
+  Append1(Hard, FOuter);
   for W := 0 to High(Windings) do begin
-    if W = 0 then S := Windings[0].R1 else S := Windings[W].R1 - Windings[W - 1].R2;
-    if W = High(Windings) then Rho := FOuter
-    else Rho := Windings[W + 1].R1 - Windings[W].R2;
-    FaceLines(FRB, Windings[W].R1, S, Thick);
-    FaceLines(FRB, Windings[W].R2, Thick, Rho);
-    if W < High(Windings) then
-      Append(FRB, Fill(Windings[W].R2, Windings[W + 1].R1, Thick, Thick, 0))
-    else
-      Append(FRB, Fill(Windings[W].R2, FOuter, Thick, 0, 0));
+    Append1(Hard, Windings[W].R1);
+    Append1(Hard, Windings[W].R2);
   end;
+  Sort(Hard);
+  SetLength(FRB, 0);
+  Grade(FRB, Hard, 0, RTop);
   Sort(FRB);
   { and along z: the upper half, then its mirror image }
-  SetLength(ZHalf, 0);
-  Append1(ZHalf, FOuter);
-  FaceLines(ZHalf, HalfLen, HalfLen, FOuter);
-  Append(ZHalf, Fill(0, HalfLen, 0, Thick, 0.25 * Bore));
-  Append(ZHalf, Fill(HalfLen, FOuter, Thick, 0, 0));
+  SetLength(Hard, 0);
+  Append1(Hard, 0);
+  Append1(Hard, FOuter);
+  for W := 0 to High(Windings) do begin
+    Append1(Hard, Abs(Windings[W].Z1));
+    Append1(Hard, Abs(Windings[W].Z2));
+  end;
+  Sort(Hard);
+  SetLength(Known, 0);
+  Grade(Known, Hard, 0, ZTop);
   SetLength(FZB, 0);
-  Append1(FZB, 0);
-  for I := 0 to High(ZHalf) do begin
-    Append1(FZB, ZHalf[I]);
-    Append1(FZB, -ZHalf[I]);
+  for I := 0 to High(Known) do begin
+    Append1(FZB, Known[I]);
+    Append1(FZB, -Known[I]);
   end;
   Sort(FZB);
 
@@ -395,11 +477,12 @@ begin
     for EZ := 0 to NEZ - 1 do
       for ER := 0 to NER - 1 do begin
         S := 0.5 * (FRB[ER] + FRB[ER + 1]);
-        ZC := Abs(0.5 * (FZB[EZ] + FZB[EZ + 1]));
+        ZC := 0.5 * (FZB[EZ] + FZB[EZ + 1]);
         JHere := 0;
         for W := 0 to High(Windings) do
           if (S > Windings[W].R1) and (S < Windings[W].R2)
-            and (ZC < Windings[W].HalfLen) then JHere := Windings[W].J;
+            and (ZC > Windings[W].Z1) and (ZC < Windings[W].Z2) then
+            JHere := Windings[W].J;
         SetElement(ER, EZ, JHere);
         if JHere <> 0 then Elem.SetSourceOnFace(Src);
         Ke := Elem.K;
@@ -434,7 +517,6 @@ begin
   for Id := 0 to NNodes - 1 do U[Id] := U[Id] * Scale;
   for W := 0 to High(Windings) do Windings[W].J := Windings[W].J * Scale;
   Moment := MC * Scale;
-  if Shielded then Moment := 0;
 
   { the largest field, looked for at the nodes: each element's own
     derivative there, the elements sharing a node averaged }
@@ -587,10 +669,10 @@ begin
     HT := 0.5 * (Windings[W].R2 - Windings[W].R1);
     RM := 0.5 * (Windings[W].R2 + Windings[W].R1);
     { panels along the winding about as long as it is thick }
-    NPan := Ceil(Windings[W].HalfLen / HT);
-    HP := Windings[W].HalfLen / NPan;
+    NPan := Max(1, Ceil(0.5 * (Windings[W].Z2 - Windings[W].Z1) / HT));
+    HP := 0.5 * (Windings[W].Z2 - Windings[W].Z1) / NPan;
     for Pn := 0 to NPan - 1 do begin
-      ZM := -Windings[W].HalfLen + (2 * Pn + 1) * HP;
+      ZM := Windings[W].Z1 + (2 * Pn + 1) * HP;
       for I := 0 to NG - 1 do
         for J := 0 to NG - 1 do begin
           LoopField(RM + HT * GT[I], ZM + HP * GT[J], PR, PZ, FR, FZ);
@@ -613,15 +695,37 @@ end;
 function TMRIMagnet.ExactCentre: Double;
 var
   W: Integer;
-  H: Double;
+
+  function G(D, R1, R2: Double): Double;
+  begin
+    Result := D * Ln((R2 + Hypot(R2, D)) / (R1 + Hypot(R1, D)));
+  end;
+
 begin
   Result := 0;
-  for W := 0 to High(Windings) do begin
-    H := Windings[W].HalfLen;
-    Result := Result + Mu0 * Windings[W].J * H
-      * Ln((Windings[W].R2 + Hypot(Windings[W].R2, H))
-        / (Windings[W].R1 + Hypot(Windings[W].R1, H)));
+  for W := 0 to High(Windings) do
+    Result := Result + 0.5 * Mu0 * Windings[W].J
+      * (G(Windings[W].Z2, Windings[W].R1, Windings[W].R2)
+        - G(Windings[W].Z1, Windings[W].R1, Windings[W].R2));
+end;
+
+function TMRIMagnet.Uniformity(Diameter: Double; Exact: Boolean): Double;
+var
+  K: Integer;
+  A, BR, BZ, Lo, Hi: Double;
+begin
+  Lo := 1e30;
+  Hi := -1e30;
+  for K := 0 to 90 do begin
+    A := 0.5 * Pi * K / 90;
+    if Exact then
+      ExactField(0.5 * Diameter * Sin(A), 0.5 * Diameter * Cos(A), BR, BZ)
+    else
+      FieldAt(0.5 * Diameter * Sin(A), 0.5 * Diameter * Cos(A), BR, BZ);
+    Lo := Min(Lo, BZ);
+    Hi := Max(Hi, BZ);
   end;
+  Result := (Hi - Lo) / FB0 * 1e6;
 end;
 
 function TMRIMagnet.Reach(Level, Angle: Double; Exact: Boolean): Double;
@@ -688,7 +792,7 @@ end;
 function TMRIMagnet.AmpereTurns(I: Integer): Double;
 begin
   Result := Windings[I].J * (Windings[I].R2 - Windings[I].R1)
-    * 2 * Windings[I].HalfLen;
+    * (Windings[I].Z2 - Windings[I].Z1);
 end;
 
 function TMRIMagnet.Energy: Double;
@@ -704,10 +808,10 @@ begin
   for W := 0 to High(Windings) do begin
     HT := 0.5 * (Windings[W].R2 - Windings[W].R1);
     RM := 0.5 * (Windings[W].R2 + Windings[W].R1);
-    NPan := 4 * Ceil(Windings[W].HalfLen / HT);
-    HP := Windings[W].HalfLen / NPan;
+    NPan := 4 * Max(1, Ceil(0.5 * (Windings[W].Z2 - Windings[W].Z1) / HT));
+    HP := 0.5 * (Windings[W].Z2 - Windings[W].Z1) / NPan;
     for Pn := 0 to NPan - 1 do begin
-      ZM := -Windings[W].HalfLen + (2 * Pn + 1) * HP;
+      ZM := Windings[W].Z1 + (2 * Pn + 1) * HP;
       for I := 0 to NG - 1 do
         for J := 0 to NG - 1 do begin
           RR := RM + HT * GT[I];

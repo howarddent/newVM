@@ -20,11 +20,15 @@ unit umrimain;
      umrimodel.pas (its header has the method) and drawn in three
      dimensions by umriview.pas.
 
+     Three magnets (umrimodel.pas): a plain solenoid, the same with a
+     shield winding, and a multi-coil actively shielded magnet.
+
      Left: the choices and the figures. Right, two tabs: the picture,
      and the field strength against distance from the centre along the
      axis and across it, with the exact field as markers.
 
-     Every control is made in code. Command line: --shield,
+     Every control is made in code. Command line: --magnet=<0..2>
+     (solenoid, solenoid with shield winding, multi-coil; --shield is 1),
      --thick=<0..2> (winding 25, 50, 100 mm), --order=<0..3> (4, 6, 8,
      10), --level=<0|1> (0.5, 0.9 mT), --depth=<m>, --nofloor, --nocut,
      --snapshot=<prefix> (saves <prefix>_3d.png, _above.png, _side.png, _magnet.png
@@ -55,8 +59,8 @@ type
     FPages: TPageControl;
     FMemo: TMemo;
     FLegend: TPaintBox;
-    FShield, FFloor, FCut, FSection, FLines, FFigure, FSurf: TCheckBox;
-    FThick, FOrder, FLevel: TComboBox;
+    FFloor, FCut, FSection, FLines, FFigure, FSurf: TCheckBox;
+    FKind, FThick, FOrder, FLevel: TComboBox;
     FDepth: TFloatSpinEdit;
     FBusy: Boolean;
     function LevelValue: Double;
@@ -92,7 +96,7 @@ const
 procedure TForm1.FormCreate(Sender: TObject);
 var
   Left1: TPanel;
-  Y: Integer;
+  Y, K0: Integer;
   Tab: TTabSheet;
   Btn: TButton;
 
@@ -144,8 +148,11 @@ begin
   Left1.BevelOuter := bvNone;
 
   Y := 8;
-  FShield := AddCheck('Active shielding', 8, Application.HasOption('shield'), @Solve);
-  Inc(Y, 28);
+  K0 := Opt('magnet', 0, 2);
+  if Application.HasOption('shield') then K0 := 1;
+  FKind := AddCombo('Magnet', ['Solenoid, unshielded', 'Solenoid with shield winding',
+    'Multi-coil, actively shielded'], K0, @Solve);
+  FKind.Width := 300;
   FThick := AddCombo('Winding thickness', ['25 mm', '50 mm', '100 mm'],
     Opt('thick', 1, 2), @Solve);
   FOrder := AddCombo('Element order', ['4', '6', '8', '10'], Opt('order', 2, 3), @Solve);
@@ -247,9 +254,13 @@ begin
   Screen.Cursor := crHourGlass;
   try
     Old := FModel;
-    FModel := TMRIMagnet.Create(BoreDiameter, MagnetLength,
-      ThickValues[FThick.ItemIndex], CentreField, FShield.Checked, ShieldRatio,
-      OrderValues[FOrder.ItemIndex], 0);
+    FThick.Enabled := FKind.ItemIndex < 2;
+    if FKind.ItemIndex = 2 then
+      FModel := TMRIMagnet.MultiCoil(CentreField, OrderValues[FOrder.ItemIndex])
+    else
+      FModel := TMRIMagnet.Solenoid(BoreDiameter, MagnetLength,
+        ThickValues[FThick.ItemIndex], CentreField, FKind.ItemIndex = 1,
+        ShieldRatio, OrderValues[FOrder.ItemIndex]);
     ViewChange(nil);
     FView.SetModel(FModel, LevelValue);
     Old.Free;
@@ -350,8 +361,8 @@ end;
 
 procedure TForm1.ShowFigures;
 const
-  PR: array[0..5] of Double = (0.15, 0, 1.0, 0, 3.0, 4.0);
-  PZ: array[0..5] of Double = (0.5, 1.5, 0, 4.0, 0, 4.0);
+  PR: array[0..5] of Double = (0.15, 0, 1.6, 0, 3.0, 4.0);
+  PZ: array[0..5] of Double = (0.2, 1.5, 0, 4.0, 0, 4.0);
   Levels: array[0..4] of Double = (0.5e-3, 0.9e-3, 3e-3, 30e-3, 200e-3);
 var
   L: TStrings;
@@ -370,22 +381,26 @@ begin
   L.BeginUpdate;
   try
     L.Clear;
-    HalfLen := FModel.Windings[0].HalfLen;
+    HalfLen := FModel.CryoHalfLen;
     Lev := LevelValue;
     Dp := FDepth.Value;
-    L.Add('MAGNET');
-    L.Add(Format('  bore %.2f m, length %.2f m, centre field %.1f T',
-      [BoreDiameter, MagnetLength, FModel.B0]));
-    for W := 0 to High(FModel.Windings) do begin
-      if W = 0 then S := 'main winding  ' else S := 'shield winding';
-      L.Add(Format('  %s r %.3f to %.3f m: %.3f MA-turns, %.1f A/mm2', [S,
-        FModel.Windings[W].R1, FModel.Windings[W].R2,
-        FModel.AmpereTurns(W) * 1e-6, FModel.Windings[W].J * 1e-6]));
-    end;
-    if FModel.Shielded then
-      L.Add('  dipole moment cancelled by the shield winding')
-    else
-      L.Add(Format('  dipole moment %.3f MA m2 (unshielded)', [FModel.Moment * 1e-6]));
+    L.Add('MAGNET: ' + FModel.Description);
+    L.Add(Format('  patient bore %.2f m, cryostat %.2f m long, centre field %.1f T',
+      [2 * FModel.BoreRadius, 2 * HalfLen, FModel.B0]));
+    L.Add('  coils       r (m)            z (m)          MA-turns  A/mm2');
+    for W := 0 to High(FModel.Windings) do
+      if FModel.Windings[W].Z2 > 0 then begin
+        if FModel.Windings[W].Z1 >= 0 then S := '+-' else S := '  ';
+        L.Add(Format('    %s  %.3f to %.3f   %6.3f to %.3f   %7.3f  %7.1f', [S,
+          FModel.Windings[W].R1, FModel.Windings[W].R2, FModel.Windings[W].Z1,
+          FModel.Windings[W].Z2, FModel.AmpereTurns(W) * 1e-6,
+          FModel.Windings[W].J * 1e-6]));
+      end;
+    if Length(FModel.Windings) > 2 then
+      L.Add('    (+-: and its mirror image below the mid plane)');
+    L.Add(Format('  dipole moment %.4f MA m2', [FModel.Moment * 1e-6]));
+    L.Add(Format('  field uniform to %.1f ppm over a 40 cm sphere (exact field %.1f)',
+      [FModel.Uniformity(0.4), FModel.Uniformity(0.4, True)]));
     L.Add(Format('  largest field %.3f T at r %.3f, z %.3f m; stored energy %.2f MJ',
       [FModel.PeakB, FModel.PeakR, FModel.PeakZ, FModel.Energy * 1e-6]));
     L.Add('');
@@ -412,7 +427,7 @@ begin
     EA := FModel.Reach(Lev, 0, True);
     ERd := FModel.Reach(Lev, 0.5 * Pi, True);
     L.Add('  distance from the magnet''s centre at which the field falls to it:');
-    L.Add(Format('    along the axis        %6.2f m  (exact %.2f; %.2f m beyond the winding''s end)',
+    L.Add(Format('    along the axis        %6.2f m  (exact %.2f; %.2f m beyond the cryostat''s end)',
       [DA, EA, DA - HalfLen]));
     L.Add(Format('    across the axis       %6.2f m  (exact %.2f), all round the axis',
       [DR, ERd]));
@@ -437,6 +452,7 @@ begin
     L.Add('');
     L.Add('FIELD AT SOME PLACES (mT)');
     RC := FModel.BMag(0, HalfLen);
+    L.Add(Format('  at the centre %.4f T', [FModel.BMag(0, 0)]));
     L.Add(Format('  bore entrance, on the axis %10.1f', [RC * 1e3]));
     for I := 1 to 6 do
       L.Add(Format('  %d m from the centre: on the axis %9.3f, abreast %9.3f',
