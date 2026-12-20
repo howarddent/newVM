@@ -4393,6 +4393,18 @@ packages. Compiled binaries and each demo's own `lib/` output are
       none) fits Kent and East Sussex together, so Kent draws smaller. A
       choice of areas still fits only its districts. Ticking or unticking
       the layer resets the view.
+  - **A memo a tab** (2026-12-20; the memo under the map is gone, and
+    "the memo" in the notes above now means these). `ShowInfo` fills seven
+    memos created in code (`FTabMemo`), on tabs between Map and Sources:
+    Selected area; Areas and districts (totals, by area, centres, by
+    district, towns, the physical map's section); NHS funding; Admissions
+    (with the road corridors); Drive times; Hospital sites (the pair
+    sections, WHH against K&C, East Kent's A&Es, best single site,
+    population quadrants); Ambulance (with the variation section).
+    `DriveSummary` no longer calls the site and ambulance sections.
+    `FInfo` holds all the text for `--snapshot`, which prints it as
+    before. A click on the map puts the LSOA's name, population, IMD
+    decile and admissions in the status line.
   - **NHS funding need** (2026-12-20, memo section `FundingSummary`, after
     the district table; a 26th Sources entry). NHS England's 2025/26
     allocation spreadsheet J, summed over the ICB's 183 practices by the

@@ -123,7 +123,6 @@ type
     lblDomain: TLabel;
     lblStatus: TLabel;
     lblTitle: TLabel;
-    memInfo: TMemo;
     memSources: TMemo;
     pbLegend: TPaintBox;
     pcMain: TPageControl;
@@ -145,6 +144,7 @@ type
     procedure cgAreasItemClick(Sender: TObject; Index: integer);
     procedure cgLayersItemClick(Sender: TObject; Index: integer);
     procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
     procedure FormShow(Sender: TObject);
     procedure pbLegendPaint(Sender: TObject);
     procedure rgColourClick(Sender: TObject);
@@ -156,6 +156,8 @@ type
     FMedA1, FMedA2: Double;               // their bearings, degrees clockwise from north
     FMedQ: array[0..3] of Double;         // their quadrants' shares: NW, NE, SW, SE
     FSnapshot: string;
+    FInfo: TStringList;                       // every tab's text, for --snapshot
+    FTabMemo: array[0..6] of TMemo;
     FShown: Boolean;
     FDepDomain, FCvdMeasure, FDriveDomain, FDriveScenario, FBoxMode: Integer;
     FAreas: TAreaSet;
@@ -256,11 +258,40 @@ end;
 
 { TForm1 }
 
+procedure TForm1.FormDestroy(Sender: TObject);
+begin
+  FreeAndNil(FInfo);
+end;
+
 procedure TForm1.FormCreate(Sender: TObject);
+const
+  TabTitle: array[0..6] of string = ('Selected area', 'Areas and districts', 'NHS funding',
+    'Admissions', 'Drive times', 'Hospital sites', 'Ambulance');
 var
+  ts: TTabSheet;
+  k: Integer;
   d: Integer;
   lab: string;
 begin
+  // a memo a tab for the figures, between the map and the sources
+  FInfo := TStringList.Create;
+  OnDestroy := @FormDestroy;
+  for k := 0 to High(FTabMemo) do begin
+    ts := pcMain.AddTabSheet;
+    ts.Caption := TabTitle[k];
+    FTabMemo[k] := TMemo.Create(Self);
+    with FTabMemo[k] do begin
+      Parent := ts;
+      Align := alClient;
+      BorderSpacing.Around := 6;
+      ReadOnly := True;
+      ScrollBars := ssBoth;
+      WordWrap := False;
+      Font.Name := 'Monospace';
+      Font.Height := -12;
+    end;
+  end;
+  tabSources.PageIndex := pcMain.PageCount - 1;
   FMap := TKentMapView.Create(Self);
   FMap.Parent := pnlMap;
   FMap.Align := alClient;
@@ -732,7 +763,7 @@ end;
 
 procedure TForm1.ShowInfo;
 var
-  L: TStringList;
+  L, Sel, LFund, LCvd, LDrive, LSites, LAmb: TStringList;
   i, d, t, dom: Integer;
   la, lo, dist, km, dE, dN: Double;
   Pop, Low: array of Int64;
@@ -742,63 +773,78 @@ var
   tp: Int64;
   tl: Double;
   nl: Integer;
+
+  procedure Put(k: Integer; S: TStrings);
+  begin
+    FTabMemo[k].Lines.Text := S.Text;
+    FTabMemo[k].SelStart := 0;
+    FInfo.AddStrings(S);
+    FInfo.Add('');
+  end;
+
 begin
   dom := FDepDomain;
   L := TStringList.Create;
+  Sel := TStringList.Create;
+  LFund := TStringList.Create;
+  LCvd := TStringList.Create;
+  LDrive := TStringList.Create;
+  LSites := TStringList.Create;
+  LAmb := TStringList.Create;
   try
     if rgColour.ItemIndex = ciPhysical then AddPhysical(L);
-    if cgLayers.Checked[liQuarters] then QuartersSummary(L);
+    if cgLayers.Checked[liQuarters] then QuartersSummary(LSites);
     i := FMap.Selected;
     if i >= 0 then begin
-      L.Add('SELECTED AREA: ' + LsoaName[i] + '  (' + LsoaCode[i] + ')');
-      L.Add('  district           ' + DistrictName[LsoaDistrict[i]]);
+      Sel.Add('SELECTED AREA: ' + LsoaName[i] + '  (' + LsoaCode[i] + ')');
+      Sel.Add('  district           ' + DistrictName[LsoaDistrict[i]]);
       if LsoaBUA[i] <> '' then
-        L.Add('  built-up area      ' + LsoaBUA[i]);
-      L.Add(Format('  population         %s (%s)', [Thousands(LsoaPop[i]), PopulationYear]));
-      L.Add(Format('  land area          %.3f km2', [LsoaLandKm2[i]]));
-      L.Add(Format('  height             %.0f m at its label point (OS Terrain 50)',
+        Sel.Add('  built-up area      ' + LsoaBUA[i]);
+      Sel.Add(Format('  population         %s (%s)', [Thousands(LsoaPop[i]), PopulationYear]));
+      Sel.Add(Format('  land area          %.3f km2', [LsoaLandKm2[i]]));
+      Sel.Add(Format('  height             %.0f m at its label point (OS Terrain 50)',
         [ReliefHeight(LsoaLabelE[i], LsoaLabelN[i])]));
-      L.Add(Format('  density            %s people per km2', [Thousands(LsoaDensity(i))]));
-      L.Add('  Indices of Deprivation 2025      score    rank of 33,755   decile');
+      Sel.Add(Format('  density            %s people per km2', [Thousands(LsoaDensity(i))]));
+      Sel.Add('  Indices of Deprivation 2025      score    rank of 33,755   decile');
       for d := 0 to DomainCount - 1 do
-        L.Add(Format('    %-32s %7.3f  %8s        %2d%s',
+        Sel.Add(Format('    %-32s %7.3f  %8s        %2d%s',
           [DomainName[d], LsoaScoreOf(i, d), Thousands(LsoaRankOf(i, d)), LsoaDecileOf(i, d),
            IfThen(LsoaDecileOf(i, d) = 1, '  most deprived 10 %',
              IfThen(LsoaDecileOf(i, d) = 10, '  least deprived 10 %', ''))]));
-      L.Add(Format('  Expected %s admissions: %.1f a year (%.2f per km2);',
+      Sel.Add(Format('  Expected %s admissions: %.1f a year (%.2f per km2);',
         [CvdEventText, LsoaCvdEvents(i), LsoaCvdDensity(i)]));
-      L.Add(Format('    from age and sex alone %.1f, so a risk-factor ratio of %.2f (England 1)',
+      Sel.Add(Format('    from age and sex alone %.1f, so a risk-factor ratio of %.2f (England 1)',
         [LsoaCvdAgeOnly(i), LsoaCvdRatio(i)]));
-      L.Add('    estimated risk factor            % of 18+    effect on admissions');
+      Sel.Add('    estimated risk factor            % of 18+    effect on admissions');
       for d := 0 to CvdComponentCount - 1 do
         if d < CvdPrevCount then
-          L.Add(Format('      %-28s %7.1f      %7s %%',
+          Sel.Add(Format('      %-28s %7.1f      %7s %%',
             [CvdComponentName[d], LsoaCvdPrevalence(i, d), Signed(100 * (LsoaCvdEffect(i, d) - 1))]))
         else
-          L.Add(Format('      %-28s %7s      %7s %%',
+          Sel.Add(Format('      %-28s %7s      %7s %%',
             [CvdComponentName[d], '', Signed(100 * (LsoaCvdEffect(i, d) - 1))]));
-      L.Add(Format('    (smoking and obesity from surveys; the rest diagnosed prevalence - %.0f %% of residents''',
+      Sel.Add(Format('    (smoking and obesity from surveys; the rest diagnosed prevalence - %.0f %% of residents''',
         [100 * CvdPracticeCoverage[i]]));
-      L.Add('    GP patients are at practices with QOF data.');
-      L.Add(Format('    South Asian %.1f %%, Black %.1f %% of residents, Census 2021. MSOA: %s.)',
+      Sel.Add('    GP patients are at practices with QOF data.');
+      Sel.Add(Format('    South Asian %.1f %%, Black %.1f %% of residents, Census 2021. MSOA: %s.)',
         [100 * LsoaSouthAsian[i], 100 * LsoaBlack[i], MsoaName[LsoaMsoa[i]]]));
       if MsoaObservedSAR[LsoaMsoa[i]] > 0 then
-        L.Add(Format('    MSOA ratio: model %.2f, observed %.2f (OHID, MI and stroke admissions 2016/17-20/21; MI + stroke model)',
+        Sel.Add(Format('    MSOA ratio: model %.2f, observed %.2f (OHID, MI and stroke admissions 2016/17-20/21; MI + stroke model)',
           [MsoaModelSAR(LsoaMsoa[i]), MsoaObservedSAR[LsoaMsoa[i]]]));
       if AmbulanceOn then
-        L.Add(Format('  %-41s free-flow car   morning peak   blue light',
+        Sel.Add(Format('  %-41s free-flow car   morning peak   blue light',
           [Format('999 call to door, min (%.1f + drive)', [AmbulanceMinutes])]))
       else
-        L.Add('  Drive time (modelled), minutes            free-flow car   morning peak   blue light');
+        Sel.Add('  Drive time (modelled), minutes            free-flow car   morning peak   blue light');
       for d := 0 to HospitalCount - 1 do
-        L.Add(Format('    %-38s %12.1f %14.1f %12.1f', [Copy(HospitalName[d], 1, 38),
+        Sel.Add(Format('    %-38s %12.1f %14.1f %12.1f', [Copy(HospitalName[d], 1, 38),
           LsoaDriveMinutes(i, d, 0), LsoaDriveMinutes(i, d, 1), LsoaDriveMinutes(i, d, 2)]));
       d := DriveBestDomain;
-      L.Add(Format('    %-38s %12.1f %14.1f %12.1f', ['best single site, ' + CvdEventKindShort[CvdEventKind] + ' (each scenario''s)',
+      Sel.Add(Format('    %-38s %12.1f %14.1f %12.1f', ['best single site, ' + CvdEventKindShort[CvdEventKind] + ' (each scenario''s)',
         LsoaDriveMinutes(i, d, 0), LsoaDriveMinutes(i, d, 1), LsoaDriveMinutes(i, d, 2)]));
-      L.Add('');
+      Sel.Add('');
     end else
-      L.Add('Click an area on the map for its population, deprivation, expected ' + CvdEventText + ' admissions and drive times.' + LineEnding);
+      Sel.Add('Click an area on the map for its population, deprivation, expected ' + CvdEventText + ' admissions and drive times.' + LineEnding);
 
     tp := 0; tl := 0; nl := 0;
     for i := 0 to LsoaCount - 1 do
@@ -864,12 +910,24 @@ begin
          ScoreSum[d] / Pop[d], 100 * Low[d] / Pop[d]]));
     L.Add('  * population-weighted mean of the LSOA scores; deciles 1-2 = the most deprived');
     L.Add('    20 % of LSOAs in England.');
-    L.Add('');
-    FundingSummary(L);
-    L.Add('');
-    CvdSummary(L);
-    L.Add('');
-    DriveSummary(L);
+    FundingSummary(LFund);
+    CvdSummary(LCvd);
+    DriveSummary(LDrive);
+    if FDriveDomain = DriveQeqmKchDomain then begin
+      PairSummary(LSites, DriveHospQEQM, DriveHospKCH);
+      LSites.Add('');
+    end else if FDriveDomain = DriveWhhQeqmDomain then begin
+      PairSummary(LSites, DriveHospWHH, DriveHospQEQM);
+      LSites.Add('');
+    end;
+    WhhKchSummary(LSites);
+    LSites.Add('');
+    EastKentSitesSummary(LSites);
+    LSites.Add('');
+    BestSiteSummary(LSites);
+    AmbulanceSummary(LAmb);
+    LAmb.Add('');
+    VariationSummary(LAmb);
     L.Add('');
     L.Add(Format('TOWNS (ONS built-up areas over %s, %s population)', [Thousands(TownMinPopulation), PopulationYear]));
     for t := 0 to TownCount - 1 do begin
@@ -885,8 +943,26 @@ begin
       if FInc[i] then
         L.Add(Format('  %-24s %9s  %s', [Copy(SmallTownName[t], 1, 24), Thousands(SmallTownPop[t]), AreaName[LsoaArea(i)]]));
     end;
-    memInfo.Lines.Text := L.Text;
+    FInfo.Clear;
+    Put(0, Sel);
+    Put(1, L);
+    Put(2, LFund);
+    Put(3, LCvd);
+    Put(4, LDrive);
+    Put(5, LSites);
+    Put(6, LAmb);
+    i := FMap.Selected;
+    if i >= 0 then
+      lblStatus.Caption := Format('%s, %s: population %s, IMD decile %d, %.1f %s admissions a year - see the Selected area tab',
+        [LsoaName[i], DistrictName[LsoaDistrict[i]], Thousands(LsoaPop[i]), LsoaDecileOf(i, 0),
+         LsoaCvdEvents(i), CvdEventText]);
   finally
+    LAmb.Free;
+    LSites.Free;
+    LDrive.Free;
+    LCvd.Free;
+    LFund.Free;
+    Sel.Free;
     L.Free;
   end;
 end;
@@ -1307,23 +1383,6 @@ begin
     if FDistInc[d] and (DEv[d] > 0) then
       L.Add(Format('    %-23s %6.0f admissions/yr   %5.1f min to %s',
         [DistrictName[d], DEv[d], DT[d] / DEv[d], DriveDomainShort(FDriveDomain)]));
-  L.Add('');
-  if FDriveDomain = DriveQeqmKchDomain then begin
-    PairSummary(L, DriveHospQEQM, DriveHospKCH);
-    L.Add('');
-  end else if FDriveDomain = DriveWhhQeqmDomain then begin
-    PairSummary(L, DriveHospWHH, DriveHospQEQM);
-    L.Add('');
-  end;
-  WhhKchSummary(L);
-  L.Add('');
-  EastKentSitesSummary(L);
-  L.Add('');
-  AmbulanceSummary(L);
-  L.Add('');
-  VariationSummary(L);
-  L.Add('');
-  BestSiteSummary(L);
 end;
 
 function WeightedQuantile(const T: array of Double; const Use: array of Boolean; P: Double): Double; forward;
@@ -2441,10 +2500,10 @@ procedure TForm1.RunSnapshot(Data: PtrInt);
     on: Boolean;
   begin
     on := False;
-    for k := 0 to memInfo.Lines.Count - 1 do begin
-      if (Pos(' AGAINST ', memInfo.Lines[k]) > 0) and (Pos(' - ', memInfo.Lines[k]) > 0) then on := True;
-      if on and (memInfo.Lines[k] = '') then Break;
-      if on then WriteLn(memInfo.Lines[k]);
+    for k := 0 to FInfo.Count - 1 do begin
+      if (Pos(' AGAINST ', FInfo[k]) > 0) and (Pos(' - ', FInfo[k]) > 0) then on := True;
+      if on and (FInfo[k] = '') then Break;
+      if on then WriteLn(FInfo[k]);
     end;
   end;
 
@@ -2488,16 +2547,16 @@ begin
   cgLayers.Checked[liMedians] := ok; ApplyLayers;
   cgLayers.Checked[liQuarters] := True; ApplyLayers; ShowInfo; Save('quarters');
   ok := False;                                   // its memo section
-  for i := 0 to memInfo.Lines.Count - 1 do begin
-    if Pos('POPULATION QUADRANTS', memInfo.Lines[i]) = 1 then ok := True;
-    if ok and (memInfo.Lines[i] = '') then Break;
-    if ok then WriteLn(memInfo.Lines[i]);
+  for i := 0 to FInfo.Count - 1 do begin
+    if Pos('POPULATION QUADRANTS', FInfo[i]) = 1 then ok := True;
+    if ok and (FInfo[i] = '') then Break;
+    if ok then WriteLn(FInfo[i]);
   end;
   cgLayers.Checked[liQuarters] := False; ApplyLayers; ShowInfo;
   rgColour.ItemIndex := ciPhysical; rgColourClick(nil); Save('physical');
   cgLayers.Checked[liSmallTowns] := False; ApplyLayers; Save('physical_large_towns');
   cgLayers.Checked[liSmallTowns] := True; ApplyLayers;
-  for i := 0 to Min(16, memInfo.Lines.Count - 1) do WriteLn(memInfo.Lines[i]);   // its memo section
+  for i := 0 to Min(16, FInfo.Count - 1) do WriteLn(FInfo[i]);   // its memo section
   with GetFormImage do
     try
       SaveToFile(FSnapshot + '_physical_window.bmp');
@@ -2520,7 +2579,7 @@ begin
     finally
       Free;
     end;
-  WriteLn(memInfo.Lines.Text);
+  WriteLn(FInfo.Text);
   Application.Terminate;
 end;
 
