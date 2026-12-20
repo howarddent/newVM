@@ -1,0 +1,35 @@
+== free-flow
+  population     current (QEQM)  mean  13.5  >30   1.7%  >45   0.0%  >60   0.0%  max  35.1
+  population     K&C instead     mean  14.0  >30   6.2%  >45   0.0%  >60   0.0%  max  35.5
+  population     both            mean  12.1  >30   1.1%  >45   0.0%  >60   0.0%  max  35.1
+  MI+stroke adm  current (QEQM)  mean  14.3  >30   2.0%  >45   0.0%  >60   0.0%  max  35.1
+  MI+stroke adm  K&C instead     mean  15.3  >30   7.7%  >45   0.0%  >60   0.0%  max  35.5
+  MI+stroke adm  both            mean  13.0  >30   1.5%  >45   0.0%  >60   0.0%  max  35.1
+  pop worse 190226 (mean +19.5), better 256930 (mean -10.9)
+  district                      pop     cur     K&C    diff >45 c/k
+  Canterbury                 162100    25.1    11.8   -13.3   0.0/ 0.0
+  Dover                      119768    24.8    24.1    -0.7   0.0/ 0.0
+  Swale                      158379    22.8    21.1    -1.7   0.0/ 0.0
+  Thanet                     142691     6.1    30.0   +23.8   0.0/ 0.0
+== peak
+  population     current (QEQM)  mean  17.3  >30  15.2%  >45   0.0%  >60   0.0%  max  42.5
+  population     K&C instead     mean  17.9  >30  14.6%  >45   0.5%  >60   0.0%  max  48.0
+  population     both            mean  15.5  >30   6.6%  >45   0.0%  >60   0.0%  max  42.5
+  MI+stroke adm  current (QEQM)  mean  18.2  >30  16.8%  >45   0.0%  >60   0.0%  max  42.5
+  MI+stroke adm  K&C instead     mean  19.5  >30  18.4%  >45   0.7%  >60   0.0%  max  48.0
+  MI+stroke adm  both            mean  16.6  >30   8.5%  >45   0.0%  >60   0.0%  max  42.5
+  pop worse 188629 (mean +24.8), better 257732 (mean -13.4)
+== blue light
+  population     current (QEQM)  mean  11.1  >30   0.0%  >45   0.0%  >60   0.0%  max  28.8
+  population     K&C instead     mean  11.4  >30   0.0%  >45   0.0%  >60   0.0%  max  28.8
+  population     both            mean   9.9  >30   0.0%  >45   0.0%  >60   0.0%  max  28.8
+  MI+stroke adm  current (QEQM)  mean  11.7  >30   0.0%  >45   0.0%  >60   0.0%  max  28.8
+  MI+stroke adm  K&C instead     mean  12.5  >30   0.0%  >45   0.0%  >60   0.0%  max  28.8
+  MI+stroke adm  both            mean  10.6  >30   0.0%  >45   0.0%  >60   0.0%  max  28.8
+  pop worse 190226 (mean +15.6), better 265484 (mean -8.8)
+  district                      pop     cur     K&C    diff >45 c/k
+  Canterbury                 162100    20.2     9.5   -10.7   0.0/ 0.0
+  Dover                      119768    20.5    19.5    -0.9   0.0/ 0.0
+  Folkestone and Hythe       112411    14.9    14.9    -0.1   0.0/ 0.0
+  Swale                      158379    18.6    17.2    -1.4   0.0/ 0.0
+  Thanet                     142691     5.0    24.0   +19.1   0.0/ 0.0

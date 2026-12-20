@@ -1,0 +1,28 @@
+New site: St Nicholas at Wade
+
+Bus and walk, 20261124, departures 07:00-10:00 every 5 min; LSOA figure = median journey (min).
+Means cap a median at 180 min.
+
+  population     QEQM (today)   mean  76.1  >30  85.5%  >45  69.8%  >60  53.4%  >90  35.9%  >180  2.9%
+  population     site instead   mean  73.1  >30  86.7%  >45  72.3%  >60  53.3%  >90  31.5%  >180  2.6%
+  population     K&C instead    mean  71.1  >30  85.8%  >45  72.0%  >60  53.7%  >90  26.4%  >180  2.7%
+  population     QEQM + K&C     mean  66.1  >30  83.5%  >45  66.6%  >60  46.9%  >90  20.9%  >180  2.5%
+
+  MI+stroke adm  QEQM (today)   mean  81.4  >30  88.4%  >45  74.0%  >60  57.8%  >90  41.2%  >180  3.7%
+  MI+stroke adm  site instead   mean  78.5  >30  89.3%  >45  77.0%  >60  59.0%  >90  36.9%  >180  3.3%
+  MI+stroke adm  K&C instead    mean  76.8  >30  89.4%  >45  78.1%  >60  60.4%  >90  31.5%  >180  3.3%
+  MI+stroke adm  QEQM + K&C     mean  70.9  >30  87.0%  >45  71.8%  >60  52.1%  >90  25.0%  >180  3.2%
+
+site   vs today: worse  133629 people (mean +27.7 min), better  378635 (mean -25.0 min)
+K&C    vs today: worse  149368 people (mean +63.9 min), better  400081 (mean -48.1 min)
+
+district                    pop   today    site     K&C   site-d    K&C-d    >60 min t/S/K
+Ashford                  140936    75.9    75.7    75.4     -0.1     -0.5     49/  49/  49%
+Canterbury               162100   104.6    72.5    54.0    -32.1    -50.6    100/  58/  43%
+Dover                    119768   140.5   121.8    89.2    -18.7    -51.3    100/ 100/  81%
+Folkestone and Hythe     112411   118.4   109.0    86.8     -9.3    -31.6    100/ 100/  93%
+Swale                    158379   120.3   118.5   112.9     -1.8     -7.4    100/ 100/  98%
+Thanet                   142691    38.9    60.1   104.8    +21.2    +65.9      8/  54/ 100%
+Thanet QEQM (today)   longest LSOA median 97 min; people over 45 min 38431, over 60 min 10745
+Thanet site instead   longest LSOA median 122 min; people over 45 min 97955, over 60 min 77198
+Thanet K&C instead    longest LSOA median 152 min; people over 45 min 142691, over 60 min 142691
