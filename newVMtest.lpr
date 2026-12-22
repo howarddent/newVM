@@ -17,7 +17,9 @@ program newVMtest;
      FPCUnit console test runner for the newVM* matrix/vector library.
 
      The actual test cases live in newVMTests.pas (one TTestCase per
-     TVMobj/TVMobjS/TVMobjZ/TVMobjC type, registered there via RegisterTest).
+     TVMobj/TVMobjS/TVMobjZ/TVMobjC type, registered there via RegisterTest),
+     newVMvmlTests.pas (newVMvml.pas) and newVMlapackTests.pas
+     (newVMlapack.pas), each of which registers its own test case.
      This program just runs everything in GetTestRegistry through a plain-text
      results writer and sets the process exit code to non-zero on any
      failure or error, so it can be used as a real pass/fail gate rather than
@@ -34,7 +36,7 @@ uses
   cthreads,
   {$ENDIF}
   Classes, SysUtils, fpcunit, testregistry, fpcunitreport, plaintestreport,
-  newVMTests, cblas;
+  newVMTests, newVMvmlTests, newVMlapackTests, cblas;
 
 var
   ResultsWriter: TCustomResultsWriter;

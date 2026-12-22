@@ -12,7 +12,11 @@ does not distinguish matrix and vector types: a vector is just an (N,1) or
 real/complex × double/single precision (see Architecture below), plus
 `newVMData.pas` and `newVMstats.pas` (a data table of continuous and
 categorical columns, and statistical models over it - LM, GLM, GAM,
-loess), `newVMode.pas` (ODE integration), and five
+loess), `newVMode.pas` (ODE integration), `newVMvml.pas` (elementwise
+maths: inverse trig, hyperbolics, erf, gamma, rounding, ...) and
+`newVMlapack.pas` (SVD, Cholesky, QR, least squares, symmetric and general
+eigenproblems, Schur, band/tridiagonal/triangular solves) over all four
+types, and five
 further non-duplicated companion units: `newVMI.pas`, providing an integer
 array/matrix type for index operations (pivot vectors, index lists) on the
 other four; `newPolymath.pas`, a polynomial type with a least-squares
@@ -28,7 +32,8 @@ place of OpenBLAS where those are what a machine actually has — see the
 `newVMConfig.inc` section for how that's detected and what it changes.
 
 There is no README and no CI, but there is a real automated test suite:
-`newVMTests.pas` (FPCUnit `TTestCase`s, one per `TVMobj*` type) plus
+`newVMTests.pas` (FPCUnit `TTestCase`s, one per `TVMobj*` type), with
+`newVMvmlTests.pas` and `newVMlapackTests.pas` for those two units, plus
 `newVMtest.lpr`, which now builds as a plain-text FPCUnit console runner
 rather than an eyeballed demo — see the `newVMTests.pas and newVMtest.lpr`
 section below.
@@ -151,8 +156,9 @@ message, not exceptions — they only fire because the `.lpi` enables
 unit-local `const s = 'Routine Name : '` prefix on the message) rather than
 introducing exception-based validation.
 
-`DataPtr` (on `TVMobj`/`TVMobjS`, and since 2026-10-15 on `TVMobjZ`,
-returning `PComplex16`) and the equivalent raw-pointer access on
+`DataPtr` (on `TVMobj`/`TVMobjS`, since 2026-10-15 on `TVMobjZ`,
+returning `PComplex16`, and since 2026-12-22 on `TVMobjC`, returning
+`PComplex8`) and the equivalent raw-pointer access on
 the other records exist specifically so sibling units can hand a raw buffer
 pointer straight into an MKL call without needing friend/private access —
 this is the established pattern for cross-unit interop; use it rather than
@@ -1461,6 +1467,121 @@ vector (in an objfpc unit pass it with `@`).
   timings (in `out/`, and in the notes below) predate the correction
   and were not re-run. At the demos' own tolerances little changes:
   KdV's default run 3.8e-5 against 3.9e-5, same 362 steps.
+
+### `newVMvml.pas` (elementwise maths beyond the type units' own)
+
+Added 2026-12-22. One unit holding the elementwise functions MKL's
+vector-maths library has and the four type units did not: the type units
+keep `Sin`/`Cos`/`Tan`/`Sinh`/`Sqr`/`Sqrt`/`Reciprocal`/`Exp`/`Ln`, and
+everything else is here. A program adds `newVMvml` to its `uses` to get
+them. All are `overload`, so `Math`'s and `System`'s scalar functions of
+the same name stay reachable.
+
+- **All four types**: `ArcSin ArcCos ArcTan Cosh Tanh ArcSinh ArcCosh
+  ArcTanh Log10`, `Power(A,B)` (elementwise exponent), `Power(A,k)`
+  (one exponent; a `TComplex16`/`TComplex8` for the complex types), `Abs`.
+- **Real only** (`TVMobj`, `TVMobjS`; VML has no complex form): `Log2
+  Log1p Expm1 Exp2 Exp10 Cbrt InvSqrt InvCbrt Pow2o3 Pow3o2`, `Erf Erfc
+  ErfInv ErfcInv CdfNorm CdfNormInv LGamma TGamma ExpInt1`, `Floor Ceil
+  Trunc Round NearbyInt Rint Frac Modf`, `CosPi SinPi TanPi CosD SinD
+  TanD SinCos`, `ArcTan2 Hypot FMod Remainder FMax FMin CopySign FDim
+  LinearFrac`.
+- **Complex only**: `Arg`, `Conj`, `MulByConj`, and `CIS` (real in,
+  complex out). `Abs` and `Arg` of a complex object return the matching
+  **real** type.
+- **Names** follow Pascal's `Math` unit where it has the function
+  (`ArcSin` not `Asin`, `Power` not `Pow`); the rest keep VML's.
+  `Round` is halves away from zero (VML's `Round`), unlike
+  `System.Round`; `Rint`/`NearbyInt` are halves to even.
+- **No domain checks**, as with `Reciprocal`.
+- **Bindings live in the unit, not in `OneAPI.pas`** (142 `vd*/vs*/vz*/vc*`
+  entry points). On Unix they are link-time externals; on Windows they
+  are procedural variables loaded at unit start through `OneAPI.MKLProc`,
+  which moved to `OneAPI`'s interface for this. Kept out of
+  `LoadMKLFunctions` so that a program not using this unit cannot fail at
+  start-up on a symbol an older MKL lacks. In `{$mode delphi}` the loader
+  must write `@vdAsin := MKLProc('vdAsin')`: `Pointer(vdAsin) := ...`,
+  the form `OneAPI.pas` uses, is read there as a call and does not compile.
+- **Fallback** (`USE_VML` undefined: no MKL, or `PUREPASCAL`): plain loops
+  over scalar functions, the single types computing in double. Erf/Erfc
+  by series below |x| = 2 and continued fraction above; the inverses by
+  Halley's method; LGamma/TGamma by Lanczos (g = 7); ExpInt1 by series up
+  to 1 and continued fraction above. About 1e-13 relative against VML.
+  Accelerate's vForce is not used.
+- **Tests**: `newVMvmlTests.pas`, `TVMvmlTests`, 61 tests, one per
+  function, every type it exists for, against mpmath values at 40
+  digits. Pass with VML and with `PUREPASCAL` forced.
+- `TVMobjCL`/`TVMobjMTL` have none of these.
+
+### `newVMlapack.pas` (dense linear algebra beyond LinearSolve/Invert/Det/EigDecompose)
+
+Added 2026-12-22. LAPACK routines for all four types, by overload on the
+argument type (no `S`/`Z`/`C` suffixes, unlike `MatMultZ` etc.). Where
+LAPACK names the real and complex cases differently, so does this unit.
+Arguments are never modified. Real-valued results (singular values,
+Hermitian eigenvalues, norms) come back in the matching real type, vectors
+as n x 1 columns. Factorisations and solves **return LAPACK's `info`**
+and do not assert on it; shape errors assert.
+
+| Routine | LAPACK | Notes |
+|---|---|---|
+| `SVD(A, U, S, VT, Full=False)`, `SingularValues` | `?gesdd` | thin by default; S descending; VT is V^H |
+| `Pinv(A, RCond=-1)`, `Rank(A, Tol=-1)`, `Cond` | via the SVD | `RCond` is relative, `Tol` absolute |
+| `Cholesky(A, L)`, `CholeskySolve` | `?potrf`, `?potrs` | lower L; reads A's lower triangle |
+| `SymSolve` / `HermSolve` | `?sysv` / `?hesv` | indefinite; lower triangle |
+| `TridiagSolve(DL, D, DU, B, X)` | `?gtsv` | vectors of either orientation |
+| `BandSolve(A, B, KL, KU, X)` | `?gbsv` | A is an ordinary n x n matrix; the band is packed inside |
+| `TriSolve(T, B, Upper, X, Trans, UnitDiag)` | `?trtrs` | |
+| `LeastSquares`, `LeastSquaresSVD` | `?gels`, `?gelsd` | the second tolerates rank deficiency |
+| `QR(A, Q, R)`, `QRPivot(A, Q, R, P)` | `?geqrf`+`?orgqr`/`?ungqr`, `?geqp3` | thin; P is a 0-based `TVMobjI` |
+| `EigSym`/`EigHerm`, `EigValsSym`/`EigValsHerm` | `?syevd`/`?heevd` | W ascending |
+| `EigSymGen`/`EigHermGen` | `?sygvd`/`?hegvd` | A x = lambda B x |
+| `Eig(A, W, V)` | `zgeev`/`cgeev` | **complex types only**; real matrices keep `EigDecompose`/`EigDecomposeS` |
+| `EigGen(A, B, Alpha, Beta, V)` | `?ggev` | outputs are the complex type of A's precision |
+| `Schur(A, T, Z)`, `Hessenberg(A, H, Q)` | `?gees`, `?gehrd`+`?orghr`/`?unghr` | real types get the real (quasi-triangular) Schur form |
+| `RCond`, `Norm1`, `NormInf`, `NormFro`, `NormMax` | `?gecon`, `?lange` | |
+
+- **Bindings** (86) are declared in the unit under `lpk_*` names with
+  `external name 'LAPACKE_...'`, so they cannot clash with `OneAPI.pas`'s
+  `lapacke_*`. Unix + MKL: link-time externals. Windows, and Unix with
+  ArmPL: procedural variables loaded at unit start through
+  `OneAPI.MKLProc`/`ArmPLProc` (both now in `OneAPI`'s interface).
+- **Gate**: `USE_LAPACKE` = `HAVE_LAPACKE` and not `NEWVM_NO_LAPACKE`.
+  Deliberately not tied to `PUREPASCAL`, which is set on an ArmPL machine
+  that does have LAPACKE.
+- **Fallback**: one plain-Pascal core in double-precision complex (`TZM`),
+  which all four types convert to and from. Jacobi for the SVD and the
+  Hermitian eigenproblem, Householder for QR and Hessenberg, single-shift
+  QR for the complex Schur form. Differences from LAPACK:
+  - `Schur` on the **real** types asserts (needs the double-shift
+    iteration); the complex types work.
+  - `EigGen` solves the standard problem for inv(B)·A: B must be
+    non-singular, every Beta is 1.
+  - `RCond` is exact, not an estimate.
+  - QR's R can have a negative or complex diagonal.
+  This is what a Mac on Accelerate runs: Accelerate's Fortran LAPACK is
+  not bound here.
+- **Trap hit**: the fallback band solve first read whatever the caller
+  had outside the band, because row exchanges bring those columns in. It
+  now zeroes outside the band first; `TestBandSolve_*` covers it.
+- `TVMobjC` gained a public `DataPtr` (as `TVMobjZ` has) for this unit
+  and `newVMvml`.
+- **Tests**: `newVMlapackTests.pas`, `TVMlapackTests`, 59 tests (one per
+  routine group and type). They check defining properties (U S VT = A,
+  Q^H Q = I, A V = V diag(W), A X = B), not particular factors, plus a
+  few known values for ordering and `info` conventions. Pass with
+  LAPACKE and with `NEWVM_NO_LAPACKE`.
+- **Verified 2026-12-22 on the P620**: full suite 536/536 through
+  `lazbuild`; 536/536 again built with `fpc -dPUREPASCAL
+  -dNEWVM_NO_LAPACKE`; and both units' tests with the Windows-style
+  runtime-loading branch forced on Linux (scratch copies, all 228 symbols
+  resolved by name). **Not run on Windows, macOS or the Pi.**
+- When forcing a define from the `fpc` command line, use a fresh `-FU`
+  directory: FPC does not notice that a `.ppu` was built with different
+  defines, and silently reuses it.
+- Not included: packed and RFP storage, expert drivers with refinement
+  (`?gesvx`), mixed precision (`dsgesv`), LQ/RQ, Sylvester (`?trsyl`),
+  generalised SVD, complex-symmetric solves.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 

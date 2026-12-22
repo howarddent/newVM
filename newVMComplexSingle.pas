@@ -143,6 +143,7 @@ type
       procedure Id;
       procedure linspace(Start, increment: TComplex8);
       function Transpose: TVMObjC;
+      function DataPtr: PComplex8;    //raw buffer, as TVMobjZ.DataPtr - for other units (newVMvml, newVMlapack) to pass straight to a library call
       property Rows: TDimC read frows;              //read-only dimension accessors
       property Cols: TDimC read fcols;
       property LU: Boolean read fLUFactored;  //True once LinearSolveC has cached an LU factorisation of this object
@@ -560,6 +561,11 @@ begin
   //directly: FData[i] = Start + i*increment.
   for i := 0 to high(fdata) do
     FData[i] := Cplx8(start.re + i*increment.re, start.im + i*increment.im);
+end;
+
+function TVMobjC.DataPtr: PComplex8;
+begin
+  result := @fdata[0];
 end;
 
 function TVMobjC.Transpose:TVMObjC;
