@@ -66,7 +66,7 @@ unit uDSPBlocks;
 interface
 
 uses
-  SysUtils, Math, OneAPI, newVM, newVMSingle, newVMComplexSingle;
+  SysUtils, Math, cblas, OneAPI, newVM, newVMSingle, newVMComplexSingle;
 
 type
   TFilterTaps = array of Single;
@@ -100,15 +100,31 @@ function DesignBandpassFIR(FLow, FHigh, Fs, TransitionBW: Double): TFilterTaps;
 // this is the building block TFMStereoDecoder uses for its mono/pilot/
 // subcarrier/de-emphasis sub-filters; TRationalResamplerC/S implement
 // their own (rate-changing) filtering directly rather than using this.
+//
+// Each output sample is one cblas_sdot of the taps against a window of
+// the input (see DotS in the implementation), so the inner loop is the
+// BLAS library's vectorised one. FBuf holds the history followed by the
+// current epoch, contiguously, and is kept between calls so nothing is
+// allocated per epoch but the result.
 type
   { TFIRFilterS }
   TFIRFilterS = class
   private
     FTaps: TFilterTaps;
-    FHistory: array of Single;   // most recent (Length(FTaps)-1) input samples
+    FBuf: array of Single;   // [0 .. NumTaps-2]: the most recent inputs; then the current epoch
   public
     constructor Create(const Taps: TFilterTaps);
     function Process(const X: TVMobjS): TVMobjS;
+  end;
+
+  // The polyphase branches of a resampler's filter, for TRationalResamplerC
+  // and TRationalResamplerS. Branch p (0 .. L-1) holds Len[p] taps starting
+  // at Taps[Ofs[p]]: the filter's taps p, p+L, p+2L, ... in reverse order,
+  // so that the branch against the Len[p] inputs ending at the current one,
+  // oldest first, is a plain dot product.
+  TPolyphaseBank = record
+    Taps: array of Single;
+    Ofs, Len: array of Integer;
   end;
 
   // Local quadrature oscillator: a phase-continuous complex exponential
@@ -180,12 +196,22 @@ type
   // any realistic capture session) that let each call pick up exactly
   // where the last one left off, regardless of how many samples each
   // call happens to pass in.
+  //
+  // The branches are laid out once, at Create (TPolyphaseBank): branch p
+  // is taps p, p+L, p+2L, ... stored contiguously and in reverse, so an
+  // output sample is one unit-stride cblas_sdot of a branch against a
+  // window of the input. The taps are real, so a complex input is two
+  // such products - the real and imaginary parts are kept in separate
+  // buffers (FBufRe/FBufIm) to keep both unit-stride.
   { TRationalResamplerC }
   TRationalResamplerC = class
   private
     FTaps: TFilterTaps;
     FL, FM: Integer;
-    FHistory: array of TComplex8;
+    FBank: TPolyphaseBank;
+    FHistLen: Integer;                    // Ceil(NumTaps/L)
+    FBufRe, FBufIm: array of Single;      // [0 .. FHistLen-1]: the most recent inputs; then the current epoch
+    FOutRe, FOutIm: array of Single;
     FInputCount, FOutputCount: Int64;
   public
     // TransitionBW controls filter sharpness/tap count the same way it
@@ -203,7 +229,10 @@ type
   private
     FTaps: TFilterTaps;
     FL, FM: Integer;
-    FHistory: array of Single;
+    FBank: TPolyphaseBank;
+    FHistLen: Integer;
+    FBuf: array of Single;
+    FOut: array of Single;
     FInputCount, FOutputCount: Int64;
   public
     constructor Create(FsIn, FsOut, TransitionBW: Double);
@@ -333,11 +362,24 @@ type
   // enough to acquire lock quickly and follow ordinary drift, narrow
   // enough to average out modulation-induced phase wobble rather than
   // chasing it (which would distort the recovered audio).
+  //
+  // LEVEL (both modes): the output is divided by the carrier's own
+  // amplitude - a running average of |IQ| (FLevel), over the same time
+  // constant as the DC removal - so it is the modulation itself, about
+  // +-1 at 100% modulation, whatever the strength of the station or the
+  // gain of the front end. Without this the audio is as small as the
+  // carrier is, and off a 14-bit receiver a strong medium-wave station
+  // is a carrier of 0.002 of full scale: 60 dB below audible (measured,
+  // RSP1B, 2026-12-22). FM needs no such thing, as its discriminator
+  // ignores amplitude. Between stations this brings the noise up to full
+  // level, as the AGC of any AM receiver does.
   { TAMDemodulator }
   TAMDemodulator = class
   private
     FDCAvg: Single;
     FDCAlpha: Single;
+    FLevel: Single;        // running average of |IQ|: the carrier amplitude
+    FStarted: Boolean;     // False until the first sample has set FDCAvg and FLevel
     FPLLPhase, FPLLFreq: Double;
     FPLLAlpha, FPLLBeta: Double;
   public
@@ -360,6 +402,39 @@ begin
     a := t;
   end;
   Result := Abs(a);
+end;
+
+{ Sum of A[i]*B[i], i = 0 .. N-1: the inner loop of every filter here.
+  cblas_sdot when a BLAS library is loaded (InitializeCBLAS, which the
+  application calls at start-up), a plain loop when one is not. }
+function DotS(N: Integer; A, B: PSingle): Single; inline;
+var
+  i: Integer;
+begin
+  if Assigned(cblas_sdot) then
+    Result := cblas_sdot(N, A, 1, B, 1)
+  else begin
+    Result := 0;
+    for i := 0 to N - 1 do Result := Result + A[i] * B[i];
+  end;
+end;
+
+function BuildPolyphaseBank(const Taps: TFilterTaps; L: Integer): TPolyphaseBank;
+var
+  p, m, Cnt, Pos: Integer;
+begin
+  SetLength(Result.Taps, Length(Taps));
+  SetLength(Result.Ofs, L);
+  SetLength(Result.Len, L);
+  Pos := 0;
+  for p := 0 to L - 1 do begin
+    if p < Length(Taps) then Cnt := (Length(Taps) - p + L - 1) div L else Cnt := 0;
+    Result.Ofs[p] := Pos;
+    Result.Len[p] := Cnt;
+    for m := 0 to Cnt - 1 do
+      Result.Taps[Pos + m] := Taps[p + (Cnt - 1 - m) * L];
+    Inc(Pos, Cnt);
+  end;
 end;
 
 function ChooseNumTaps(Fs, TransitionBW: Double): Integer;
@@ -420,36 +495,32 @@ constructor TFIRFilterS.Create(const Taps: TFilterTaps);
 begin
   inherited Create;
   FTaps := Taps;
-  SetLength(FHistory, Length(FTaps) - 1);   // zero-initialised by SetLength
+  SetLength(FBuf, Length(FTaps) - 1);   // the history: zero-initialised by SetLength
 end;
 
 function TFIRFilterS.Process(const X: TVMobjS): TVMobjS;
 var
-  N, HistLen, i, j, tapIdx: Integer;
-  Combined: array of Single;
-  acc: Single;
+  N, NT, HistLen, i: Integer;
+  Outp, Buf, Taps: PSingle;
 begin
   N := X.Rows * X.Cols;
-  HistLen := Length(FHistory);
-  SetLength(Combined, HistLen + N);
-  for i := 0 to HistLen - 1 do Combined[i] := FHistory[i];
-  for i := 0 to N - 1 do Combined[HistLen + i] := X[0, i];
+  NT := Length(FTaps);
+  HistLen := NT - 1;
+  if Length(FBuf) < HistLen + N then SetLength(FBuf, HistLen + N);   // keeps the history at the front
+  Move(X.DataPtr^, FBuf[HistLen], N * SizeOf(Single));
 
   Result := TVMobjS.Create(1, N);
-  for i := 0 to N - 1 do begin
-    acc := 0;
-    // Combined[HistLen+i] is the current sample; taps run oldest-first,
-    // so tap[0] multiplies the OLDEST sample in the window - matches the
-    // (Fc,Fs,NumTaps) design's centre-tap convention used throughout.
-    for tapIdx := 0 to Length(FTaps) - 1 do begin
-      j := HistLen + i - (Length(FTaps) - 1 - tapIdx);
-      acc := acc + FTaps[tapIdx] * Combined[j];
-    end;
-    Result[0, i] := acc;
-  end;
+  Outp := Result.DataPtr;
+  Buf := @FBuf[0];
+  Taps := @FTaps[0];
+  // FBuf[HistLen+i] is the current sample; taps run oldest-first, so
+  // tap[0] multiplies the OLDEST sample in the window, FBuf[i] - matches
+  // the (Fc,Fs,NumTaps) design's centre-tap convention used throughout.
+  for i := 0 to N - 1 do
+    Outp[i] := DotS(NT, Taps, Buf + i);
 
-  for i := 0 to HistLen - 1 do
-    FHistory[i] := Combined[N + i];
+  if HistLen > 0 then
+    Move(FBuf[N], FBuf[0], HistLen * SizeOf(Single));   // the last HistLen inputs; Move allows the overlap
 end;
 
 { TNCO }
@@ -557,31 +628,42 @@ begin
   FL := L;
   FM := M;
   FTaps := DesignLowpassFIR(Min(FsIn, FsOut) / 2, FsIn * FL, TransitionBW, FL);
+  FBank := BuildPolyphaseBank(FTaps, FL);
   HistLen := (Length(FTaps) + FL - 1) div FL;   // Ceil(NumTaps/L)
-  SetLength(FHistory, HistLen);   // zero-initialised
+  FHistLen := HistLen;
+  SetLength(FBufRe, HistLen);   // the history: zero-initialised
+  SetLength(FBufIm, HistLen);
   FInputCount := 0;
   FOutputCount := 0;
 end;
 
 function TRationalResamplerC.Process(const X: TVMobjC): TVMobjC;
 var
-  Nin, HistLen, i, combinedIdx, j, tapIdx: Integer;
-  Combined: array of TComplex8;
+  Nin, HistLen, i, combinedIdx, Cnt, Start: Integer;
   k, t, inputIdx, phase, maxOut: Int64;
-  acc: TComplex8;
-  Outp: array of TComplex8;
   OutCount: Integer;
+  Src, Dst: PComplex8;
+  Branch: PSingle;
 begin
   Nin := X.Rows * X.Cols;
-  HistLen := Length(FHistory);
-  SetLength(Combined, HistLen + Nin);
-  for i := 0 to HistLen - 1 do Combined[i] := FHistory[i];
-  for i := 0 to Nin - 1 do Combined[HistLen + i] := X[0, i];
+  HistLen := FHistLen;
+  if Length(FBufRe) < HistLen + Nin then begin   // keeps the history at the front
+    SetLength(FBufRe, HistLen + Nin);
+    SetLength(FBufIm, HistLen + Nin);
+  end;
+  Src := X.DataPtr;
+  for i := 0 to Nin - 1 do begin
+    FBufRe[HistLen + i] := Src[i].re;
+    FBufIm[HistLen + i] := Src[i].im;
+  end;
 
   // Upper bound on how many output samples this call could possibly
-  // produce, so Outp can be sized once rather than grown repeatedly.
+  // produce, so the output buffers are sized before the loop.
   maxOut := (Nin * FL) div FM + 2;
-  SetLength(Outp, maxOut);
+  if Length(FOutRe) < maxOut then begin
+    SetLength(FOutRe, maxOut);
+    SetLength(FOutIm, maxOut);
+  end;
   OutCount := 0;
 
   k := FOutputCount;
@@ -592,29 +674,36 @@ begin
     phase := t mod FL;
     combinedIdx := Integer(inputIdx - FInputCount) + HistLen;
 
-    acc := Cplx8(0, 0);
-    j := 0;
-    tapIdx := phase;
-    while tapIdx < Length(FTaps) do begin
-      acc.re := acc.re + FTaps[tapIdx] * Combined[combinedIdx - j].re;
-      acc.im := acc.im + FTaps[tapIdx] * Combined[combinedIdx - j].im;
-      tapIdx := tapIdx + FL;
-      Inc(j);
+    // taps phase, phase+L, ... against the inputs at combinedIdx,
+    // combinedIdx-1, ...: the branch is stored reversed, so both run
+    // forwards from the oldest input of the window
+    Cnt := FBank.Len[phase];
+    if Cnt > 0 then begin
+      Branch := @FBank.Taps[FBank.Ofs[phase]];
+      Start := combinedIdx - Cnt + 1;
+      FOutRe[OutCount] := DotS(Cnt, Branch, @FBufRe[Start]);
+      FOutIm[OutCount] := DotS(Cnt, Branch, @FBufIm[Start]);
+    end else begin
+      FOutRe[OutCount] := 0;
+      FOutIm[OutCount] := 0;
     end;
-
-    Outp[OutCount] := acc;
     Inc(OutCount);
     Inc(k);
   end;
   FOutputCount := k;
 
-  for i := 0 to HistLen - 1 do
-    FHistory[i] := Combined[Nin + i];
+  if HistLen > 0 then begin
+    Move(FBufRe[Nin], FBufRe[0], HistLen * SizeOf(Single));   // the last HistLen inputs; Move allows the overlap
+    Move(FBufIm[Nin], FBufIm[0], HistLen * SizeOf(Single));
+  end;
   FInputCount := FInputCount + Nin;
 
-  Result := TVMobjC.Create(1, Max(OutCount, 1));
-  for i := 0 to OutCount - 1 do Result[0, i] := Outp[i];
-  if OutCount = 0 then Result[0, 0] := Cplx8(0, 0);   // TVMobjC.Create disallows zero-length
+  Result := TVMobjC.Create(1, Max(OutCount, 1));   // zero-filled, and TVMobjC.Create disallows zero-length
+  Dst := Result.DataPtr;
+  for i := 0 to OutCount - 1 do begin
+    Dst[i].re := FOutRe[i];
+    Dst[i].im := FOutIm[i];
+  end;
 end;
 
 { TRationalResamplerS }
@@ -634,29 +723,27 @@ begin
   FL := L;
   FM := M;
   FTaps := DesignLowpassFIR(Min(FsIn, FsOut) / 2, FsIn * FL, TransitionBW, FL);
+  FBank := BuildPolyphaseBank(FTaps, FL);
   HistLen := (Length(FTaps) + FL - 1) div FL;
-  SetLength(FHistory, HistLen);
+  FHistLen := HistLen;
+  SetLength(FBuf, HistLen);
   FInputCount := 0;
   FOutputCount := 0;
 end;
 
 function TRationalResamplerS.Process(const X: TVMobjS): TVMobjS;
 var
-  Nin, HistLen, i, combinedIdx, j, tapIdx: Integer;
-  Combined: array of Single;
+  Nin, HistLen, combinedIdx, Cnt: Integer;
   k, t, inputIdx, phase, maxOut: Int64;
-  acc: Single;
-  Outp: array of Single;
   OutCount: Integer;
 begin
   Nin := X.Rows * X.Cols;
-  HistLen := Length(FHistory);
-  SetLength(Combined, HistLen + Nin);
-  for i := 0 to HistLen - 1 do Combined[i] := FHistory[i];
-  for i := 0 to Nin - 1 do Combined[HistLen + i] := X[0, i];
+  HistLen := FHistLen;
+  if Length(FBuf) < HistLen + Nin then SetLength(FBuf, HistLen + Nin);
+  Move(X.DataPtr^, FBuf[HistLen], Nin * SizeOf(Single));
 
   maxOut := (Nin * FL) div FM + 2;
-  SetLength(Outp, maxOut);
+  if Length(FOut) < maxOut then SetLength(FOut, maxOut);
   OutCount := 0;
 
   k := FOutputCount;
@@ -667,28 +754,24 @@ begin
     phase := t mod FL;
     combinedIdx := Integer(inputIdx - FInputCount) + HistLen;
 
-    acc := 0;
-    j := 0;
-    tapIdx := phase;
-    while tapIdx < Length(FTaps) do begin
-      acc := acc + FTaps[tapIdx] * Combined[combinedIdx - j];
-      tapIdx := tapIdx + FL;
-      Inc(j);
-    end;
-
-    Outp[OutCount] := acc;
+    // see TRationalResamplerC.Process
+    Cnt := FBank.Len[phase];
+    if Cnt > 0 then
+      FOut[OutCount] := DotS(Cnt, @FBank.Taps[FBank.Ofs[phase]], @FBuf[combinedIdx - Cnt + 1])
+    else
+      FOut[OutCount] := 0;
     Inc(OutCount);
     Inc(k);
   end;
   FOutputCount := k;
 
-  for i := 0 to HistLen - 1 do
-    FHistory[i] := Combined[Nin + i];
+  if HistLen > 0 then
+    Move(FBuf[Nin], FBuf[0], HistLen * SizeOf(Single));
   FInputCount := FInputCount + Nin;
 
-  Result := TVMobjS.Create(1, Max(OutCount, 1));
-  for i := 0 to OutCount - 1 do Result[0, i] := Outp[i];
-  if OutCount = 0 then Result[0, 0] := 0;
+  Result := TVMobjS.Create(1, Max(OutCount, 1));   // zero-filled
+  if OutCount > 0 then
+    Move(FOut[0], Result.DataPtr^, OutCount * SizeOf(Single));
 end;
 
 { TFMDemodulator }
@@ -822,6 +905,8 @@ var
 begin
   inherited Create;
   FDCAvg := 0;
+  FLevel := 0;
+  FStarted := False;
   FDCAlpha := 1 - Exp(-1 / (DCTauSeconds * SampleRateHz));
   FPLLPhase := 0;
   FPLLFreq := 0;
@@ -844,6 +929,7 @@ begin
   for i := 0 to N - 1 do begin
     re := IQ[0, i].re;
     im := IQ[0, i].im;
+    mag := Sqrt(re * re + im * im);
     if Synchronous then begin
       // Rotate by -FPLLPhase (multiply by the tracked carrier's own unit
       // phasor, conjugated) - see this unit's own header comment
@@ -852,7 +938,6 @@ begin
       s := Sin(FPLLPhase);
       rotI := re * c + im * s;
       rotQ := im * c - re * s;
-      mag := Sqrt(rotI * rotI + rotQ * rotQ);
       if mag > 1e-9 then phaseError := rotQ / mag else phaseError := 0;
       FPLLFreq := FPLLFreq + FPLLBeta * phaseError;
       FPLLPhase := FPLLPhase + FPLLFreq + FPLLAlpha * phaseError;
@@ -862,10 +947,22 @@ begin
       else if FPLLPhase < -Pi then FPLLPhase := FPLLPhase + 2 * Pi;
       audio := rotI;   // in-phase component = the coherently-demodulated (signed) envelope
     end else
-      audio := Sqrt(re * re + im * im);   // envelope detection
+      audio := mag;   // envelope detection
 
+    if not FStarted then begin
+      // start both averages at the first sample, not at 0: otherwise the
+      // first 50 ms is the whole carrier divided by almost nothing
+      FDCAvg := audio;
+      FLevel := mag;
+      FStarted := True;
+    end;
     FDCAvg := FDCAvg + FDCAlpha * (audio - FDCAvg);
-    Result[0, i] := audio - FDCAvg;
+    FLevel := FLevel + FDCAlpha * (mag - FLevel);
+    // see LEVEL in this class's header comment
+    if FLevel > 1e-9 then
+      Result[0, i] := (audio - FDCAvg) / FLevel
+    else
+      Result[0, i] := 0;
   end;
 end;
 
