@@ -547,6 +547,27 @@ convention):
 - Marked `overload` throughout, same reason as `Sin`/`Cos`/etc: all four
   units' versions of these names are visible together in
   `newVMTests.pas`, and would otherwise just hide each other.
+- **2D** (added 2026-12-22), same two units: `FFT2`/`IFFT2` (complex
+  matrix -> complex matrix) and `FFT2_R2C`/`FFT2_C2R(A, Cols)` (real
+  Rows x Cols <-> FFTW's half-spectrum, Rows x `(Cols div 2 + 1)` - the
+  *column* dimension is the halved one). Both directions at once, zero
+  frequency at `[0, 0]`, row-major as FFTW's own 2D layout, so no
+  transposing. Normalized like the 1D ones (`IFFT2` and `FFT2_C2R` divide
+  by Rows*Cols). A 1 x N or N x 1 matrix gives the 1D transform. Plans come
+  from `fftw3.pas`'s `CachedPlan2DD`/`CachedPlan2DF`, in the same cache
+  (keyed on both dimensions). **One trap, handled in `FFT2_C2R`:** FFTW
+  cannot preserve the input of a multi-dimensional c2r - its planner
+  returns nil if asked to - so that plan is built without
+  `FFTW_PRESERVE_INPUT` and run on a copy of the spectrum; the caller's
+  matrix is untouched, and a test checks it. Without `HAVE_FFTW` the
+  fallback is the 1D direct DFT along rows then columns,
+  O(R C (R + C)). Tests: 8 per precision in `TVMobjZTests`/`TVMobjCTests`
+  (NumPy `fft2`/`rfft2` values, rows-then-columns equivalence, round
+  trips for even and odd sizes); 577/577 on the P620 with FFTW and with
+  `HAVE_FFTW` forced off (scratch copy of the sources with the define
+  commented out - an include file is found beside its source first, so
+  `-Fi` alone cannot override `newVMConfig.inc`). Not included: N-D,
+  2D DCT/DST, `fftshift`, and 2D transforms on the GPU types.
 - **Plans are cached, not rebuilt per call.** Every FFT/IFFT/R2C/C2R/
   DCT/DST wrapper in all four units gets its plan from `fftw3.pas`'s
   `CachedPlanD`/`CachedPlanF`: built the first time a (transform, length,
