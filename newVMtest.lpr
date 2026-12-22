@@ -18,8 +18,9 @@ program newVMtest;
 
      The actual test cases live in newVMTests.pas (one TTestCase per
      TVMobj/TVMobjS/TVMobjZ/TVMobjC type, registered there via RegisterTest),
-     newVMvmlTests.pas (newVMvml.pas) and newVMlapackTests.pas
-     (newVMlapack.pas), each of which registers its own test case.
+     newVMvmlTests.pas (newVMvml.pas), newVMlapackTests.pas
+     (newVMlapack.pas) and newVMvslTests.pas (newVMvsl.pas), each of which
+     registers its own test case.
      This program just runs everything in GetTestRegistry through a plain-text
      results writer and sets the process exit code to non-zero on any
      failure or error, so it can be used as a real pass/fail gate rather than
@@ -36,7 +37,7 @@ uses
   cthreads,
   {$ENDIF}
   Classes, SysUtils, fpcunit, testregistry, fpcunitreport, plaintestreport,
-  newVMTests, newVMvmlTests, newVMlapackTests, cblas;
+  newVMTests, newVMvmlTests, newVMlapackTests, newVMvslTests, cblas;
 
 var
   ResultsWriter: TCustomResultsWriter;
