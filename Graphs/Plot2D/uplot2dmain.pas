@@ -56,10 +56,19 @@ unit uplot2dmain;
      (XScrollMode): it lengthens, moves on a page, or the sweep starts
      again.
 
+     SECOND TAB - the features taken into the component from the demos
+     that used to do them by hand (see uVMPlot2D.pas's header): eight
+     small plots, one per group - annotations (reference lines, an arrow,
+     a label, a shaded band, a gap at NaN, a hidden series), logarithmic
+     axes, stacked bars, grouped bars, a histogram with a colour per bar
+     (click a bar to pick it out), a step series under a cursor that the
+     mouse drags, equal X and Y scales, and clipping at a fixed axis.
+
      The random samples use a fixed RandSeed, so every run shows the same
      picture. COMMAND LINE: --snapshot=<prefix> saves the four plots as
      <prefix>_lines.png, <prefix>_bars.png, <prefix>_whiskers.png and
-     <prefix>_polygraph.png (TVMPlot2D.SaveToPNG) and exits - for checking
+     <prefix>_polygraph.png, and the second tab's as <prefix>_f1.png to
+     <prefix>_f8.png (TVMPlot2D.SaveToPNG), and exits - for checking
      the rendering without a screen capture; the timer does not run then.
      --scroll=0|1|2 picks the scroll mode at the start.
 
@@ -71,7 +80,7 @@ interface
 
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, ExtCtrls,
-  StdCtrls,
+  StdCtrls, ComCtrls,
   newVM, uVMPlot2D;
 
 type
@@ -93,6 +102,14 @@ type
     FHist: TVMPlot2D;      // bars (bottom left)
     FBox: TVMPlot2D;       // whiskers (bottom right)
     FBottom: TPanel;
+    FPages: TPageControl;
+    FTabBasic, FTabFeat: TTabSheet;
+    FFeat: array[0..7] of TVMPlot2D;
+    FBarClr: array of TColor;      // the histogram's colour per bar
+    procedure BuildFeatures;
+    procedure HistClick(Sender: TObject; X, Y: Double; Button: TMouseButton;
+      Shift: TShiftState);
+    procedure PickBar(Index: Integer);
     procedure BuildLines;
     procedure BuildHistogram;
     procedure BuildBoxPlot;
@@ -131,11 +148,25 @@ implementation
 { TForm1 }
 
 procedure TForm1.FormCreate(Sender: TObject);
+var
+  i: Integer;
 begin
   RandSeed := 20261008;    // fixed: the same samples every run
 
+  FPages := TPageControl.Create(Self);
+  FPages.Parent := Self;
+  FPages.Align := alClient;
+  FTabBasic := FPages.AddTabSheet;
+  FTabBasic.Caption := 'Lines, bars, whiskers, polygraph';
+  FTabFeat := FPages.AddTabSheet;
+  FTabFeat.Caption := 'Features taken from the demos';
+  for i := 0 to High(FFeat) do begin
+    FFeat[i] := TVMPlot2D.Create(Self);
+    FFeat[i].Parent := FTabFeat;
+  end;
+
   FTop := TPanel.Create(Self);
-  FTop.Parent := Self;
+  FTop.Parent := FTabBasic;
   FTop.Align := alTop;
   FTop.BevelOuter := bvNone;
 
@@ -165,7 +196,7 @@ begin
   FPoly.Align := alClient;
 
   FBottom := TPanel.Create(Self);
-  FBottom.Parent := Self;
+  FBottom.Parent := FTabBasic;
   FBottom.Align := alClient;
   FBottom.BevelOuter := bvNone;
 
@@ -182,6 +213,7 @@ begin
   BuildHistogram;
   BuildBoxPlot;
   BuildPolygraph;
+  BuildFeatures;
 
   FTimer := TTimer.Create(Self);
   FTimer.Interval := 250;
@@ -191,11 +223,18 @@ end;
 
 // Each plot a quarter of the form.
 procedure TForm1.FormResize(Sender: TObject);
+var
+  i, cw, ch: Integer;
 begin
   if FPlot = nil then Exit;
-  FTop.Height := ClientHeight div 2;
-  FPlot.Width := ClientWidth div 2;
-  FHist.Width := ClientWidth div 2;
+  FTop.Height := FTabBasic.ClientHeight div 2;
+  FPlot.Width := FTabBasic.ClientWidth div 2;
+  FHist.Width := FTabBasic.ClientWidth div 2;
+  // the second tab: four across, two down
+  cw := FTabBasic.ClientWidth div 4;
+  ch := FTabBasic.ClientHeight div 2;
+  for i := 0 to High(FFeat) do
+    FFeat[i].SetBounds((i mod 4) * cw, (i div 4) * ch, cw, ch);
 end;
 
 procedure TForm1.FormShow(Sender: TObject);
@@ -208,6 +247,7 @@ procedure TForm1.Snapshot(Data: PtrInt);
 var
   Prefix: string;
   ok: Boolean;
+  i: Integer;
 begin
   Application.ProcessMessages;   // let all four plots get a first real paint
   Prefix := Application.GetOptionValue('snapshot');
@@ -215,7 +255,13 @@ begin
     and FHist.SaveToPNG(Prefix + '_bars.png')
     and FBox.SaveToPNG(Prefix + '_whiskers.png')
     and FPoly.SaveToPNG(Prefix + '_polygraph.png');
-  if ok then WriteLn('saved ', Prefix, '_{lines,bars,whiskers,polygraph}.png')
+  FPages.ActivePage := FTabFeat;   // a plot needs to have been shown to be saved
+  FormResize(Self);
+  Application.ProcessMessages;
+  PickBar(7);
+  for i := 0 to High(FFeat) do
+    ok := FFeat[i].SaveToPNG(Format('%s_f%d.png', [Prefix, i + 1])) and ok;
+  if ok then WriteLn('saved ', Prefix, '_{lines,bars,whiskers,polygraph,f1..f8}.png')
   else begin
     WriteLn(StdErr, 'could not save the plots');
     ExitCode := 1;
@@ -400,6 +446,185 @@ begin
   else
     FPoly.XScrollMode := psmInfinite;
   end;
+end;
+
+// The second tab: one plot per group of features taken from the demos.
+procedure TForm1.BuildFeatures;
+const
+  NP = 201;
+  Cats: array[0..5] of string = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat');
+  CatPos: array[0..5] of Double = (0, 1, 2, 3, 4, 5);
+var
+  X, A, B, C, D, E: TVMobj;
+  i, k: Integer;
+  xv, w, r: Double;
+  P: TVMPlot2D;
+begin
+  // 1 - annotations
+  P := FFeat[0];
+  X := TVMobj.Create(1, NP); A := TVMobj.Create(1, NP); B := TVMobj.Create(1, NP);
+  C := TVMobj.Create(1, NP); D := TVMobj.Create(1, NP); E := TVMobj.Create(1, NP);
+  for i := 0 to NP - 1 do begin
+    xv := 10 * i / (NP - 1);
+    X[0, i] := xv;
+    C[0, i] := 2 + Sin(xv);
+    A[0, i] := C[0, i] - 0.4;
+    B[0, i] := C[0, i] + 0.4;
+    if (xv > 2.0) and (xv < 3.0) then D[0, i] := NaN      // a gap in the record
+    else D[0, i] := C[0, i] + 0.25 * Sin(7 * xv);
+    E[0, i] := 50;                                         // hidden: not in the fit
+  end;
+  P.Title := 'Reference lines, labels, a band, a gap';
+  P.XAxisTitle := 'x'; P.YAxisTitle := 'y';
+  P.SetSeriesStyle(0, clBlue, 1, plsNone);
+  P.SetSeriesStyle(1, clBlue, 1, plsNone);
+  P.SetSeriesStyle(2, clBlue, 2, plsSolid, 'model');
+  P.SetSeriesStyle(3, clMaroon, 1.5, plsSolid, 'measured');
+  P.SetSeriesStyle(4, clGray, 1, plsSolid, 'hidden');
+  P.Series[4].Visible := False;
+  P.SetData(X, [A, B, C, D, E]);
+  P.AddFillBetween(0, 1, clBlue, 0.18);
+  P.AddYMarker(3.2, clRed, 'limit');
+  P.AddXMarker(1.5 * Pi + 0.0, clGreen, 'trough', plsDot, 2);
+  P.AddLine(7.2, 2.2, 7.75, 2.95, clBlack, plsSolid, 1.5, True);
+  P.AddLabel(7.2, 2.2, 'peak', clBlack, plaBelow);
+  P.AddLabel(2.5, 2.6, 'no data', clMaroon, plaAbove);
+  P.YHeadroom := 0.3;                                      // room for the legend
+
+  // 2 - logarithmic axes
+  P := FFeat[1];
+  for i := 0 to NP - 1 do begin
+    w := Power(10, -1 + 2 * i / (NP - 1));                // 0.1 .. 10
+    X[0, i] := w;
+    A[0, i] := 1 / Sqrt(Sqr(1 - w * w) + Sqr(2 * 0.1 * w));
+    B[0, i] := 1 / Sqrt(Sqr(1 - w * w) + Sqr(2 * 0.7 * w));
+  end;
+  P.Title := 'Logarithmic axes: |H(jw)|';
+  P.XAxisTitle := 'w / wn'; P.YAxisTitle := 'gain';
+  P.XLog := True; P.Y1Log := True;
+  P.SetSeriesStyle(0, clRed, 2, plsSolid, 'zeta 0.1');
+  P.SetSeriesStyle(1, clBlue, 2, plsSolid, 'zeta 0.7');
+  P.SetData(X, [CopyObj(A), CopyObj(B)]);
+  P.AddXBand(0.8, 1.25, TColor($80E0FF), 'resonance');
+  P.AddYMarker(1 / Sqrt(2), clGray, '-3 dB');
+  P.LegendCorner := lcBottomLeft;
+
+  // 3 and 4 - stacked and grouped bars
+  X := TVMobj.Create(1, 6); A := TVMobj.Create(1, 6); B := TVMobj.Create(1, 6);
+  C := TVMobj.Create(1, 6);
+  for i := 0 to 5 do begin
+    X[0, i] := i;
+    A[0, i] := 12 + 5 * Sin(i);
+    B[0, i] := 7 + 3 * Cos(1.3 * i);
+    C[0, i] := 4 + 0.6 * i;
+  end;
+  for k := 2 to 3 do begin
+    P := FFeat[k];
+    P.XAxisTitle := 'day'; P.YAxisTitle := 'cases';
+    P.SetXTickLabels(CatPos, Cats);
+    P.SetSeriesBar(0, VMPlotPaletteColor(0), 'core');
+    P.SetSeriesBar(1, VMPlotPaletteColor(1), 'specialised');
+    P.SetSeriesBar(2, VMPlotPaletteColor(2), 'primary');
+    P.SetData(X, [A, B, C]);
+    P.YHeadroom := 0.35;
+  end;
+  FFeat[2].Title := 'Stacked bars';
+  FFeat[2].BarMode := pbmStacked;
+  FFeat[3].Title := 'Grouped bars';
+  FFeat[3].BarMode := pbmGrouped;
+
+  // 5 - a histogram with a colour per bar
+  P := FFeat[4];
+  D := TVMobj.Create(1, 1500);
+  for i := 0 to 1499 do D[0, i] := RandG(10, 2);
+  P.Title := 'Histogram, a colour per bar (click one)';
+  P.XAxisTitle := 'value'; P.YAxisTitle := 'count';
+  P.SetHistogram(0, D, 20, clSilver);
+  SetLength(FBarClr, 20);
+  for i := 0 to 19 do FBarClr[i] := VMPlotBlendColor(TColor($C08040), TColor($4040E0), i / 19);
+  P.SetBarColors(0, FBarClr);
+  P.OnPlotClick := @HistClick;
+
+  // 6 - a step series, and a cursor the mouse drags
+  P := FFeat[5];
+  X := TVMobj.Create(1, 13); A := TVMobj.Create(1, 13);
+  for i := 0 to 12 do begin
+    X[0, i] := i;
+    A[0, i] := 2 + Round(3 * Abs(Sin(0.9 * i)));           // an infusion rate, held
+  end;
+  P.Title := 'Step series and a cursor (drag it)';
+  P.XAxisTitle := 'time (min)'; P.YAxisTitle := 'rate, level';
+  P.SetSeriesStyle(0, clTeal, 2, plsSolid, 'rate');
+  P.Series[0].PlotType := pstStep;
+  P.SetSeriesStyle(1, clPurple, 2, plsSolid, 'level');
+  P.SetData(X, [A]);
+  r := 0;
+  P.BeginUpdate;                 // one fit for the whole curve
+  for i := 0 to 240 do begin
+    xv := i / 20;
+    r := r + 0.05 * (A[0, Min(12, Trunc(xv))] - r) * 0.6;
+    P.PlotXY(xv, r, 1);
+  end;
+  P.EndUpdate;
+  P.ShowCursor := True;
+  P.ShowCursorValues := True;
+  P.CursorMouse := True;
+  P.CursorColor := clBlack;
+  P.CursorX := 6.3;
+  P.LegendCorner := lcBottomRight;
+
+  // 7 - equal scales
+  P := FFeat[6];
+  X := TVMobj.Create(1, NP); A := TVMobj.Create(1, NP);
+  for i := 0 to NP - 1 do begin
+    X[0, i] := 2 * Cos(2 * Pi * i / (NP - 1));
+    A[0, i] := Sin(2 * Pi * i / (NP - 1));
+  end;
+  P.Title := 'EqualAspect: a 2 : 1 ellipse and y = x';
+  P.XAxisTitle := 'x'; P.YAxisTitle := 'y';
+  P.SetSeriesStyle(0, clNavy, 2, plsSolid);
+  P.SetData(X, [A]);
+  P.AddLine(-1.2, -1.2, 1.2, 1.2, clRed, plsDash, 1.5, True, 'y = x');
+  P.EqualAspect := True;
+
+  // 8 - clipping at a fixed axis
+  P := FFeat[7];
+  X := TVMobj.Create(1, NP); A := TVMobj.Create(1, NP); B := TVMobj.Create(1, NP);
+  for i := 0 to NP - 1 do begin
+    xv := 10 * i / (NP - 1);
+    X[0, i] := xv;
+    A[0, i] := 1.6 * Sin(xv);
+    B[0, i] := 0.8 * Cos(xv);
+  end;
+  P.Title := 'ClipData: a fixed axis cuts the line off';
+  P.XAxisTitle := 'x'; P.YAxisTitle := 'y';
+  P.SetY1Axis(-1, 1, 0.5);
+  P.ClipData := True;
+  P.SetSeriesStyle(0, clRed, 2, plsSolid, '1.6 sin x');
+  P.SetSeriesStyle(1, clBlue, 2, plsSolid, '0.8 cos x');
+  P.Series[1].ShowInLegend := False;
+  P.SetData(X, [A, B]);
+  P.LegendCorner := lcBottomLeft;
+end;
+
+// A click in the histogram: the bar under it is picked out.
+procedure TForm1.HistClick(Sender: TObject; X, Y: Double; Button: TMouseButton;
+  Shift: TShiftState);
+var
+  px, py, ser, idx: Integer;
+begin
+  FFeat[4].DataToPixel(X, Y, px, py);
+  if FFeat[4].BarAt(px, py, ser, idx) then PickBar(idx);
+end;
+
+procedure TForm1.PickBar(Index: Integer);
+var
+  Clr: array of TColor;
+begin
+  Clr := Copy(FBarClr, 0, Length(FBarClr));
+  if (Index >= 0) and (Index <= High(Clr)) then Clr[Index] := clYellow;
+  FFeat[4].SetBarColors(0, Clr);
+  FFeat[4].Title := Format('Histogram: bar %d picked', [Index + 1]);
 end;
 
 procedure TForm1.TimerTick(Sender: TObject);

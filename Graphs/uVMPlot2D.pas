@@ -175,6 +175,60 @@ unit uVMPlot2D;
        canvas and lost at the next repaint, these are kept and redrawn.
        ClearPressures removes them.
 
+
+     FEATURES TAKEN FROM THE DEMOS (2026-12). A survey of every program
+     using this component found the same things being done by hand around
+     it; they are now part of it. All opt-in.
+     - Reset puts the component back as new (data, bands, markers, lines,
+       labels, fills, tick labels, pressures, every series style, the axes
+       and the legend corner; the titles stay). ResetStyles does the series
+       styles alone - styles outlive ClearSeries, which several demos had a
+       loop for.
+     - Series[i].Visible hides a series (line, bars, markers, legend entry,
+       and its part in the fit) without touching its data;
+       Series[i].ShowInLegend keeps a named series out of the legend;
+       ShowLegend turns the whole legend off.
+     - REFERENCE LINES: AddYMarker(Y, ..) a horizontal line across the plot
+       with a caption at its right-hand end; AddLine(X0, Y0, X1, Y1, ..) any
+       straight segment, optionally with an arrowhead of constant pixel
+       size; AddXMarker has an overload taking a line style and width. None
+       uses a series slot or a legend entry. Y markers and lines count in
+       the fit (a target you cannot see is no use); X markers do not.
+     - AddLabel(X, Y, Text, ..) writes text at a data point.
+     - AddFillBetween(A, B, Colour, Opacity) shades between two series that
+       share an X grid - a confidence or tolerance band.
+     - RANGE: YHeadroom adds a fraction of the fitted Y1 range above the
+       data (room for the legend); IncludeX/IncludeY1 make the fit cover
+       given values (a minimum extent). ClipData draws values beyond a
+       fixed Y range cut off at the edge in place of held on it.
+       EqualAspect gives X and Y1 the same scale in pixels.
+     - XLog / Y1Log: logarithmic axes for line series, markers, bands,
+       reference lines and labels (values <= 0 are left out). Ticks at the
+       decades, with 2 and 5 when the range is under a decade and a half.
+       Bars, whiskers and pressure symbols are not transformed.
+     - NaN in a line series' X or Y breaks the line there, and is left out
+       of the fit and the markers.
+     - pstStep draws a line series as a staircase (each value held to the
+       next X).
+     - BARS: SetBarColors gives each bar of a series its own colour (a
+       colour-mapped or highlighted bar without a series per bar); BarMode
+       pbmStacked stands each bar series on the ones before it (positive
+       and negative apart), pbmGrouped puts them side by side.
+       SetHistogram bins a vector into a bar series.
+     - CURSOR: ShowCursor draws a vertical line at CursorX without touching
+       the data or the fit; ShowCursorValues adds a dot on each line series
+       at its interpolated value and a small readout; CursorMouse lets the
+       user drag it, and OnCursorChange reports it. ValueAt interpolates a
+       series.
+     - MOUSE: OnPlotClick and OnPlotMouseMove give the position in data
+       units; PixelToData/DataToPixel convert; BarAt finds the bar under a
+       pixel.
+     - BeginUpdate/EndUpdate put off the refit while many points go in
+       with PlotXY.
+     - VMPlotPaletteColor and VMPlotBlendColor give the default palette
+       and a colour ramp to callers.
+     VMPlotMaxSeries is 32.
+
 *******************************************************************************}
 
 {$mode objfpc}{$H+}
@@ -182,7 +236,7 @@ unit uVMPlot2D;
 interface
 
 uses
-  Classes, SysUtils, Math, Graphics, LResources,
+  Classes, SysUtils, Math, Graphics, Controls, LResources,
   IntfGraphics, FPImage, FPWritePNG,
   GL, OpenGLContext,
   {$IFDEF LINUX}
@@ -191,7 +245,7 @@ uses
   newVM;
 
 const
-  VMPlotMaxSeries = 16;   // was 10; raised for demos/JetVent's six catheters x calculated/measured
+  VMPlotMaxSeries = 32;   // was 10, then 16 for demos/JetVent; 32 so a chart of many coloured series fits
 
 type
   // plsNone suppresses the connecting line entirely (appended, not
@@ -215,7 +269,7 @@ type
   // added), pstBar (filled bars from y = 0) or pstWhisker (box-and-whisker,
   // set with SetWhiskerData) - see the BAR SERIES and WHISKER SERIES notes
   // in the header comment.
-  TVMPlotSeriesType = (pstLine, pstBar, pstWhisker);
+  TVMPlotSeriesType = (pstLine, pstBar, pstWhisker, pstStep);
 
   // Which corner of the plot rectangle the legend panel sits in.
   TVMPlotLegendCorner = (lcTopRight, lcTopLeft, lcBottomRight, lcBottomLeft);
@@ -230,6 +284,15 @@ type
   TVMPlotScrollMode = (psmNone, psmInfinite, psmFinite, psmRepeat);
   // The symbols PlotPressure draws.
   TVMPlotPressureKind = (ppkSystolic, ppkDiastolic, ppkMean, ppkPulse, ppkCVP);
+  // How several bar series share an X position - see the header note.
+  TVMPlotBarMode = (pbmOverlap, pbmStacked, pbmGrouped);
+  // Where AddLabel's text sits against its point.
+  TVMPlotLabelAlign = (plaRight, plaLeft, plaAbove, plaBelow, plaCentre);
+  TVMPlotRefKind = (prkH, prkSeg);
+  TVMPlotPointEvent = procedure(Sender: TObject; X, Y: Double;
+    Button: TMouseButton; Shift: TShiftState) of object;
+  TVMPlotMoveEvent = procedure(Sender: TObject; X, Y: Double;
+    Shift: TShiftState) of object;
 
   { TVMPlotSeriesStyle }
 
@@ -245,6 +308,9 @@ type
     FBarWidth: Single;
     FSegments: Boolean;
     FAxis: TVMPlotYAxis;
+    FVisible, FShowInLegend: Boolean;
+    procedure SetVisible(AValue: Boolean);
+    procedure SetShowInLegend(AValue: Boolean);
     procedure SetAxis(AValue: TVMPlotYAxis);
     procedure SetSegments(AValue: Boolean);
     procedure SetLineColor(AValue: TColor);
@@ -286,6 +352,11 @@ type
     property Segments: Boolean read FSegments write SetSegments default False;
     // pyaY2 plots a pstLine series against the second (right-hand) Y axis.
     property Axis: TVMPlotYAxis read FAxis write SetAxis default pyaY1;
+    // False hides the series (and leaves it out of the fit) without
+    // touching its data.
+    property Visible: Boolean read FVisible write SetVisible default True;
+    // False keeps a named series out of the legend.
+    property ShowInLegend: Boolean read FShowInLegend write SetShowInLegend default True;
   end;
 
   { TVMPlotSeriesStyles }
@@ -325,6 +396,9 @@ type
     X: Double;
     Color: TColor;
     Caption: string;
+    Styled: Boolean;            // the overload with a line style and width
+    Style: TVMPlotLineStyle;
+    Width: Single;
   end;
 
   // One PlotPressure symbol, on the Y1 axis.
@@ -333,6 +407,34 @@ type
     Kind: TVMPlotPressureKind;
     Guide: Boolean;
     Color: TColor;
+  end;
+
+  // AddYMarker (prkH: YA only) or AddLine (prkSeg).
+  TVMPlotRefLine = record
+    Kind: TVMPlotRefKind;
+    XA, YA, XB, YB: Double;
+    Color: TColor;
+    Style: TVMPlotLineStyle;
+    Width: Single;
+    Axis: TVMPlotYAxis;
+    Arrow: Boolean;
+    Caption: string;
+  end;
+
+  // AddLabel.
+  TVMPlotLabel = record
+    X, Y: Double;
+    Text: string;
+    Color: TColor;
+    Axis: TVMPlotYAxis;
+    Align: TVMPlotLabelAlign;
+  end;
+
+  // AddFillBetween.
+  TVMPlotFill = record
+    A, B: Integer;
+    Color: TColor;
+    Opacity: Double;
   end;
 
   { TVMPlot2D }
@@ -392,6 +494,54 @@ type
     FShowXAxis, FShowY1Axis, FShowY2Axis: Boolean;
     FLinesAllocated: Integer;                       // NewLine's counter
     FPressures: array of TVMPlotPressureMark;
+    // --- features taken from the demos (see the header note) ---
+    FBarColors: array[0..VMPlotMaxSeries - 1] of array of TColor;
+    FBarMode: TVMPlotBarMode;
+    FRefLines: array of TVMPlotRefLine;
+    FRefTex: array of TVMPlotTextTexture;
+    FLabels: array of TVMPlotLabel;
+    FLabelTex: array of TVMPlotTextTexture;
+    FFills: array of TVMPlotFill;
+    FShowLegend: Boolean;
+    FYHeadroom: Double;
+    FIncX, FIncY1: Boolean;
+    FIncXMin, FIncXMax, FIncY1Min, FIncY1Max: Double;
+    FClipData, FEqualAspect, FXLog, FY1Log: Boolean;
+    FUpdateCount: Integer;
+    FBoundsDirty: Boolean;
+    FPlotL, FPlotB, FPlotPixW, FPlotPixH: Integer;   // the plot rectangle last drawn
+    FCursorX: Double;
+    FShowCursor, FShowCursorValues, FCursorMouse, FDragCur: Boolean;
+    FCursorColor: TColor;
+    FCursorKey: string;
+    FCursorTex: array of TVMPlotTextTexture;
+    FOnCursorChange: TNotifyEvent;
+    FOnPlotClick: TVMPlotPointEvent;
+    FOnPlotMouseMove: TVMPlotMoveEvent;
+    function MapX(x: Double): Double;
+    function MapY(y: Double; OnY2: Boolean): Double;
+    function PixX(x: Double): Double;
+    function PixY(y: Double; OnY2: Boolean): Double;
+    function FormatY1Tick(v: Double): string;
+    function InLegend(i: Integer): Boolean;
+    procedure BarRect(iser, i: Integer; hw: Double; out X0, X1, Y0, Y1: Double);
+    procedure DrawSeriesLine(iser: Integer; YLo, YHi: Double; ClampY: Boolean);
+    procedure DrawFills(OnY2: Boolean);
+    procedure SetRefLineStyle(AStyle: TVMPlotLineStyle; AWidth: Single);
+    procedure DrawRefLines;
+    procedure DrawLabels;
+    procedure DrawCursor;
+    procedure SetBarMode(AValue: TVMPlotBarMode);
+    procedure SetShowLegend(AValue: Boolean);
+    procedure SetYHeadroom(AValue: Double);
+    procedure SetClipData(AValue: Boolean);
+    procedure SetEqualAspect(AValue: Boolean);
+    procedure SetXLog(AValue: Boolean);
+    procedure SetY1Log(AValue: Boolean);
+    procedure SetCursorX(AValue: Double);
+    procedure SetShowCursor(AValue: Boolean);
+    procedure SetShowCursorValues(AValue: Boolean);
+    procedure SetCursorColor(AValue: TColor);
     procedure SetY2AxisTitle(const AValue: string);
     procedure SetXAxisFormat(AValue: TVMPlotXAxisFormat);
     procedure SetXScrollMode(AValue: TVMPlotScrollMode);
@@ -417,7 +567,7 @@ type
     procedure FreeTextTexture(var Tex: TVMPlotTextTexture);
     procedure FreeAllTextures;
     function CreateTextTexture(const S: string; FontSize: Integer;
-      Bold: Boolean): TVMPlotTextTexture;
+      Bold: Boolean; AColor: TColor = clBlack): TVMPlotTextTexture;
     procedure BuildTextures;
     procedure DrawTextTexture(const Tex: TVMPlotTextTexture;
       X, Y, AngleDeg, HAlign, VAlign: Double);
@@ -437,6 +587,10 @@ type
     procedure RecomputeBounds;
     procedure EnsureUserDataStarted;
     function RenderScene: Boolean;
+  protected
+    procedure MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseMove(Shift: TShiftState; X, Y: Integer); override;
+    procedure MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer); override;
   public
     constructor Create(TheOwner: TComponent); override;
     destructor Destroy; override;
@@ -508,7 +662,73 @@ type
     procedure PlotPressure(ATime, APressure: Double; AKind: TVMPlotPressureKind;
       AGuideLine: Boolean = False; AColor: TColor = clBlack);
     procedure ClearPressures;
+    // --- features taken from the demos (see the header note) ---
+    // Back to a new component's state, the titles apart.
+    procedure Reset;
+    // Every series slot back to its default style (palette colour, solid
+    // line, no marker, no name, Y1, visible).
+    procedure ResetStyles;
+    // Put off the refit (and the repaint) while many points go in.
+    procedure BeginUpdate;
+    procedure EndUpdate;
+    // A horizontal line at Y across the plot, captioned at its right end.
+    procedure AddYMarker(Y: Double; AColor: TColor; const ACaption: string = '';
+      AStyle: TVMPlotLineStyle = plsDash; AWidth: Single = 1.5;
+      AAxis: TVMPlotYAxis = pyaY1);
+    procedure ClearYMarkers;
+    // A straight segment in data units, captioned at its middle; AArrow
+    // puts a head (constant in pixels) on the (X1, Y1) end.
+    procedure AddLine(X0, Y0, X1, Y1: Double; AColor: TColor;
+      AStyle: TVMPlotLineStyle = plsSolid; AWidth: Single = 1.5;
+      AArrow: Boolean = False; const ACaption: string = '';
+      AAxis: TVMPlotYAxis = pyaY1);
+    procedure ClearLines;
+    // An X marker with its own line style and width.
+    procedure AddXMarker(X: Double; AColor: TColor; const ACaption: string;
+      AStyle: TVMPlotLineStyle; AWidth: Single = 1.5); overload;
+    // Text at a data point.
+    procedure AddLabel(X, Y: Double; const AText: string; AColor: TColor = clBlack;
+      AAlign: TVMPlotLabelAlign = plaRight; AAxis: TVMPlotYAxis = pyaY1);
+    procedure ClearLabels;
+    // Shades between series A and B (the same number of points, on A's X).
+    procedure AddFillBetween(A, B: Integer; AColor: TColor; AOpacity: Double = 0.25);
+    procedure ClearFills;
+    // The fit also covers these values (a minimum extent).
+    procedure IncludeX(AMin, AMax: Double);
+    procedure IncludeY1(AMin, AMax: Double);
+    procedure ClearInclude;
+    // One colour per bar of bar series Index (bars beyond the array keep
+    // the series colour); an empty array goes back to one colour.
+    procedure SetBarColors(Index: Integer; const Colors: array of TColor);
+    // Bins Data (any shape) into Bins equal bins over its range and makes
+    // series Index a bar series of the counts, or of the density.
+    procedure SetHistogram(Index: Integer; const Data: TVMobj; Bins: Integer;
+      AColor: TColor; const AName: string = ''; Density: Boolean = False);
+    // Series Index' value at X by linear interpolation; False outside its
+    // X range or across a gap.
+    function ValueAt(Index: Integer; X: Double; out Y: Double): Boolean;
+    // Control pixels (as the mouse events give them) to data units on X
+    // and Y1; False outside the plot rectangle (X and Y are still set).
+    function PixelToData(PX, PY: Integer; out X, Y: Double): Boolean;
+    procedure DataToPixel(X, Y: Double; out PX, PY: Integer);
+    // The bar under a control pixel, topmost series first.
+    function BarAt(PX, PY: Integer; out ASeries, AIndex: Integer): Boolean;
+    property CursorX: Double read FCursorX write SetCursorX;
   published
+    property BarMode: TVMPlotBarMode read FBarMode write SetBarMode default pbmOverlap;
+    property ShowLegend: Boolean read FShowLegend write SetShowLegend default True;
+    property YHeadroom: Double read FYHeadroom write SetYHeadroom;
+    property ClipData: Boolean read FClipData write SetClipData default False;
+    property EqualAspect: Boolean read FEqualAspect write SetEqualAspect default False;
+    property XLog: Boolean read FXLog write SetXLog default False;
+    property Y1Log: Boolean read FY1Log write SetY1Log default False;
+    property ShowCursor: Boolean read FShowCursor write SetShowCursor default False;
+    property ShowCursorValues: Boolean read FShowCursorValues write SetShowCursorValues default False;
+    property CursorMouse: Boolean read FCursorMouse write FCursorMouse default False;
+    property CursorColor: TColor read FCursorColor write SetCursorColor default clGray;
+    property OnCursorChange: TNotifyEvent read FOnCursorChange write FOnCursorChange;
+    property OnPlotClick: TVMPlotPointEvent read FOnPlotClick write FOnPlotClick;
+    property OnPlotMouseMove: TVMPlotMoveEvent read FOnPlotMouseMove write FOnPlotMouseMove;
     property Y2AxisTitle: string read FY2AxisTitle write SetY2AxisTitle;
     property XAxisFormat: TVMPlotXAxisFormat read FXAxisFormat write SetXAxisFormat default pxfNumber;
     property XScrollMode: TVMPlotScrollMode read FXScrollMode write SetXScrollMode default psmNone;
@@ -532,6 +752,11 @@ type
     // whichever corner the data crowds.
     property LegendCorner: TVMPlotLegendCorner read FLegendCorner write SetLegendCorner default lcTopRight;
   end;
+
+// The default series palette (ten colours, wrapping), and a colour part
+// of the way from C0 to C1 (T in 0..1) for ramps.
+function VMPlotPaletteColor(Index: Integer): TColor;
+function VMPlotBlendColor(C0, C1: TColor; T: Double): TColor;
 
 procedure Register;
 
@@ -568,6 +793,53 @@ const
   DefaultPaletteG: array[0..9] of Byte = (119, 127, 160, 39, 103, 86, 119, 127, 189, 190);
   DefaultPaletteB: array[0..9] of Byte = (180, 14, 44, 40, 189, 75, 194, 127, 34, 207);
 
+function VMPlotPaletteColor(Index: Integer): TColor;
+begin
+  Index := Abs(Index) mod 10;
+  result := RGBToColor(DefaultPaletteR[Index], DefaultPaletteG[Index], DefaultPaletteB[Index]);
+end;
+
+function VMPlotBlendColor(C0, C1: TColor; T: Double): TColor;
+var
+  a, b: TColor;
+begin
+  a := ColorToRGB(C0);
+  b := ColorToRGB(C1);
+  T := EnsureRange(T, 0, 1);
+  result := RGBToColor(
+    Round((a and $FF) + T * ((b and $FF) - (a and $FF))),
+    Round(((a shr 8) and $FF) + T * (((b shr 8) and $FF) - ((a shr 8) and $FF))),
+    Round(((a shr 16) and $FF) + T * (((b shr 16) and $FF) - ((a shr 16) and $FF))));
+end;
+
+// Ticks for a logarithmic axis whose range lo..hi is already in log10
+// units: the decades (every n-th when there are many), with 2 and 5 times
+// each when the range is under a decade and a half.
+function LogTicks(lo, hi: Double): TVMPlotDoubleArray;
+const
+  Mant: array[0..2] of Double = (1, 2, 5);
+var
+  k, m, n, stepk, nm: Integer;
+  v: Double;
+begin
+  SetLength(result, 0);
+  n := 0;
+  stepk := Max(1, Ceil((hi - lo) / 8));
+  if hi - lo < 1.5 then nm := 3 else nm := 1;
+  k := Floor(lo);
+  while k <= Ceil(hi) do begin
+    for m := 0 to nm - 1 do begin
+      v := k + Log10(Mant[m]);
+      if (v >= lo - 1e-9) and (v <= hi + 1e-9) then begin
+        SetLength(result, n + 1);
+        result[n] := v;
+        Inc(n);
+      end;
+    end;
+    Inc(k, stepk);
+  end;
+end;
+
 { TVMPlotSeriesStyle }
 
 constructor TVMPlotSeriesStyle.Create(ACollection: TCollection);
@@ -580,6 +852,8 @@ begin
   FMarkerSize := 6.0;
   FPlotType := pstLine;
   FBarWidth := 0.8;
+  FVisible := True;
+  FShowInLegend := True;
 end;
 
 function TVMPlotSeriesStyle.GetDisplayName: string;
@@ -655,6 +929,20 @@ begin
   AValue := EnsureRange(AValue, 0.05, 1.0);
   if FBarWidth = AValue then Exit;
   FBarWidth := AValue;
+  Changed(False);
+end;
+
+procedure TVMPlotSeriesStyle.SetVisible(AValue: Boolean);
+begin
+  if FVisible = AValue then Exit;
+  FVisible := AValue;
+  Changed(False);
+end;
+
+procedure TVMPlotSeriesStyle.SetShowInLegend(AValue: Boolean);
+begin
+  if FShowInLegend = AValue then Exit;
+  FShowInLegend := AValue;
   Changed(False);
 end;
 
@@ -834,6 +1122,8 @@ begin
   FShowY1Axis := True;
   FShowY2Axis := True;
   FY2Min := 0; FY2Max := 1;
+  FShowLegend := True;
+  FCursorColor := clGray;
 
   // Default to the same "exp(-0.1x^2).{sin(3x),cos(3x)}" example the
   // Graphs/Plot2D demo builds in its own FormCreate (uplot2dmain.pas), so a
@@ -1006,7 +1296,7 @@ end;
 function TVMPlot2D.SeriesOnY2(iser: Integer): Boolean;
 begin
   result := (FSeriesStyles[iser].Axis = pyaY2) and
-    (FSeriesStyles[iser].PlotType = pstLine);
+    (FSeriesStyles[iser].PlotType in [pstLine, pstStep]);
 end;
 
 // The right-hand axis is drawn once something uses it: a series on it
@@ -1027,6 +1317,10 @@ var
   t: Int64;
   Sign: string;
 begin
+  if FXLog then begin
+    result := FormatTick(Power(10, v));
+    Exit;
+  end;
   case FXAxisFormat of
     pxfHMS, pxfHM, pxfMS: begin
       t := Round(Abs(v));
@@ -1400,21 +1694,26 @@ const
   Pad = 2;    // the caption panel's margin round the text
 var
   i: Integer;
-  px, LineTop, tx, ty: Double;
+  px, LineTop, tx, ty, xv: Double;
   Clr: TColor;
   HasTex: Boolean;
 begin
   if Length(FXMarkers) = 0 then Exit;
   LineTop := PlotBottom + PlotH - BarH;
   for i := 0 to High(FXMarkers) do begin
-    if (FXMarkers[i].X < FXMin) or (FXMarkers[i].X > FXMax) then Continue;
-    px := PlotLeft + (FXMarkers[i].X - FXMin) / (FXMax - FXMin) * PlotW;
+    xv := MapX(FXMarkers[i].X);
+    if IsNan(xv) or (xv < FXMin) or (xv > FXMax) then Continue;
+    px := PlotLeft + (xv - FXMin) / (FXMax - FXMin) * PlotW;
     Clr := ColorToRGB(FXMarkers[i].Color);
     glDisable(GL_TEXTURE_2D);
     glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
-    glLineWidth(1.5);
-    glEnable(GL_LINE_STIPPLE);
-    glLineStipple(2, $0F0F);   // 8 px on, 8 px off - finer than plsDash
+    if FXMarkers[i].Styled then
+      SetRefLineStyle(FXMarkers[i].Style, FXMarkers[i].Width)
+    else begin
+      glLineWidth(1.5);
+      glEnable(GL_LINE_STIPPLE);
+      glLineStipple(2, $0F0F);   // 8 px on, 8 px off - finer than plsDash
+    end;
     glBegin(GL_LINES);
       glVertex2d(px, PlotBottom); glVertex2d(px, LineTop);
     glEnd;
@@ -1454,8 +1753,12 @@ var
   Clr: TColor;
 begin
   for i := 0 to High(FXBands) do begin
-    a := Max(FXBands[i].X0, FXMin);
-    b := Min(FXBands[i].X1, FXMax);
+    a := MapX(FXBands[i].X0);
+    b := MapX(FXBands[i].X1);
+    if IsNan(b) then Continue;
+    if IsNan(a) then a := FXMin;   // a log axis: the band starts at or below zero
+    a := Max(a, FXMin);
+    b := Min(b, FXMax);
     if b <= a then Continue;
     Clr := ColorToRGB(FXBands[i].Color);
     glColor4ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF, 40);
@@ -1482,8 +1785,12 @@ begin
   if result = 0 then result := 16;
   BarTop := PlotBottom + PlotH;
   for i := 0 to High(FXBands) do begin
-    a := Max(FXBands[i].X0, FXMin);
-    b := Min(FXBands[i].X1, FXMax);
+    a := MapX(FXBands[i].X0);
+    b := MapX(FXBands[i].X1);
+    if IsNan(b) then Continue;
+    if IsNan(a) then a := FXMin;   // a log axis: the band starts at or below zero
+    a := Max(a, FXMin);
+    b := Min(b, FXMax);
     if b <= a then Continue;
     pa := PlotLeft + (a - FXMin) / (FXMax - FXMin) * PlotW;
     pb := PlotLeft + (b - FXMin) / (FXMax - FXMin) * PlotW;
@@ -1615,7 +1922,7 @@ var
 begin
   glDisable(GL_LINE_STIPPLE);
   for iser := 0 to FSeriesCount - 1 do begin
-    if not HasWhiskerData(iser) then Continue;
+    if not HasWhiskerData(iser) or not FSeriesStyles[iser].Visible then Continue;
     hw := BarHalfWidth(iser);
     Clr := ColorToRGB(FSeriesStyles[iser].LineColor);
     glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
@@ -1654,29 +1961,34 @@ end;
 procedure TVMPlot2D.DrawBars;
 var
   iser, i: Integer;
-  hw, x, y: Double;
+  hw, x0, x1, y0, y1: Double;
   Clr: TColor;
 begin
   glDisable(GL_LINE_STIPPLE);
   for iser := 0 to FSeriesCount - 1 do begin
-    if FSeriesStyles[iser].PlotType <> pstBar then Continue;
+    if (FSeriesStyles[iser].PlotType <> pstBar) or not FSeriesStyles[iser].Visible then Continue;
     hw := BarHalfWidth(iser);
-    Clr := ColorToRGB(FSeriesStyles[iser].LineColor);
-    glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
     glBegin(GL_QUADS);
       for i := 0 to High(FXData[iser]) do begin
-        x := FXData[iser][i]; y := FYData[iser][i];
-        glVertex2d(x - hw, 0); glVertex2d(x + hw, 0);
-        glVertex2d(x + hw, y); glVertex2d(x - hw, y);
+        if IsNan(FYData[iser][i]) then Continue;
+        // SetBarColors' colour for this bar, or the series'
+        if i <= High(FBarColors[iser]) then Clr := ColorToRGB(FBarColors[iser][i])
+        else Clr := ColorToRGB(FSeriesStyles[iser].LineColor);
+        glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
+        BarRect(iser, i, hw, x0, x1, y0, y1);
+        glVertex2d(x0, y0); glVertex2d(x1, y0);
+        glVertex2d(x1, y1); glVertex2d(x0, y1);
       end;
     glEnd;
     glColor3ub(0, 0, 0);
     glLineWidth(1.0);
     for i := 0 to High(FXData[iser]) do begin
-      x := FXData[iser][i]; y := FYData[iser][i];
+      if IsNan(FYData[iser][i]) then Continue;
+      BarRect(iser, i, hw, x0, x1, y0, y1);
+      if y1 = y0 then Continue;    // an empty bar has no outline either
       glBegin(GL_LINE_LOOP);
-        glVertex2d(x - hw, 0); glVertex2d(x + hw, 0);
-        glVertex2d(x + hw, y); glVertex2d(x - hw, y);
+        glVertex2d(x0, y0); glVertex2d(x1, y0);
+        glVertex2d(x1, y1); glVertex2d(x0, y1);
       glEnd;
     end;
   end;
@@ -1714,6 +2026,11 @@ begin
   for i := 0 to High(FLegendTex) do FreeTextTexture(FLegendTex[i]);
   for i := 0 to High(FXBandTex) do FreeTextTexture(FXBandTex[i]);
   for i := 0 to High(FXMarkerTex) do FreeTextTexture(FXMarkerTex[i]);
+  for i := 0 to High(FRefTex) do FreeTextTexture(FRefTex[i]);
+  for i := 0 to High(FLabelTex) do FreeTextTexture(FLabelTex[i]);
+  for i := 0 to High(FCursorTex) do FreeTextTexture(FCursorTex[i]);
+  SetLength(FCursorTex, 0);
+  FCursorKey := '';
 end;
 
 // Recomputes the combined bounding box (every series' X and Y alike) -
@@ -1733,42 +2050,111 @@ const
   BarXMarginFrac = 0.02;   // bars already carry half a bar of space at each end
 var
   i, iser: Integer;
-  XMargin, YMargin, hw, xv, yv: Double;
+  XMargin, YMargin, hw, xv, yv, bx0, bx1, by0, by1, sx, sy, c, half: Double;
   HasX, HasY1, HasY2, HasBars, HasRealBars, OnY2: Boolean;
   OldXTicks, OldYTicks, OldY2Ticks: TVMPlotDoubleArray;
+
+  procedure AddX(v: Double);
+  begin
+    if IsNan(v) or IsInfinite(v) then Exit;
+    if not HasX then begin FXMin := v; FXMax := v; HasX := True; end
+    else begin
+      if v < FXMin then FXMin := v;
+      if v > FXMax then FXMax := v;
+    end;
+  end;
+
+  procedure AddY1(v: Double);
+  begin
+    if IsNan(v) or IsInfinite(v) then Exit;
+    if not HasY1 then begin FYMin := v; FYMax := v; HasY1 := True; end
+    else begin
+      if v < FYMin then FYMin := v;
+      if v > FYMax then FYMax := v;
+    end;
+  end;
+
+  procedure AddY2(v: Double);
+  begin
+    if IsNan(v) or IsInfinite(v) then Exit;
+    if not HasY2 then begin FY2Min := v; FY2Max := v; HasY2 := True; end
+    else begin
+      if v < FY2Min then FY2Min := v;
+      if v > FY2Max then FY2Max := v;
+    end;
+  end;
+
 begin
+  // between BeginUpdate and EndUpdate the fit waits
+  if FUpdateCount > 0 then begin
+    FBoundsDirty := True;
+    Exit;
+  end;
   HasX := False; HasY1 := False; HasY2 := False;
+  // line series (bars and whiskers are fitted by their rectangles below);
+  // a point with a NaN, or with a value a log axis cannot show, is left out
   for iser := 0 to FSeriesCount - 1 do begin
+    if (FSeriesStyles[iser].PlotType in [pstBar, pstWhisker]) or
+       not FSeriesStyles[iser].Visible then Continue;
     OnY2 := SeriesOnY2(iser);
     for i := 0 to High(FXData[iser]) do begin
-      xv := FXData[iser][i]; yv := FYData[iser][i];
-      if not HasX then begin FXMin := xv; FXMax := xv; HasX := True; end
-      else begin
-        if xv < FXMin then FXMin := xv;
-        if xv > FXMax then FXMax := xv;
-      end;
-      if OnY2 then begin
-        if not HasY2 then begin FY2Min := yv; FY2Max := yv; HasY2 := True; end
-        else begin
-          if yv < FY2Min then FY2Min := yv;
-          if yv > FY2Max then FY2Max := yv;
-        end;
-      end else begin
-        if not HasY1 then begin FYMin := yv; FYMax := yv; HasY1 := True; end
-        else begin
-          if yv < FYMin then FYMin := yv;
-          if yv > FYMax then FYMax := yv;
-        end;
-      end;
+      xv := MapX(FXData[iser][i]);
+      yv := MapY(FYData[iser][i], OnY2);
+      if IsNan(xv) or IsNan(yv) then Continue;
+      AddX(xv);
+      if OnY2 then AddY2(yv) else AddY1(yv);
     end;
   end;
   // PlotPressure symbols are data too (on Y1)
   for i := 0 to High(FPressures) do begin
-    xv := FPressures[i].X; yv := FPressures[i].Y;
-    if not HasX then begin FXMin := xv; FXMax := xv; HasX := True; end
-    else begin FXMin := Min(FXMin, xv); FXMax := Max(FXMax, xv); end;
-    if not HasY1 then begin FYMin := yv; FYMax := yv; HasY1 := True; end
-    else begin FYMin := Min(FYMin, yv); FYMax := Max(FYMax, yv); end;
+    AddX(MapX(FPressures[i].X));
+    AddY1(MapY(FPressures[i].Y, False));
+  end;
+  // reference lines are there to be seen: Y markers and segments count
+  for i := 0 to High(FRefLines) do begin
+    OnY2 := FRefLines[i].Axis = pyaY2;
+    if FRefLines[i].Kind = prkSeg then begin
+      AddX(MapX(FRefLines[i].XA));
+      AddX(MapX(FRefLines[i].XB));
+      yv := MapY(FRefLines[i].YB, OnY2);
+      if OnY2 then AddY2(yv) else AddY1(yv);
+    end;
+    yv := MapY(FRefLines[i].YA, OnY2);
+    if OnY2 then AddY2(yv) else AddY1(yv);
+  end;
+  if FIncX then begin AddX(MapX(FIncXMin)); AddX(MapX(FIncXMax)); end;
+  if FIncY1 then begin AddY1(MapY(FIncY1Min, False)); AddY1(MapY(FIncY1Max, False)); end;
+
+  // Bar series reach half a bar beyond their outermost X, and always down
+  // (or up) to y = 0 - see the BAR SERIES header note. Stacked bars reach
+  // their running total.
+  HasBars := False;
+  HasRealBars := False;
+  for iser := 0 to FSeriesCount - 1 do begin
+    if (FSeriesStyles[iser].PlotType <> pstBar) or (Length(FXData[iser]) = 0) or
+       not FSeriesStyles[iser].Visible then Continue;
+    HasBars := True;
+    HasRealBars := True;
+    hw := BarHalfWidth(iser);
+    for i := 0 to High(FXData[iser]) do begin
+      if IsNan(FYData[iser][i]) then Continue;
+      BarRect(iser, i, hw, bx0, bx1, by0, by1);
+      AddX(bx0); AddX(bx1);
+      AddY1(by0); AddY1(by1);
+    end;
+    AddY1(0);
+  end;
+  // Whisker series: half a box beyond the outermost X, and the whisker ends.
+  for iser := 0 to FSeriesCount - 1 do begin
+    if not HasWhiskerData(iser) or not FSeriesStyles[iser].Visible then Continue;
+    HasBars := True;   // category-style X: the same small X margin as bars
+    hw := BarHalfWidth(iser);
+    for i := 0 to High(FXData[iser]) do begin
+      AddX(FXData[iser][i] - hw);
+      AddX(FXData[iser][i] + hw);
+      AddY1(FWLo[iser][i]);
+      AddY1(FWHi[iser][i]);
+    end;
   end;
   // every series still empty - nothing to fit, unless X and Y1 are both
   // fixed, when the empty axes are drawn (see the POLYGRAPH FEATURES note)
@@ -1776,36 +2162,6 @@ begin
   if not HasX then begin FXMin := 0; FXMax := 1; end;
   if not HasY1 then begin FYMin := 0; FYMax := 1; end;   // only Y2 series so far
   if not HasY2 then begin FY2Min := 0; FY2Max := 1; end;
-
-  // Bar series reach half a bar beyond their outermost X, and always down
-  // (or up) to y = 0 - see the BAR SERIES header note.
-  HasBars := False;
-  HasRealBars := False;
-  for iser := 0 to FSeriesCount - 1 do begin
-    if (FSeriesStyles[iser].PlotType <> pstBar) or (Length(FXData[iser]) = 0) then Continue;
-    HasBars := True;
-    HasRealBars := True;
-    hw := BarHalfWidth(iser);
-    for i := 0 to High(FXData[iser]) do begin
-      FXMin := Min(FXMin, FXData[iser][i] - hw);
-      FXMax := Max(FXMax, FXData[iser][i] + hw);
-    end;
-    FYMin := Min(FYMin, 0);
-    FYMax := Max(FYMax, 0);
-  end;
-  // Whisker series: half a box beyond the outermost X, and the whisker
-  // ends (FYData only holds the box midpoints).
-  for iser := 0 to FSeriesCount - 1 do begin
-    if not HasWhiskerData(iser) then Continue;
-    HasBars := True;   // category-style X: the same small X margin as bars
-    hw := BarHalfWidth(iser);
-    for i := 0 to High(FXData[iser]) do begin
-      FXMin := Min(FXMin, FXData[iser][i] - hw);
-      FXMax := Max(FXMax, FXData[iser][i] + hw);
-      FYMin := Min(FYMin, Min(FWLo[iser][i], FWHi[iser][i]));
-      FYMax := Max(FYMax, Max(FWLo[iser][i], FWHi[iser][i]));
-    end;
-  end;
 
   if HasBars then XMargin := (FXMax - FXMin) * BarXMarginFrac
   else XMargin := (FXMax - FXMin) * MarginFrac;
@@ -1816,23 +2172,48 @@ begin
   // all-non-negative bars stand on the axis itself, with no margin below
   if not (HasRealBars and (FYMin >= 0)) then FYMin := FYMin - YMargin;
   FYMax := FYMax + YMargin;
+  if FYHeadroom > 0 then FYMax := FYMax + FYHeadroom * (FYMax - FYMin);
   YMargin := (FY2Max - FY2Min) * MarginFrac;
   if YMargin = 0 then YMargin := 1;
   FY2Min := FY2Min - YMargin; FY2Max := FY2Max + YMargin;
 
   // a fixed axis (SetXAxis and friends) replaces the fit outright
-  if FXFixed then begin FXMin := FFixXMin; FXMax := FFixXMax; end;
-  if FY1Fixed then begin FYMin := FFixY1Min; FYMax := FFixY1Max; end;
+  if FXFixed then begin
+    xv := MapX(FFixXMin); yv := MapX(FFixXMax);
+    if not (IsNan(xv) or IsNan(yv)) then begin FXMin := xv; FXMax := yv; end;
+  end;
+  if FY1Fixed then begin
+    xv := MapY(FFixY1Min, False); yv := MapY(FFixY1Max, False);
+    if not (IsNan(xv) or IsNan(yv)) then begin FYMin := xv; FYMax := yv; end;
+  end;
   if FY2Fixed then begin FY2Min := FFixY2Min; FY2Max := FFixY2Max; end;
+
+  // EqualAspect: the same data units per pixel on X and Y1, by widening
+  // whichever axis has the finer scale about its centre. Needs the plot
+  // rectangle, so it takes effect from the first paint.
+  if FEqualAspect and (FPlotPixW > 0) and (FPlotPixH > 0) and
+     not (FXLog or FY1Log) then begin
+    sx := (FXMax - FXMin) / FPlotPixW;
+    sy := (FYMax - FYMin) / FPlotPixH;
+    if sx > sy then begin
+      c := 0.5 * (FYMin + FYMax); half := 0.5 * sx * FPlotPixH;
+      FYMin := c - half; FYMax := c + half;
+    end else begin
+      c := 0.5 * (FXMin + FXMax); half := 0.5 * sy * FPlotPixW;
+      FXMin := c - half; FXMax := c + half;
+    end;
+  end;
 
   OldXTicks := FXTicks; OldYTicks := FYTicks; OldY2Ticks := FY2Ticks;
   if FUseXTickLabels then FXTicks := Copy(FXTickLabelPos, 0, Length(FXTickLabelPos))
+  else if FXLog then FXTicks := LogTicks(FXMin, FXMax)
   else if FXFixed and (FFixXInterval > 0) then
     FXTicks := IntervalTicks(FXMin, FXMax, FFixXInterval)
   else if FXAxisFormat in [pxfHMS, pxfMS] then FXTicks := ComputeTimeTicks(FXMin, FXMax, 8, 1)
   else if FXAxisFormat = pxfHM then FXTicks := ComputeTimeTicks(FXMin, FXMax, 8, 60)
   else FXTicks := ComputeTicks(FXMin, FXMax, 8);
-  if FY1Fixed and (FFixY1Interval > 0) then
+  if FY1Log then FYTicks := LogTicks(FYMin, FYMax)
+  else if FY1Fixed and (FFixY1Interval > 0) then
     FYTicks := IntervalTicks(FYMin, FYMax, FFixY1Interval)
   else FYTicks := ComputeTicks(FYMin, FYMax, 6);
   if FY2Fixed and (FFixY2Interval > 0) then
@@ -2055,7 +2436,7 @@ begin
 
   // a zero line that is carrying an axis (ZeroXAxis/ZeroY1Axis) is drawn
   // dark, as the axis it is; otherwise the usual grey gridline
-  if (FYMin < 0) and (FYMax > 0) then begin
+  if (FYMin < 0) and (FYMax > 0) and not FY1Log then begin
     if FZeroXAxis then glColor3f(0.2, 0.2, 0.2) else glColor3f(0.55, 0.55, 0.55);
     glBegin(GL_LINES);
       glVertex2d(FXMin, 0); glVertex2d(FXMax, 0);
@@ -2063,7 +2444,7 @@ begin
   end;
   // not on a category axis (SetXTickLabels), where x = 0 is just the
   // first category and the line would cut through its bar
-  if (FXMin < 0) and (FXMax > 0) and not FUseXTickLabels then begin
+  if (FXMin < 0) and (FXMax > 0) and not FUseXTickLabels and not FXLog then begin
     if FZeroY1Axis then glColor3f(0.2, 0.2, 0.2) else glColor3f(0.55, 0.55, 0.55);
     glBegin(GL_LINES);
       glVertex2d(0, FYMin); glVertex2d(0, FYMax);
@@ -2220,19 +2601,25 @@ end;
 procedure TVMPlot2D.DrawMarkers(PlotLeft, PlotBottom, PlotW, PlotH: Integer);
 var
   iser, i: Integer;
-  PX, PY, YLo, YHi: Double;
+  PX, PY, YLo, YHi, xv, yv: Double;
+  OnY2: Boolean;
 begin
   for iser := 0 to FSeriesCount - 1 do begin
-    if (FSeriesStyles[iser].MarkerShape = pmsNone) or
-       (FSeriesStyles[iser].PlotType <> pstLine) then Continue;
+    if (FSeriesStyles[iser].MarkerShape = pmsNone) or not FSeriesStyles[iser].Visible or
+       not (FSeriesStyles[iser].PlotType in [pstLine, pstStep]) then Continue;
+    OnY2 := SeriesOnY2(iser);
     // against the series' own Y axis; a value beyond a fixed range sits
     // on the edge, as its line does (the caller's scissor box hides
     // points beyond a fixed X range)
     if SeriesOnY2(iser) then begin YLo := FY2Min; YHi := FY2Max; end
     else begin YLo := FYMin; YHi := FYMax; end;
     for i := 0 to High(FXData[iser]) do begin
-      PX := PlotLeft + (FXData[iser][i] - FSweepShift - FXMin) / (FXMax - FXMin) * PlotW;
-      PY := PlotBottom + (EnsureRange(FYData[iser][i], YLo, YHi) - YLo) / (YHi - YLo) * PlotH;
+      xv := MapX(FXData[iser][i]);
+      yv := MapY(FYData[iser][i], OnY2);
+      if IsNan(xv) or IsNan(yv) then Continue;       // a gap, or off a log axis
+      if FClipData and ((yv < YLo) or (yv > YHi)) then Continue;
+      PX := PlotLeft + (xv - FSweepShift - FXMin) / (FXMax - FXMin) * PlotW;
+      PY := PlotBottom + (EnsureRange(yv, YLo, YHi) - YLo) / (YHi - YLo) * PlotH;
       DrawMarker(PX, PY, FSeriesStyles[iser].MarkerShape,
         FSeriesStyles[iser].MarkerSize, FSeriesStyles[iser].LineColor);
     end;
@@ -2245,7 +2632,7 @@ end;
 // GL texture. Ported unchanged from uplot2dmain.pas - see the TEXT
 // RENDERING note there. Must run with a current GL context.
 function TVMPlot2D.CreateTextTexture(const S: string; FontSize: Integer;
-  Bold: Boolean): TVMPlotTextTexture;
+  Bold: Boolean; AColor: TColor = clBlack): TVMPlotTextTexture;
 var
   Bmp: TBitmap;
   IntfImg: TLazIntfImage;
@@ -2253,7 +2640,9 @@ var
   c: TFPColor;
   lum: Byte;
   TexPixels: array of Byte;
+  TC: TColor;
 begin
+  TC := ColorToRGB(AColor);
   Bmp := TBitmap.Create;
   try
     Bmp.Canvas.Font.Size := FontSize;
@@ -2280,9 +2669,9 @@ begin
         for x := 0 to W - 1 do begin
           c := IntfImg.Colors[x, y];
           lum := (c.red shr 8 + c.green shr 8 + c.blue shr 8) div 3;
-          TexPixels[(y * W + x) * 4 + 0] := 0;
-          TexPixels[(y * W + x) * 4 + 1] := 0;
-          TexPixels[(y * W + x) * 4 + 2] := 0;
+          TexPixels[(y * W + x) * 4 + 0] := TC and $FF;
+          TexPixels[(y * W + x) * 4 + 1] := (TC shr 8) and $FF;
+          TexPixels[(y * W + x) * 4 + 2] := (TC shr 16) and $FF;
           TexPixels[(y * W + x) * 4 + 3] := 255 - lum;
         end;
     finally
@@ -2325,7 +2714,7 @@ begin
 
   SetLength(FYTickTex, Length(FYTicks));
   for i := 0 to High(FYTicks) do
-    FYTickTex[i] := CreateTextTexture(FormatTick(FYTicks[i]), 8, False);
+    FYTickTex[i] := CreateTextTexture(FormatY1Tick(FYTicks[i]), 8, False);
 
   FY2AxisTitleTex := CreateTextTexture(FY2AxisTitle, 10, False);
   SetLength(FY2TickTex, Length(FY2Ticks));
@@ -2346,6 +2735,16 @@ begin
   for i := 0 to High(FXMarkers) do
     if FXMarkers[i].Caption <> '' then
       FXMarkerTex[i] := CreateTextTexture(FXMarkers[i].Caption, 9, True);
+
+  SetLength(FRefTex, Length(FRefLines));
+  for i := 0 to High(FRefLines) do
+    if FRefLines[i].Caption <> '' then
+      FRefTex[i] := CreateTextTexture(FRefLines[i].Caption, 9, True);
+
+  SetLength(FLabelTex, Length(FLabels));
+  for i := 0 to High(FLabels) do
+    if FLabels[i].Text <> '' then
+      FLabelTex[i] := CreateTextTexture(FLabels[i].Text, 9, False, FLabels[i].Color);
 end;
 
 // Draws Tex as a textured quad anchored at (X,Y) in the current (pixel-
@@ -2396,11 +2795,12 @@ var
   i, RowCount, RowH, ContentW, BoxW, BoxH, X0, Y0, RowY: Integer;
   Clr: TColor;
 begin
+  if not FShowLegend then Exit;
   RowCount := 0;
   ContentW := 0;
   RowH := 0;
   for i := 0 to FSeriesCount - 1 do
-    if FSeriesStyles[i].Name <> '' then begin
+    if InLegend(i) then begin
       Inc(RowCount);
       ContentW := Max(ContentW, SwatchW + SwatchGap + FLegendTex[i].W);
       RowH := Max(RowH, FLegendTex[i].H);
@@ -2432,7 +2832,7 @@ begin
 
   RowY := Y0 + BoxH - Padding;
   for i := 0 to FSeriesCount - 1 do begin
-    if FSeriesStyles[i].Name = '' then Continue;
+    if not InLegend(i) then Continue;
     RowY := RowY - RowH;
     if FSeriesStyles[i].PlotType = pstBar then begin
       // bar series: a small filled, outlined block instead of a line
@@ -2497,10 +2897,10 @@ begin
   // out the legend row.
   RowY := Y0 + BoxH - Padding;
   for i := 0 to FSeriesCount - 1 do begin
-    if FSeriesStyles[i].Name = '' then Continue;
+    if not InLegend(i) then Continue;
     RowY := RowY - RowH;
     if (FSeriesStyles[i].MarkerShape <> pmsNone) and
-       (FSeriesStyles[i].PlotType = pstLine) then
+       (FSeriesStyles[i].PlotType in [pstLine, pstStep]) then
       DrawMarker(X0 + Padding + SwatchW / 2, RowY + RowH / 2,
         FSeriesStyles[i].MarkerShape, Min(FSeriesStyles[i].MarkerSize, RowH - 2),
         FSeriesStyles[i].LineColor);
@@ -2511,7 +2911,7 @@ begin
   glColor4f(1, 1, 1, 1);
   RowY := Y0 + BoxH - Padding;
   for i := 0 to FSeriesCount - 1 do begin
-    if FSeriesStyles[i].Name = '' then Continue;
+    if not InLegend(i) then Continue;
     RowY := RowY - RowH;
     DrawTextTexture(FLegendTex[i], X0 + Padding + SwatchW + SwatchGap,
       RowY + RowH / 2, 0, 0, 0.5);
@@ -2612,6 +3012,19 @@ begin
   PlotBottom := BottomMargin;
   PlotW := Max(W - LeftMargin - RightMargin, 1);
   PlotH := Max(H - TopMargin - BottomMargin, 1);
+  // kept for the mouse and for pixel-space drawing; EqualAspect's fit
+  // depends on the rectangle, so it is redone when that changes
+  if (PlotW <> FPlotPixW) or (PlotH <> FPlotPixH) then begin
+    FPlotPixW := PlotW; FPlotPixH := PlotH;
+    if FEqualAspect and FHasData then begin
+      RecomputeBounds;
+      if not FTexturesBuilt then begin
+        BuildTextures;
+        FTexturesBuilt := True;
+      end;
+    end;
+  end;
+  FPlotL := PlotLeft; FPlotB := PlotBottom;
 
   glClearColor(1.0, 1.0, 1.0, 1.0);
   glViewport(0, 0, W, H);
@@ -2620,7 +3033,7 @@ begin
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-  if FHasData or (FXFixed and FY1Fixed) then begin
+  if (FHasData or (FXFixed and FY1Fixed)) and (FXMax > FXMin) and (FYMax > FYMin) then begin
     // --- pass 1: data-space plot (border/gridlines/line-strips) ---
     glViewport(PlotLeft, PlotBottom, PlotW, PlotH);
     glMatrixMode(GL_PROJECTION);
@@ -2647,28 +3060,18 @@ begin
         glLoadIdentity;
         glOrtho(FXMin, FXMax, FY2Min, FY2Max, -1, 1);
         glMatrixMode(GL_MODELVIEW);
-        YLo := FY2Min; YHi := FY2Max; ClampY := FY2Fixed;
+        YLo := FY2Min; YHi := FY2Max; ClampY := FY2Fixed and not FClipData;
       end else begin
-        YLo := FYMin; YHi := FYMax; ClampY := FY1Fixed;
+        YLo := FYMin; YHi := FYMax; ClampY := FY1Fixed and not FClipData;
       end;
+      DrawFills(Pass = 1);
       for iser := 0 to FSeriesCount - 1 do begin
-        if (FSeriesStyles[iser].LineStyle = plsNone) or
-           (FSeriesStyles[iser].PlotType <> pstLine) then Continue;
+        if not FSeriesStyles[iser].Visible or (FSeriesStyles[iser].LineStyle = plsNone) or
+           not (FSeriesStyles[iser].PlotType in [pstLine, pstStep]) then Continue;
         // (a Y2 series keeps its own scale even with ShowY2Axis off)
         if SeriesOnY2(iser) <> (Pass = 1) then Continue;
         ApplyLineStyle(FSeriesStyles[iser]);
-        if FSeriesStyles[iser].Segments then glBegin(GL_LINES)
-        else glBegin(GL_LINE_STRIP);
-          if ClampY or (FSweepShift <> 0) then begin
-            for i := 0 to High(FXData[iser]) do
-              if ClampY then
-                glVertex2d(FXData[iser][i] - FSweepShift, EnsureRange(FYData[iser][i], YLo, YHi))
-              else
-                glVertex2d(FXData[iser][i] - FSweepShift, FYData[iser][i]);
-          end else
-            for i := 0 to High(FXData[iser]) do
-              glVertex2d(FXData[iser][i], FYData[iser][i]);
-        glEnd;
+        DrawSeriesLine(iser, YLo, YHi, ClampY);
       end;
     end;
     glDisable(GL_LINE_STIPPLE);
@@ -2688,8 +3091,8 @@ begin
     // crossing, as TPolygraf did.
     AxisY := PlotBottom;
     AxisX := PlotLeft;
-    XOnZero := FZeroXAxis and (FYMin < 0) and (FYMax > 0);
-    YOnZero := FZeroY1Axis and (FXMin < 0) and (FXMax > 0);
+    XOnZero := FZeroXAxis and (FYMin < 0) and (FYMax > 0) and not FY1Log;
+    YOnZero := FZeroY1Axis and (FXMin < 0) and (FXMax > 0) and not FXLog;
     if XOnZero then AxisY := PlotBottom + (0 - FYMin) / (FYMax - FYMin) * PlotH;
     if YOnZero then AxisX := PlotLeft + (0 - FXMin) / (FXMax - FXMin) * PlotW;
 
@@ -2772,11 +3175,875 @@ begin
     // labelled X markers: dashed lines up to the bars, captions under them
     DrawXMarkers(PlotLeft, PlotBottom, PlotW, PlotH, FBandBarH);
 
+    // reference lines, labels and the cursor, cut off at the plot's edges
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(PlotLeft, PlotBottom, PlotW + 1, PlotH + 1);
+    DrawRefLines;
+    DrawLabels;
+    DrawCursor;
+    glDisable(GL_SCISSOR_TEST);
+
     // Drawn last (on top of the border/gridlines/ticks/line strips already
     // painted, all of which are further from the top-right corner anyway).
     DrawLegend(PlotLeft, PlotBottom, PlotW, PlotH);
   end;
   result := True;
+end;
+
+// ---------------------------------------------------------------------
+// Features taken from the demos - see the header note.
+// ---------------------------------------------------------------------
+
+// Data to drawing coordinates: the identity, or log10 on a log axis (NaN
+// for a value it cannot show).
+function TVMPlot2D.MapX(x: Double): Double;
+begin
+  if FXLog then begin
+    if x > 0 then result := Log10(x) else result := NaN;
+  end else
+    result := x;
+end;
+
+function TVMPlot2D.MapY(y: Double; OnY2: Boolean): Double;
+begin
+  if FY1Log and not OnY2 then begin
+    if y > 0 then result := Log10(y) else result := NaN;
+  end else
+    result := y;
+end;
+
+// Data to pixels in the plot rectangle of the last paint (GL's, Y up).
+function TVMPlot2D.PixX(x: Double): Double;
+begin
+  result := FPlotL + (MapX(x) - FSweepShift - FXMin) / (FXMax - FXMin) * FPlotPixW;
+end;
+
+function TVMPlot2D.PixY(y: Double; OnY2: Boolean): Double;
+begin
+  if OnY2 then
+    result := FPlotB + (y - FY2Min) / (FY2Max - FY2Min) * FPlotPixH
+  else
+    result := FPlotB + (MapY(y, False) - FYMin) / (FYMax - FYMin) * FPlotPixH;
+end;
+
+function TVMPlot2D.FormatY1Tick(v: Double): string;
+begin
+  if FY1Log then result := FormatTick(Power(10, v)) else result := FormatTick(v);
+end;
+
+function TVMPlot2D.InLegend(i: Integer): Boolean;
+begin
+  result := (FSeriesStyles[i].Name <> '') and FSeriesStyles[i].Visible and
+    FSeriesStyles[i].ShowInLegend;
+end;
+
+// The rectangle of bar i of bar series iser, hw being its BarHalfWidth:
+// from y = 0 over the full width (pbmOverlap), from the total of the bar
+// series before it at the same index and of the same sign (pbmStacked), or
+// from y = 0 in its own share of the width (pbmGrouped).
+procedure TVMPlot2D.BarRect(iser, i: Integer; hw: Double; out X0, X1, Y0, Y1: Double);
+var
+  x, y, w: Double;
+  k, nb, slot: Integer;
+begin
+  x := FXData[iser][i];
+  y := FYData[iser][i];
+  X0 := x - hw; X1 := x + hw;
+  Y0 := 0;
+  case FBarMode of
+    pbmStacked: begin
+      for k := 0 to iser - 1 do
+        if (FSeriesStyles[k].PlotType = pstBar) and FSeriesStyles[k].Visible and
+           (i <= High(FYData[k])) and not IsNan(FYData[k][i]) and
+           ((FYData[k][i] >= 0) = (y >= 0)) then
+          Y0 := Y0 + FYData[k][i];
+    end;
+    pbmGrouped: begin
+      nb := 0; slot := 0;
+      for k := 0 to FSeriesCount - 1 do
+        if (FSeriesStyles[k].PlotType = pstBar) and FSeriesStyles[k].Visible and
+           (Length(FXData[k]) > 0) then begin
+          if k = iser then slot := nb;
+          Inc(nb);
+        end;
+      w := 2 * hw / Max(nb, 1);
+      X0 := x - hw + slot * w;
+      X1 := X0 + w;
+    end;
+  end;
+  Y1 := Y0 + y;
+end;
+
+// One line series in the projection already set: a joined strip broken at
+// every NaN, separate segments (Segments), or a staircase (pstStep).
+procedure TVMPlot2D.DrawSeriesLine(iser: Integer; YLo, YHi: Double; ClampY: Boolean);
+var
+  i: Integer;
+  vx, vy, wx, wy, pvy: Double;
+  Open, HavePrev, IsStep, OnY2: Boolean;
+begin
+  OnY2 := SeriesOnY2(iser);
+  if FSeriesStyles[iser].Segments then begin
+    glBegin(GL_LINES);
+      i := 0;
+      while i + 1 <= High(FXData[iser]) do begin
+        vx := MapX(FXData[iser][i]) - FSweepShift;
+        vy := MapY(FYData[iser][i], OnY2);
+        wx := MapX(FXData[iser][i + 1]) - FSweepShift;
+        wy := MapY(FYData[iser][i + 1], OnY2);
+        if not (IsNan(vx) or IsNan(vy) or IsNan(wx) or IsNan(wy)) then begin
+          if ClampY then begin
+            vy := EnsureRange(vy, YLo, YHi);
+            wy := EnsureRange(wy, YLo, YHi);
+          end;
+          glVertex2d(vx, vy);
+          glVertex2d(wx, wy);
+        end;
+        Inc(i, 2);
+      end;
+    glEnd;
+    Exit;
+  end;
+  IsStep := FSeriesStyles[iser].PlotType = pstStep;
+  Open := False;
+  HavePrev := False;
+  pvy := 0;
+  for i := 0 to High(FXData[iser]) do begin
+    vx := MapX(FXData[iser][i]) - FSweepShift;
+    vy := MapY(FYData[iser][i], OnY2);
+    if IsNan(vx) or IsNan(vy) then begin     // a gap: the strip ends here
+      if Open then glEnd;
+      Open := False;
+      HavePrev := False;
+      Continue;
+    end;
+    if ClampY then vy := EnsureRange(vy, YLo, YHi);
+    if not Open then begin
+      glBegin(GL_LINE_STRIP);
+      Open := True;
+    end;
+    if IsStep and HavePrev then glVertex2d(vx, pvy);
+    glVertex2d(vx, vy);
+    pvy := vy;
+    HavePrev := True;
+  end;
+  if Open then glEnd;
+end;
+
+// AddFillBetween's bands on one Y axis, under the lines of that pass.
+procedure TVMPlot2D.DrawFills(OnY2: Boolean);
+var
+  f, i, n: Integer;
+  vx, ya, yb: Double;
+  Clr: TColor;
+  Open: Boolean;
+begin
+  glDisable(GL_LINE_STIPPLE);
+  for f := 0 to High(FFills) do begin
+    if SeriesOnY2(FFills[f].A) <> OnY2 then Continue;
+    if not (FSeriesStyles[FFills[f].A].Visible and FSeriesStyles[FFills[f].B].Visible) then Continue;
+    n := Min(Length(FXData[FFills[f].A]), Length(FYData[FFills[f].B]));
+    Clr := ColorToRGB(FFills[f].Color);
+    glColor4ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF,
+      Round(255 * EnsureRange(FFills[f].Opacity, 0, 1)));
+    Open := False;
+    for i := 0 to n - 1 do begin
+      vx := MapX(FXData[FFills[f].A][i]) - FSweepShift;
+      ya := MapY(FYData[FFills[f].A][i], OnY2);
+      yb := MapY(FYData[FFills[f].B][i], OnY2);
+      if IsNan(vx) or IsNan(ya) or IsNan(yb) then begin
+        if Open then glEnd;
+        Open := False;
+        Continue;
+      end;
+      if not Open then begin
+        glBegin(GL_QUAD_STRIP);
+        Open := True;
+      end;
+      glVertex2d(vx, ya);
+      glVertex2d(vx, yb);
+    end;
+    if Open then glEnd;
+  end;
+end;
+
+procedure TVMPlot2D.SetRefLineStyle(AStyle: TVMPlotLineStyle; AWidth: Single);
+begin
+  glLineWidth(AWidth);
+  case AStyle of
+    plsDash: begin glEnable(GL_LINE_STIPPLE); glLineStipple(2, $00FF); end;
+    plsDot:  begin glEnable(GL_LINE_STIPPLE); glLineStipple(2, $1111); end;
+  else
+    glDisable(GL_LINE_STIPPLE);
+  end;
+end;
+
+// Pass 2 (pixel space): the Y markers and segments, each with its caption
+// on a white panel.
+procedure TVMPlot2D.DrawRefLines;
+const
+  HeadLen = 11.0;
+  HeadAng = 0.42;
+  Pad = 2;
+var
+  i: Integer;
+  R: TVMPlotRefLine;
+  x0, y0, x1, y1, ang, tx, ty: Double;
+  Clr: TColor;
+  OnY2: Boolean;
+begin
+  for i := 0 to High(FRefLines) do begin
+    R := FRefLines[i];
+    OnY2 := R.Axis = pyaY2;
+    if R.Kind = prkH then begin
+      y0 := PixY(R.YA, OnY2);
+      if IsNan(y0) or (y0 < FPlotB - 0.5) or (y0 > FPlotB + FPlotPixH + 0.5) then Continue;
+      y1 := y0;
+      x0 := FPlotL;
+      x1 := FPlotL + FPlotPixW;
+    end else begin
+      x0 := PixX(R.XA); y0 := PixY(R.YA, OnY2);
+      x1 := PixX(R.XB); y1 := PixY(R.YB, OnY2);
+      if IsNan(x0) or IsNan(y0) or IsNan(x1) or IsNan(y1) then Continue;
+    end;
+    Clr := ColorToRGB(R.Color);
+    glDisable(GL_TEXTURE_2D);
+    glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
+    SetRefLineStyle(R.Style, R.Width);
+    glBegin(GL_LINES);
+      glVertex2d(x0, y0); glVertex2d(x1, y1);
+    glEnd;
+    glDisable(GL_LINE_STIPPLE);
+    if R.Arrow and (R.Kind = prkSeg) and ((x1 <> x0) or (y1 <> y0)) then begin
+      ang := ArcTan2(y1 - y0, x1 - x0);
+      glBegin(GL_TRIANGLES);
+        glVertex2d(x1, y1);
+        glVertex2d(x1 - HeadLen * Cos(ang - HeadAng), y1 - HeadLen * Sin(ang - HeadAng));
+        glVertex2d(x1 - HeadLen * Cos(ang + HeadAng), y1 - HeadLen * Sin(ang + HeadAng));
+      glEnd;
+    end;
+    if (i <= High(FRefTex)) and FRefTex[i].Built then begin
+      if R.Kind = prkH then begin
+        tx := x1 - FRefTex[i].W - 6;
+        ty := y0 + 3;
+      end else begin
+        tx := 0.5 * (x0 + x1) + 6;
+        ty := 0.5 * (y0 + y1) + 3;
+      end;
+      glColor4f(1, 1, 1, 0.85);
+      glBegin(GL_QUADS);
+        glVertex2d(tx - Pad, ty - Pad); glVertex2d(tx + FRefTex[i].W + Pad, ty - Pad);
+        glVertex2d(tx + FRefTex[i].W + Pad, ty + FRefTex[i].H + Pad);
+        glVertex2d(tx - Pad, ty + FRefTex[i].H + Pad);
+      glEnd;
+      glEnable(GL_TEXTURE_2D);
+      glColor4f(1, 1, 1, 1);
+      DrawTextTexture(FRefTex[i], tx, ty, 0, 0, 0);
+      glDisable(GL_TEXTURE_2D);
+    end;
+  end;
+end;
+
+// Pass 2: AddLabel's text, 6 px off its point.
+procedure TVMPlot2D.DrawLabels;
+const
+  Off = 6;
+var
+  i: Integer;
+  px, py: Double;
+begin
+  if Length(FLabels) = 0 then Exit;
+  glEnable(GL_TEXTURE_2D);
+  glColor4f(1, 1, 1, 1);
+  for i := 0 to High(FLabels) do begin
+    if (i > High(FLabelTex)) or not FLabelTex[i].Built then Continue;
+    px := PixX(FLabels[i].X);
+    py := PixY(FLabels[i].Y, FLabels[i].Axis = pyaY2);
+    if IsNan(px) or IsNan(py) then Continue;
+    if (px < FPlotL) or (px > FPlotL + FPlotPixW) or
+       (py < FPlotB) or (py > FPlotB + FPlotPixH) then Continue;
+    case FLabels[i].Align of
+      plaRight:  DrawTextTexture(FLabelTex[i], px + Off, py, 0, 0, 0.5);
+      plaLeft:   DrawTextTexture(FLabelTex[i], px - Off, py, 0, 1, 0.5);
+      plaAbove:  DrawTextTexture(FLabelTex[i], px, py + Off, 0, 0.5, 0);
+      plaBelow:  DrawTextTexture(FLabelTex[i], px, py - Off, 0, 0.5, 1);
+    else
+      DrawTextTexture(FLabelTex[i], px, py, 0, 0.5, 0.5);
+    end;
+  end;
+  glDisable(GL_TEXTURE_2D);
+end;
+
+// Pass 2: the cursor line and, with ShowCursorValues, a dot on each line
+// series at its value there and a readout beside the line. The readout's
+// textures are kept until its text changes.
+procedure TVMPlot2D.DrawCursor;
+const
+  Pad = 4;
+var
+  px, py, v, tx, ty: Double;
+  iser, i, n, PW, PH: Integer;
+  Key, XText: string;
+  Lines: array of string;
+  Clr: TColor;
+begin
+  if not FShowCursor then Exit;
+  px := PixX(FCursorX);
+  if IsNan(px) or (px < FPlotL - 0.5) or (px > FPlotL + FPlotPixW + 0.5) then Exit;
+  Clr := ColorToRGB(FCursorColor);
+  glDisable(GL_TEXTURE_2D);
+  glDisable(GL_LINE_STIPPLE);
+  glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
+  glLineWidth(1.0);
+  glBegin(GL_LINES);
+    glVertex2d(px, FPlotB); glVertex2d(px, FPlotB + FPlotPixH - FBandBarH);
+  glEnd;
+  if not FShowCursorValues then Exit;
+
+  if FXAxisFormat = pxfNumber then XText := FloatToStrF(FCursorX, ffGeneral, 5, 0)
+  else XText := FormatXTick(FCursorX);
+  SetLength(Lines, 1);
+  Lines[0] := 'x = ' + XText;
+  n := 1;
+  for iser := 0 to FSeriesCount - 1 do begin
+    if not FSeriesStyles[iser].Visible then Continue;
+    if not (FSeriesStyles[iser].PlotType in [pstLine, pstStep]) or
+       FSeriesStyles[iser].Segments then Continue;
+    if not ValueAt(iser, FCursorX, v) then Continue;
+    py := PixY(v, SeriesOnY2(iser));
+    if IsNan(py) then Continue;
+    if (py >= FPlotB) and (py <= FPlotB + FPlotPixH) then
+      DrawMarker(px, py, pmsCircle, 8, FSeriesStyles[iser].LineColor);
+    if FSeriesStyles[iser].Name <> '' then begin
+      SetLength(Lines, n + 1);
+      Lines[n] := FSeriesStyles[iser].Name + ' = ' + FloatToStrF(v, ffGeneral, 5, 0);
+      Inc(n);
+    end;
+  end;
+
+  Key := '';
+  for i := 0 to n - 1 do Key := Key + Lines[i] + #10;
+  if Key <> FCursorKey then begin
+    for i := 0 to High(FCursorTex) do FreeTextTexture(FCursorTex[i]);
+    SetLength(FCursorTex, n);
+    for i := 0 to n - 1 do FCursorTex[i] := CreateTextTexture(Lines[i], 9, i = 0);
+    FCursorKey := Key;
+  end;
+  PW := 0; PH := 0;
+  for i := 0 to High(FCursorTex) do begin
+    PW := Max(PW, FCursorTex[i].W);
+    PH := PH + FCursorTex[i].H;
+  end;
+  tx := px + 8;
+  if tx + PW + Pad > FPlotL + FPlotPixW then tx := px - 8 - PW;
+  ty := FPlotB + FPlotPixH - FBandBarH - 6;      // top of the panel
+  glDisable(GL_TEXTURE_2D);
+  glColor4f(1, 1, 1, 0.88);
+  glBegin(GL_QUADS);
+    glVertex2d(tx - Pad, ty - PH - Pad); glVertex2d(tx + PW + Pad, ty - PH - Pad);
+    glVertex2d(tx + PW + Pad, ty + Pad); glVertex2d(tx - Pad, ty + Pad);
+  glEnd;
+  glColor3f(0.6, 0.6, 0.6);
+  glLineWidth(1.0);
+  glBegin(GL_LINE_LOOP);
+    glVertex2d(tx - Pad, ty - PH - Pad); glVertex2d(tx + PW + Pad, ty - PH - Pad);
+    glVertex2d(tx + PW + Pad, ty + Pad); glVertex2d(tx - Pad, ty + Pad);
+  glEnd;
+  glEnable(GL_TEXTURE_2D);
+  glColor4f(1, 1, 1, 1);
+  for i := 0 to High(FCursorTex) do begin
+    ty := ty - FCursorTex[i].H;
+    DrawTextTexture(FCursorTex[i], tx, ty, 0, 0, 0);
+  end;
+  glDisable(GL_TEXTURE_2D);
+end;
+
+function TVMPlot2D.ValueAt(Index: Integer; X: Double; out Y: Double): Boolean;
+var
+  i: Integer;
+  xa, xb, ya, yb: Double;
+begin
+  result := False;
+  Y := 0;
+  if (Index < 0) or (Index >= VMPlotMaxSeries) then Exit;
+  if Length(FXData[Index]) = 1 then begin
+    if FXData[Index][0] = X then begin Y := FYData[Index][0]; result := not IsNan(Y); end;
+    Exit;
+  end;
+  for i := 0 to High(FXData[Index]) - 1 do begin
+    xa := FXData[Index][i]; xb := FXData[Index][i + 1];
+    if IsNan(xa) or IsNan(xb) then Continue;
+    if ((X >= xa) and (X <= xb)) or ((X <= xa) and (X >= xb)) then begin
+      ya := FYData[Index][i]; yb := FYData[Index][i + 1];
+      if IsNan(ya) or IsNan(yb) then Continue;
+      if FSeriesStyles[Index].PlotType = pstStep then Y := ya
+      else if xb = xa then Y := ya
+      else Y := ya + (X - xa) / (xb - xa) * (yb - ya);
+      result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function TVMPlot2D.PixelToData(PX, PY: Integer; out X, Y: Double): Boolean;
+var
+  u, v: Double;
+begin
+  X := 0; Y := 0;
+  result := False;
+  if (FPlotPixW <= 0) or (FPlotPixH <= 0) then Exit;
+  u := (PX - FPlotL) / FPlotPixW;
+  v := ((Height - PY) - FPlotB) / FPlotPixH;    // the LCL counts Y downwards
+  X := FXMin + u * (FXMax - FXMin) + FSweepShift;
+  Y := FYMin + v * (FYMax - FYMin);
+  if FXLog then X := Power(10, X);
+  if FY1Log then Y := Power(10, Y);
+  result := (u >= 0) and (u <= 1) and (v >= 0) and (v <= 1);
+end;
+
+procedure TVMPlot2D.DataToPixel(X, Y: Double; out PX, PY: Integer);
+var
+  gx, gy: Double;
+begin
+  PX := 0; PY := 0;
+  if (FPlotPixW <= 0) or (FPlotPixH <= 0) then Exit;
+  gx := PixX(X);
+  gy := PixY(Y, False);
+  if IsNan(gx) or IsNan(gy) then Exit;
+  PX := Round(gx);
+  PY := Height - Round(gy);
+end;
+
+function TVMPlot2D.BarAt(PX, PY: Integer; out ASeries, AIndex: Integer): Boolean;
+var
+  iser, i: Integer;
+  X, Y, hw, x0, x1, y0, y1: Double;
+begin
+  result := False;
+  ASeries := -1; AIndex := -1;
+  if not PixelToData(PX, PY, X, Y) then Exit;
+  for iser := FSeriesCount - 1 downto 0 do begin
+    if (FSeriesStyles[iser].PlotType <> pstBar) or not FSeriesStyles[iser].Visible then Continue;
+    hw := BarHalfWidth(iser);
+    for i := 0 to High(FXData[iser]) do begin
+      if IsNan(FYData[iser][i]) then Continue;
+      BarRect(iser, i, hw, x0, x1, y0, y1);
+      if (X >= x0) and (X <= x1) and (Y >= Min(y0, y1)) and (Y <= Max(y0, y1)) then begin
+        ASeries := iser; AIndex := i;
+        result := True;
+        Exit;
+      end;
+    end;
+  end;
+end;
+
+procedure TVMPlot2D.MouseDown(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+var
+  dx, dy: Double;
+begin
+  inherited MouseDown(Button, Shift, X, Y);
+  if not PixelToData(X, Y, dx, dy) then Exit;
+  if FCursorMouse and (Button = mbLeft) then begin
+    FDragCur := True;
+    FShowCursor := True;
+    SetCursorX(dx);
+  end;
+  if Assigned(FOnPlotClick) then FOnPlotClick(Self, dx, dy, Button, Shift);
+end;
+
+procedure TVMPlot2D.MouseMove(Shift: TShiftState; X, Y: Integer);
+var
+  dx, dy: Double;
+  Inside: Boolean;
+begin
+  inherited MouseMove(Shift, X, Y);
+  Inside := PixelToData(X, Y, dx, dy);
+  if FDragCur and (FPlotPixW > 0) then begin
+    // held at the edge when the mouse leaves the plot
+    if FXLog then dx := EnsureRange(dx, Power(10, FXMin), Power(10, FXMax))
+    else dx := EnsureRange(dx, FXMin + FSweepShift, FXMax + FSweepShift);
+    SetCursorX(dx);
+  end;
+  if Inside and Assigned(FOnPlotMouseMove) then FOnPlotMouseMove(Self, dx, dy, Shift);
+end;
+
+procedure TVMPlot2D.MouseUp(Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  inherited MouseUp(Button, Shift, X, Y);
+  if Button = mbLeft then FDragCur := False;
+end;
+
+procedure TVMPlot2D.SetCursorX(AValue: Double);
+begin
+  if FCursorX = AValue then begin
+    Invalidate;
+    Exit;
+  end;
+  FCursorX := AValue;
+  Invalidate;
+  if Assigned(FOnCursorChange) then FOnCursorChange(Self);
+end;
+
+procedure TVMPlot2D.SetShowCursor(AValue: Boolean);
+begin
+  if FShowCursor = AValue then Exit;
+  FShowCursor := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetShowCursorValues(AValue: Boolean);
+begin
+  if FShowCursorValues = AValue then Exit;
+  FShowCursorValues := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetCursorColor(AValue: TColor);
+begin
+  if FCursorColor = AValue then Exit;
+  FCursorColor := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetBarMode(AValue: TVMPlotBarMode);
+begin
+  if FBarMode = AValue then Exit;
+  FBarMode := AValue;
+  if FHasData then AxisChanged else Invalidate;
+end;
+
+procedure TVMPlot2D.SetShowLegend(AValue: Boolean);
+begin
+  if FShowLegend = AValue then Exit;
+  FShowLegend := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetYHeadroom(AValue: Double);
+begin
+  if AValue < 0 then AValue := 0;
+  if FYHeadroom = AValue then Exit;
+  FYHeadroom := AValue;
+  if FHasData then AxisChanged;
+end;
+
+procedure TVMPlot2D.SetClipData(AValue: Boolean);
+begin
+  if FClipData = AValue then Exit;
+  FClipData := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetEqualAspect(AValue: Boolean);
+begin
+  if FEqualAspect = AValue then Exit;
+  FEqualAspect := AValue;
+  if FHasData then AxisChanged;
+end;
+
+procedure TVMPlot2D.SetXLog(AValue: Boolean);
+begin
+  if FXLog = AValue then Exit;
+  FXLog := AValue;
+  if FHasData then AxisChanged else InvalidateTextures;
+end;
+
+procedure TVMPlot2D.SetY1Log(AValue: Boolean);
+begin
+  if FY1Log = AValue then Exit;
+  FY1Log := AValue;
+  if FHasData then AxisChanged else InvalidateTextures;
+end;
+
+procedure TVMPlot2D.BeginUpdate;
+begin
+  Inc(FUpdateCount);
+end;
+
+procedure TVMPlot2D.EndUpdate;
+begin
+  if FUpdateCount > 0 then Dec(FUpdateCount);
+  if (FUpdateCount = 0) and FBoundsDirty then begin
+    FBoundsDirty := False;
+    AxisChanged;
+  end;
+end;
+
+procedure TVMPlot2D.ResetStyles;
+var
+  i: Integer;
+  St: TVMPlotSeriesStyle;
+begin
+  FSeriesStyles.BeginUpdate;
+  try
+    for i := 0 to FSeriesStyles.Count - 1 do begin
+      St := FSeriesStyles[i];
+      St.FLineColor := VMPlotPaletteColor(i);
+      St.FLineWidth := 2.0;
+      St.FLineStyle := plsSolid;
+      St.FMarkerShape := pmsNone;
+      St.FMarkerSize := 6.0;
+      St.FName := '';
+      St.FPlotType := TVMPlotSeriesType(0);
+      St.FBarWidth := 0.8;
+      St.FSegments := False;
+      St.FAxis := pyaY1;
+      St.FVisible := True;
+      St.FShowInLegend := True;
+      SetLength(FBarColors[i], 0);
+    end;
+  finally
+    FSeriesStyles.EndUpdate;
+  end;
+  InvalidateTextures;
+  if FHasData then RecomputeBounds;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.Reset;
+begin
+  Inc(FUpdateCount);
+  try
+    ClearSeries;
+    FUserDataStarted := True;       // the placeholder is gone for good
+    SetLength(FXBands, 0);
+    SetLength(FXMarkers, 0);
+    SetLength(FRefLines, 0);
+    SetLength(FLabels, 0);
+    SetLength(FFills, 0);
+    SetLength(FPressures, 0);
+    FUseXTickLabels := False;
+    SetLength(FXTickLabelPos, 0);
+    SetLength(FXTickLabels, 0);
+    FXFixed := False; FY1Fixed := False; FY2Fixed := False;
+    FXAxisFormat := pxfNumber;
+    FXScrollMode := psmNone;
+    FZeroXAxis := False; FZeroY1Axis := False;
+    FShowXAxis := True; FShowY1Axis := True; FShowY2Axis := True;
+    FLegendCorner := lcTopRight;
+    FShowLegend := True;
+    FBarMode := pbmOverlap;
+    FYHeadroom := 0;
+    FIncX := False; FIncY1 := False;
+    FClipData := False; FEqualAspect := False;
+    FXLog := False; FY1Log := False;
+    FShowCursor := False;
+    FY2AxisTitle := '';
+    ResetStyles;
+  finally
+    Dec(FUpdateCount);
+  end;
+  FBoundsDirty := False;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.AddYMarker(Y: Double; AColor: TColor; const ACaption: string = '';
+  AStyle: TVMPlotLineStyle = plsDash; AWidth: Single = 1.5;
+  AAxis: TVMPlotYAxis = pyaY1);
+var
+  n: Integer;
+begin
+  n := Length(FRefLines);
+  SetLength(FRefLines, n + 1);
+  FRefLines[n].Kind := prkH;
+  FRefLines[n].XA := 0; FRefLines[n].XB := 0;
+  FRefLines[n].YA := Y; FRefLines[n].YB := Y;
+  FRefLines[n].Color := AColor;
+  FRefLines[n].Style := AStyle;
+  FRefLines[n].Width := AWidth;
+  FRefLines[n].Axis := AAxis;
+  FRefLines[n].Arrow := False;
+  FRefLines[n].Caption := ACaption;
+  if FHasData then RecomputeBounds;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.AddLine(X0, Y0, X1, Y1: Double; AColor: TColor;
+  AStyle: TVMPlotLineStyle = plsSolid; AWidth: Single = 1.5;
+  AArrow: Boolean = False; const ACaption: string = '';
+  AAxis: TVMPlotYAxis = pyaY1);
+var
+  n: Integer;
+begin
+  n := Length(FRefLines);
+  SetLength(FRefLines, n + 1);
+  FRefLines[n].Kind := prkSeg;
+  FRefLines[n].XA := X0; FRefLines[n].YA := Y0;
+  FRefLines[n].XB := X1; FRefLines[n].YB := Y1;
+  FRefLines[n].Color := AColor;
+  FRefLines[n].Style := AStyle;
+  FRefLines[n].Width := AWidth;
+  FRefLines[n].Axis := AAxis;
+  FRefLines[n].Arrow := AArrow;
+  FRefLines[n].Caption := ACaption;
+  if FHasData then RecomputeBounds;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+// Y markers and segments share one list: each Clear takes its own kind.
+procedure TVMPlot2D.ClearYMarkers;
+var
+  i, k: Integer;
+begin
+  k := 0;
+  for i := 0 to High(FRefLines) do
+    if FRefLines[i].Kind <> prkH then begin
+      FRefLines[k] := FRefLines[i];
+      Inc(k);
+    end;
+  if k = Length(FRefLines) then Exit;
+  SetLength(FRefLines, k);
+  if FHasData then RecomputeBounds;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.ClearLines;
+var
+  i, k: Integer;
+begin
+  k := 0;
+  for i := 0 to High(FRefLines) do
+    if FRefLines[i].Kind <> prkSeg then begin
+      FRefLines[k] := FRefLines[i];
+      Inc(k);
+    end;
+  if k = Length(FRefLines) then Exit;
+  SetLength(FRefLines, k);
+  if FHasData then RecomputeBounds;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.AddXMarker(X: Double; AColor: TColor; const ACaption: string;
+  AStyle: TVMPlotLineStyle; AWidth: Single = 1.5);
+var
+  n: Integer;
+begin
+  AddXMarker(X, AColor, ACaption);
+  n := High(FXMarkers);
+  FXMarkers[n].Styled := True;
+  FXMarkers[n].Style := AStyle;
+  FXMarkers[n].Width := AWidth;
+end;
+
+procedure TVMPlot2D.AddLabel(X, Y: Double; const AText: string; AColor: TColor = clBlack;
+  AAlign: TVMPlotLabelAlign = plaRight; AAxis: TVMPlotYAxis = pyaY1);
+var
+  n: Integer;
+begin
+  n := Length(FLabels);
+  SetLength(FLabels, n + 1);
+  FLabels[n].X := X;
+  FLabels[n].Y := Y;
+  FLabels[n].Text := AText;
+  FLabels[n].Color := AColor;
+  FLabels[n].Align := AAlign;
+  FLabels[n].Axis := AAxis;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.ClearLabels;
+begin
+  if Length(FLabels) = 0 then Exit;
+  SetLength(FLabels, 0);
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.AddFillBetween(A, B: Integer; AColor: TColor; AOpacity: Double = 0.25);
+var
+  n: Integer;
+begin
+  assert((A >= 0) and (A < VMPlotMaxSeries) and (B >= 0) and (B < VMPlotMaxSeries),
+    s + 'AddFillBetween : series out of range');
+  n := Length(FFills);
+  SetLength(FFills, n + 1);
+  FFills[n].A := A;
+  FFills[n].B := B;
+  FFills[n].Color := AColor;
+  FFills[n].Opacity := AOpacity;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.ClearFills;
+begin
+  if Length(FFills) = 0 then Exit;
+  SetLength(FFills, 0);
+  Invalidate;
+end;
+
+procedure TVMPlot2D.IncludeX(AMin, AMax: Double);
+begin
+  FIncX := True;
+  FIncXMin := AMin; FIncXMax := AMax;
+  if FHasData then AxisChanged;
+end;
+
+procedure TVMPlot2D.IncludeY1(AMin, AMax: Double);
+begin
+  FIncY1 := True;
+  FIncY1Min := AMin; FIncY1Max := AMax;
+  if FHasData then AxisChanged;
+end;
+
+procedure TVMPlot2D.ClearInclude;
+begin
+  if not (FIncX or FIncY1) then Exit;
+  FIncX := False; FIncY1 := False;
+  if FHasData then AxisChanged;
+end;
+
+procedure TVMPlot2D.SetBarColors(Index: Integer; const Colors: array of TColor);
+var
+  i: Integer;
+begin
+  assert((Index >= 0) and (Index < VMPlotMaxSeries), s + 'SetBarColors : Index out of range');
+  SetLength(FBarColors[Index], Length(Colors));
+  for i := 0 to High(Colors) do FBarColors[Index][i] := Colors[i];
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetHistogram(Index: Integer; const Data: TVMobj; Bins: Integer;
+  AColor: TColor; const AName: string = ''; Density: Boolean = False);
+var
+  P: PDouble;
+  i, b, n, Used: Integer;
+  lo, hi, w: Double;
+  C, H: TVMobj;
+begin
+  assert(Bins >= 1, s + 'SetHistogram : at least one bin');
+  P := Data.DataPtr;
+  n := Data.Rows * Data.Cols;
+  Used := 0; lo := 0; hi := 0;
+  for i := 0 to n - 1 do begin
+    if IsNan(P[i]) then Continue;
+    if Used = 0 then begin lo := P[i]; hi := P[i]; end
+    else begin
+      if P[i] < lo then lo := P[i];
+      if P[i] > hi then hi := P[i];
+    end;
+    Inc(Used);
+  end;
+  assert(Used > 0, s + 'SetHistogram : no values');
+  if hi = lo then hi := lo + 1;
+  w := (hi - lo) / Bins;
+  C := TVMobj.Create(1, Bins);
+  H := TVMobj.Create(1, Bins);
+  for b := 0 to Bins - 1 do C[0, b] := lo + (b + 0.5) * w;
+  for i := 0 to n - 1 do begin
+    if IsNan(P[i]) then Continue;
+    b := Min(Bins - 1, Trunc((P[i] - lo) / w));
+    H[0, b] := H[0, b] + 1;
+  end;
+  if Density then
+    for b := 0 to Bins - 1 do H[0, b] := H[0, b] / (Used * w);
+  SetSeriesBar(Index, AColor, AName, 1.0);
+  SetSeriesData(Index, C, H);
 end;
 
 procedure TVMPlot2D.Resize;

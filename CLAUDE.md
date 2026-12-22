@@ -4875,6 +4875,120 @@ packages. Compiled binaries and each demo's own `lib/` output are
     build also opens as a native Wayland window. `lazbuild
     --lazarusdir=<path> --ws=gtk2 demos/CanterburyRain/CanterburyRain.lpi`.
 
+- **`HealthSpend`** — identifiable public expenditure on health per head
+  in the 12 UK regions (ITL1: nine English regions, Wales, Scotland,
+  Northern Ireland), plain or weighted by regional GDP. One window, no
+  tabs (so both GL controls always have a context): on the left
+  `uRegionMap.TRegionMapView` - the regions filled with the colour of the
+  current measure, a `TPaintBox` colour bar beside it and the selected
+  region's figures for all five years in a memo beneath (click a region to
+  select it; South East at start); on the right a `TVMPlot2D` bar chart of
+  the regions, highest first, with the UK (dashed red) and England
+  (dotted) figures as lines, over a memo ranking the regions on the
+  current measure with the other measure's rank beside it. Along the top:
+  a radio group for the measure, a financial-year drop-down (2021-22 to
+  2025-26, opening on 2024-25) and Save chart / Save map buttons. Unlike
+  `CanterburyRain` nothing is downloaded: every figure and boundary is
+  compiled in (`healthdata.inc`, `regiondata.inc`). `README.md` in the
+  folder has the sources and how to regenerate the includes. Requires
+  `LazOpenGLContext` and `LCL`.
+  - **The two measures** (`uHealthData.TMeasure`): `mPerHead` is the
+    published GBP per head; `mGDP` - the reading taken of "weight by
+    regional GDP" - is that figure as a percentage of the region's GDP per
+    head, i.e. what is spent on health in the region against what the
+    region produces. It reverses the ranking: in 2024-25 London is top per
+    head (4,195 against a UK 3,488) and bottom on GDP (5.81 %), the North
+    East third per head and top on GDP (12.37 %); the South East is last
+    or next to last on both. A financial year is paired with the calendar
+    year it starts in (2024-25 with GDP 2024). Regional GDP for 2025 is
+    not out, so `GDPYear[4] = 0` and asking for the GDP measure in 2025-26
+    falls back to 2024-25 with a note in the status label
+    (`MeasureAvailable`). The UK row uses "UK less Extra-Regio" GDP per
+    head so it is on the regions' footing.
+  - **Data**: HM Treasury *Country and Regional Analysis 2026* (November
+    2026) Table A.15 column "7. Health" (per head) and Table A.11 (GBP
+    million); ONS *Regional gross domestic product: all ITL regions*
+    (September 2026) Tables 5-7; ONS ITL1 (January 2025) BUC boundaries
+    fetched from the Open Geography ArcGIS service in BNG (`outSR=27700`),
+    with Ireland/Man copied from `CanterburyRain`'s `countydata.inc`. All
+    OGL. `make_data.pl` writes both includes - **Perl, not Python**, since
+    the Windows machine this was written on has no working Python and Git
+    for Windows ships perl with `JSON::PP`; the `.xlsx` sheets were dumped
+    to TSV with a throwaway perl script over the unzipped workbook XML
+    (not kept - the README gives the TSV layout the generator expects).
+    The script also simplifies the boundaries (Douglas-Peucker 300 m,
+    islands under 3 km2 dropped; 36,000 points to 12,440, Scotland's 495
+    rings to 75).
+  - **`uRegionMap.pas`** is `CanterburyRain`'s `uCountyMap.pas` cut down:
+    same stencil-buffer even-odd fill (`StencilBits := 8`), same
+    `RenderScene`/`SaveToPNG` split, one sequential YlGnBu ramp
+    (`RegionColour`), no place dot, plus `RegionAt` for the click.
+  - **Bars in the map's colours**: `TVMPlot2D` has one colour per series,
+    so each region is its own bar series (0..11), zero everywhere except
+    at its own position - a zero bar lies on the axis and is invisible -
+    with unnamed series staying out of the legend; the UK and England
+    lines are series 12 and 13 (14 of the 16 slots). `ClearSeries`, then
+    `SetData`, then `SetSeriesBar` per series on every redraw, since the
+    colours follow the values. The selected region's tick label is in
+    square brackets (the component cannot highlight one bar).
+  - **`--snapshot=<file.png>`** saves, for both measures, the chart
+    (`<file>.png`, `<file>_gdp.png`) and map (`..._map.png`), writes both
+    tables and the region memo to `<file>.txt` and standard output, saves
+    the window as `<file>_window.bmp` (on Windows the GL areas come out
+    blank in it - a layout check only) and exits; `--year=` and
+    `--region=` set the start. The `WriteLn`s are inside `try`/`except`
+    and the `.txt` is always written, in case the program is ever built
+    as a GUI-subsystem executable with no standard output. Checked
+    against the source tables by eye from that output.
+  - **County view** (added afterwards; "Areas: Counties (England)" radio
+    group, `--counties`, `--county=`): the Treasury's CRA has nothing
+    below the 12 regions, so - the user's choice of three options - this
+    view shows a different figure, NHS England's 2025/26 allocations to
+    the 42 integrated care boards per registered head (`uICBData.pas`,
+    `icbdata.inc`): core + specialised + primary medical + other primary
+    care + running costs, spread over the 153 English counties and
+    unitary authorities. A county takes its ICB's figure; the ten
+    divided between ICBs take the mean weighted by residents (district
+    populations, a split district shared by LSOA count from the ONS
+    LSOA-ICB-LAD lookup). The GDP measure divides by the county's own GDP
+    per head (ONS local authority GDP 2024, summed over districts) -
+    workplace GDP over resident population, so central London is tiny
+    (Westminster 0.46 %). Not comparable with the regional view (budget
+    not outturn, NHS England commissioning only, registered not
+    resident): England 2,510 against the CRA's 3,665. Scotland, Wales and
+    Northern Ireland are grey. `make_county_data.pl` writes `icbdata.inc`
+    and `countygeo.inc` (the latter copied out of `CanterburyRain`'s
+    `countydata.inc`). `TRegionMapView` now takes either boundary set
+    through a `TMapGeometry` record of pointers into the constant arrays
+    (`Geometry := mgRegions / mgCounties`; same extent for both, regions
+    outlined over the counties). The 153-bar chart cannot give each bar
+    its own series (16 slots), so bars are sorted into 12 colour-class
+    series, the selected county is a red bar series of its own named in
+    the legend, and ticks are ranks. Perl gotcha in the generator: a
+    helper `sub q` is shadowed by the `q()` quote operator - `q($x)`
+    compiles and returns the literal text `$x`.
+  - **Core / specialised / primary care** (county view only, the "Show"
+    drop-down, `uICBData.TAllocPart`): core = core services total + the
+    running cost allowance, specialised = specialised services, primary =
+    primary medical care + pharmacy/ophthalmic/dental; England 1,961 +
+    249 + 300 = 2,510 GBP per head. "Total (by service)" is a stacked bar
+    chart: `TVMPlot2D` draws every bar from y = 0 in series order, so a
+    stack is three overlapping series - total first, then core +
+    specialised, then core - with three more in stronger colours for the
+    selected county alone. A single part uses the colour-binned chart.
+    Three things learnt: (1) series styles outlive `ClearSeries` - a slot
+    that was a bar series or had a name keeps both, which drew the UK
+    average as full-height red bars after a visit to the county view, so
+    `ResetSeries` puts every slot back to an unnamed line before each
+    chart; (2) the legend sits inside the plot area and there is no way to
+    set the Y range, so an unnamed series with `plsNone` and no marker at
+    1.2-1.4 x the tallest bar makes headroom for it; (3) the workbook's
+    England total for other primary care includes 61 GBP million held by
+    NHS England's regional teams (rows coded Y56..Y63, not Q..), so the
+    England figures are the sum of the 42 ICBs (160,241 GBP million, not
+    160,302). A local variable named `Top` in a form method is a
+    duplicate identifier (the form's own `Top`).
+
 ### `Graphs/`
 
 Two standalone Lazarus GUI projects (same shape as `demos/` - own
@@ -4917,7 +5031,7 @@ OpenGL in Lazarus, requiring no GLScene dependency at all. Leave
 `OpenGLAdapter.pas` alone rather than trying to wire it in.
 
 - **`Plot2D`** — demonstrates `uVMPlot2D.pas`'s `TVMPlot2D` component (see
-  the dedicated section below) with three plots, each a `TVMPlot2D`
+  the dedicated section below) with four plots, each a `TVMPlot2D`
   created and `Parent`ed in code (the form's `.lfm` holds no controls at
   all): **lines** on the top half - `y = exp(-0.1*x^2) * sin(3*x)` (same
   base function as `demos/FunctionPlot`) solid red and its cosine-phase
@@ -4932,9 +5046,19 @@ OpenGL in Lazarus, requiring no GLScene dependency at all. Leave
   with diamond markers via `SetData`, then `SetWhiskerData` for series 1;
   groups labelled with `SetXTickLabels`; legend `lcBottomLeft`, the only
   clear corner). `RandSeed` is fixed, so every run draws the same
-  samples. `FormResize` keeps the top plot at half the height and the
-  bar plot at half the width. `--snapshot=<prefix>` saves
-  `<prefix>_lines/_bars/_whiskers.png` via `SaveToPNG` and exits.
+  samples. **Polygraph** top right (the lines plot is now top left): an
+  invented anaesthetic record using the TPolygraf features - heart rate
+  (a `NewLine`/`NewPoint` line) and `PlotPressure` symbols every five
+  minutes on a left axis fixed at 0 to 200, end-tidal sevoflurane and CO2
+  on a second axis (`pyaY2`, `SetY2Axis(0, 10, 2)`), time in seconds
+  shown as h:min on an X axis fixed at 30 minutes. 40 minutes are drawn
+  at start-up, so the record has already passed the end of the axis, and
+  a `TTimer` then adds 20 s of record every 250 ms; a radio group under
+  the plot sets `XScrollMode` (lengthen, next page, sweep again).
+  `FormResize` gives each plot a quarter of the form. `--snapshot=<prefix>`
+  saves `<prefix>_lines/_bars/_whiskers/_polygraph.png` via `SaveToPNG`
+  and exits (the timer does not run then); `--scroll=0|1|2` picks the
+  scroll mode at the start.
 ### `Graphs/uVMPlot2D.pas` (`TVMPlot2D` component)
 
 A reusable `TOpenGLControl`-descended LCL component - not tied to the
@@ -5192,8 +5316,55 @@ per-series grids.
   `NewLine`/`NewPoint`/`DeleteLine`/`ResetXAxis`; and `PlotPressure`
   (systolic v, diastolic ^, mean x, pulse dot, CVP circled x, optional
   dotted guide line) with `ClearPressures`. Checked by screenshot from
-  PKPD_RLS's `--snapshot`, not by the Plot2D demo, which does not use
-  them yet.
+  PKPD_RLS's `--snapshot` and from the Plot2D demo's fourth plot, in all
+  three scroll modes; the pressure symbols move with the lines when the
+  axis pages or sweeps.
+- **Features taken from the demos** (added 2026-12-22, after a survey of
+  every program using the component in this repository and
+  anaesthesia-sims; all opt-in, the existing demos draw as before and
+  were not rewritten to use them). `VMPlotMaxSeries` is now 32.
+  - `Reset` (data, bands, markers, lines, labels, fills, tick labels,
+    pressures, styles, axes; titles stay) and `ResetStyles`: styles
+    outlive `ClearSeries`.
+  - `Series[i].Visible` (hidden and out of the fit), `ShowInLegend`,
+    and `ShowLegend`.
+  - Reference lines without a series slot: `AddYMarker(Y, ..)`,
+    `AddLine(X0, Y0, X1, Y1, .., Arrow)`, and an `AddXMarker` overload
+    with a line style and width. Y markers and lines count in the fit;
+    X markers do not. `AddLabel(X, Y, Text, Colour, Align)`.
+    `AddFillBetween(A, B, Colour, Opacity)` shades between two series.
+  - Range: `YHeadroom` (fraction added above, for the legend),
+    `IncludeX`/`IncludeY1`, `ClipData` (cut off at a fixed Y axis in
+    place of held on it), `EqualAspect` (same scale on X and Y1; needs
+    the plot rectangle, so it takes effect at the first paint).
+  - `XLog`/`Y1Log`: line series, markers, bands, reference lines and
+    labels; values <= 0 left out. Bars, whiskers, pressure symbols and
+    Y2 are not transformed. `FXMin`.. hold log10 values then
+    (`MapX`/`MapY` do the mapping).
+  - NaN in X or Y breaks a line and is left out of the fit and markers.
+    Before this a NaN went into the bounds.
+  - `pstStep` (staircase). Bars: `SetBarColors` (a colour a bar),
+    `BarMode` `pbmStacked`/`pbmGrouped`, `SetHistogram`. All bar
+    rectangles come from `BarRect`.
+  - Cursor: `ShowCursor`, `CursorX`, `ShowCursorValues` (a dot on each
+    line series and a readout), `CursorMouse` (drag), `OnCursorChange`.
+    Mouse: `OnPlotClick`, `OnPlotMouseMove`, `PixelToData`,
+    `DataToPixel`, `BarAt`, `ValueAt`.
+  - `BeginUpdate`/`EndUpdate` put off the refit during many `PlotXY`s.
+    `VMPlotPaletteColor`, `VMPlotBlendColor`.
+  - **A plot holding only bars was not fitted** in the first version
+    (the "nothing to fit" exit came before the bar loop); found from
+    the demo's pictures.
+  - Not done: linked X axes or a container for several plots, contours,
+    decimation, a Y tick-label hook, saving a plot that has never been
+    shown.
+  - Checked by `Graphs/Plot2D`'s second tab (eight plots, `--snapshot`
+    saves `_f1`..`_f8.png`), all viewed; the first tab's four and
+    HealthSpend's county chart unchanged by eye. The 20 newVM projects
+    using the component rebuild (Windows). Mouse dragging and clicking
+    were not tried by hand. The anaesthesia-sims projects build against
+    their submodule copy and were not rebuilt. IDE rebuilt on Windows
+    (`lazbuild --build-ide=`) and it starts.
 - **Default demo data**: the constructor populates the same
   `exp(-0.1x^2).{sin(3x),cos(3x)}` example `Plot2D`'s demo form builds in
   `FormCreate`, calling `SetData`/`SetSeriesStyle` itself, so a
