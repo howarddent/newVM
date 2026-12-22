@@ -519,6 +519,9 @@ function MKL_Get_Max_Threads: Integer; cdecl; external;
 
   {$IFDEF HAVE_ARMPL}
   procedure LoadArmPLLAPACKEFunctions;
+  //As MKLProc on Windows: in the interface for newVMlapack.pas, which binds
+  //its own LAPACKE_* entry points.
+  function ArmPLProc(const FuncName: AnsiString): Pointer;
   {$ENDIF}
   {$ENDIF}
 
@@ -733,6 +736,10 @@ function viRngUniform(const p1: Integer; p2: Pointer; const p3: Integer; p4: PIn
 {$ENDIF}
 
 {$IFDEF WINDOWS}
+//Resolves one symbol from the MKL runtime DLL (asserts if it is missing).
+//In the interface so that newVMvml.pas and newVMlapack.pas can load the MKL
+//entry points they bind themselves - see LoadMKLFunctions below.
+function MKLProc(const FuncName: AnsiString): Pointer;
 type
   Tlapacke_dgetrf = function(matrix_layout: CBLAS_ORDER; m: Integer; n: Integer; a: PDouble; lda: Integer; ipiv: PInteger): Integer; cdecl;
   Tlapacke_dgesv  = function(matrix_layout: CBLAS_ORDER; n: Integer; nrhs: Integer; a: PDouble; lda: Integer; ipiv: PInteger; b: PDouble; ldb: Integer): integer; cdecl;
