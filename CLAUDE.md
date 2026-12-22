@@ -16,7 +16,8 @@ loess), `newVMode.pas` (ODE integration), `newVMvml.pas` (elementwise
 maths: inverse trig, hyperbolics, erf, gamma, rounding, ...) and
 `newVMlapack.pas` (SVD, Cholesky, QR, least squares, symmetric and general
 eigenproblems, Schur, band/tridiagonal/triangular solves) over all four
-types, and five
+types, `newVMvsl.pas` (random-number streams, summary statistics,
+convolution and correlation), and five
 further non-duplicated companion units: `newVMI.pas`, providing an integer
 array/matrix type for index operations (pivot vectors, index lists) on the
 other four; `newPolymath.pas`, a polynomial type with a least-squares
@@ -33,7 +34,8 @@ place of OpenBLAS where those are what a machine actually has — see the
 
 There is no README and no CI, but there is a real automated test suite:
 `newVMTests.pas` (FPCUnit `TTestCase`s, one per `TVMobj*` type), with
-`newVMvmlTests.pas` and `newVMlapackTests.pas` for those two units, plus
+`newVMvmlTests.pas`, `newVMlapackTests.pas` and `newVMvslTests.pas` for
+those three units, plus
 `newVMtest.lpr`, which now builds as a plain-text FPCUnit console runner
 rather than an eyeballed demo — see the `newVMTests.pas and newVMtest.lpr`
 section below.
@@ -1582,6 +1584,105 @@ and do not assert on it; shape errors assert.
 - Not included: packed and RFP storage, expert drivers with refinement
   (`?gesvx`), mixed precision (`dsgesv`), LQ/RQ, Sylvester (`?trsyl`),
   generalised SVD, complex-symmetric solves.
+
+### `newVMvsl.pas` (random numbers, summary statistics, convolution and correlation)
+
+Added 2026-12-22, after the three parts of MKL's Vector Statistics library
+(VSL). A program adds `newVMvsl` to its `uses`.
+
+**Random numbers.** `TVMRandom.Create(Seed = 777, Generator = rgMT19937)`
+is one stream; the same seed and generator repeat the same numbers, and
+`Reseed` starts it again. Each method takes `(Rows, Cols, parameters)`.
+Continuous ones return a `TVMobj`, or a `TVMobjS` from the method with an
+`S` suffix (`Gaussian` / `GaussianS`); discrete ones a `TVMobjI`.
+
+| Continuous | Discrete |
+|---|---|
+| `Uniform(Lo, Hi)`, `Gaussian(Mean, Sigma)`, `Exponential(Scale)`, `Laplace(Location, Scale)`, `Weibull(Shape, Scale)`, `Cauchy(Location, Scale)`, `Rayleigh(Sigma)`, `Lognormal(Mu, Sigma)`, `Gumbel(Location, Scale)`, `Gamma(Shape, Scale)`, `Beta(A, B)`, `ChiSquare(DF)`, `GaussianMV(N, Mean, Cov)` | `UniformInt(Lo, Hi)`, `Bernoulli(P)`, `Geometric(P)`, `Binomial(Trials, P)`, `Poisson(Lambda)`, `NegBinomial(A, P)`, `Hypergeometric(Population, Marked, Draws)` |
+
+Parameters are the textbook ones, not always MKL's; the method converts:
+- `Rayleigh(Sigma)`: MKL's scale is `Sigma*Sqrt(2)`.
+- `Gumbel` is the **largest**-value form (mean Location + 0.5772 Scale);
+  MKL's is the smallest-value form, so the draws are negated.
+- `UniformInt(Lo, Hi)` **includes Hi**; MKL's range stops short of it.
+- `Geometric` and `NegBinomial` count failures (from 0), not trials.
+- `GaussianMV` takes the covariance itself and factors it with
+  `newVMlapack.Cholesky`; it asserts if that fails.
+
+The type units' own `fillRandom` is separate and unchanged.
+
+**Summary statistics.** Columns of A are variables, rows observations; a
+row vector counts as one variable. Results are (1, p). `TVMobj` and
+`TVMobjS` overloads: `Mean`, `Variance`, `StdDev`, `Skewness`,
+`Kurtosis`, `CoefVariation`, `Minimum`, `Maximum`, `Sum`,
+`RawMoment(A, K)`, `CentralMoment(A, K)`, `Median`,
+`Quantiles(A, Probs)` (row k = the Probs[k] quantile of each column),
+`MedianAbsDev`, `MeanAbsDev`, `Covariance`, `Correlation` (both p x p).
+`Mean`, `Variance`, `StdDev`, `Covariance` and `Correlation` also take
+weights, `(A, W)`, one per observation. `TVMobj` only, and **MKL only**
+(they assert without it): `RobustCovariance(A, RMean, RCov, Breakdown,
+RejectionProb)` (translated-biweight S-estimator) and `Outliers(A, Alpha)`
+(BACON; 1 = flagged).
+
+The definitions are MKL's, **found by experiment against NumPy on
+2026-12-22**, and the plain-Pascal bodies reproduce them:
+- `Variance`/`Covariance`: divisor n-1; weighted, `W - sum(w^2)/W`.
+- Third and fourth central moments: divisor n. So `CentralMoment(A, 2)`
+  and `CentralMoment(A, 3)` use different divisors.
+- `Skewness` = c3 / Variance^1.5 and `Kurtosis` = c4 / Variance^2 - 3
+  (excess), with that n-1 variance: neither matches SciPy's default
+  (all divisors n) exactly for small n.
+- `Quantiles`: R's type 7, the default in R and NumPy.
+- These do **not** drop NaN. `newVMstats.pas`'s `SampleMean`,
+  `SampleQuantile` etc. do, for one vector.
+
+**Convolution and correlation**, all four types, by overload:
+`Conv(A, B, Mode = cmFull)` for two vectors (either orientation; the
+result lies as A does) or two matrices (2-D); `cmSame` is the middle, the
+size of A, starting at B's size `div 2` (MATLAB's 'same'); `cmValid` only
+where B lies wholly inside A. `XCorr(A, B)` is the full cross-correlation
+of two vectors, lags -(nb-1) .. na-1, `r[lag] = sum A[n+lag]*conj(B[n])`
+(NumPy's `correlate(a, b, 'full')`).
+
+Things worth knowing:
+- **Gate**: `USE_VSL` = `HAVE_MKL` and not `PUREPASCAL`. Bindings (71)
+  are declared in the unit, apart from the five `OneAPI.pas` already had;
+  Windows loads them by name through `MKLProc`, as `newVMvml.pas` does.
+- **Without MKL the random numbers are different numbers.** The
+  fallback generator is xoshiro256** whatever `Generator` says, so a seed
+  does not reproduce an MKL run - only the distributions agree. Its
+  samplers are exact (polar normal, Marsaglia-Tsang gamma, beta-splitting
+  for a large binomial, gamma-splitting for a large Poisson).
+- **MKL quirks met while writing it, all handled in the unit:**
+  - Summary Statistics wants `VSL_SS_MATRIX_STORAGE_COLS` for our
+    row-major observations-in-rows layout; `..._ROWS` gives nonsense.
+  - It *updates* the min and max arrays it is handed, so they are
+    initialised from the first observation; and it leaves variances on
+    the diagonal of the correlation matrix (set to 1 here).
+  - `viRngBinomial` and `viRngPoisson` with a large mean raise "Invalid
+    floating point operation" under FPC's default exception mask on
+    Linux. Every MKL call in this unit therefore runs with all FP
+    exceptions masked and the caller's mask restored after.
+  - Multi-dimensional `vsl?ConvExec` must be given **nil** strides; an
+    array of ones is accepted and returns wrong answers. Shapes go in as
+    (cols, rows).
+  - `vslz/cCorrExec1D` does not conjugate; `XCorr` conjugates B first.
+  - The TBS parameters are breakdown point, rejection probability,
+    accuracy, iteration limit; BACON is given `Alpha/n`.
+- **Tests**: `newVMvslTests.pas`, `TVMvslTests`, 25 tests. Statistics
+  against NumPy values (1e-12 double, 2e-5 single). Distributions cannot
+  be fixed values (two generators), so each one's sample mean and variance
+  over 200,000 draws is held to theory - tight enough that a scale taken
+  for a rate fails. Convolutions against the defining sum.
+- **Verified 2026-12-22 on the P620**: the unit's tests with MKL and with
+  `-dPUREPASCAL`; the full suite 561/561 through `lazbuild` and again
+  with `fpc -dPUREPASCAL -dNEWVM_NO_LAPACKE`; and the Windows-style
+  loading branch forced on Linux (scratch copy, all 71 symbols resolved).
+  **Not run on Windows, macOS or the Pi.**
+- Not included: quasi-random sequences (Sobol, Niederreiter), skip-ahead
+  and leapfrog, saving a stream, the remaining distributions (von Mises
+  etc.), partial/streaming summary statistics, missing-value imputation,
+  pooled and group covariance, sorting, and N-D correlation.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 

@@ -32,14 +32,13 @@ unit uspectrummain;
      smoother, at the slider's slow end.
 
      Per push, TimerTick:
-       1. Fills a (1,SignalLength) TVMobj with fresh white noise -
-          RandG(0,1) in a plain loop, NOT newVM's own TVMobj.fillRandom:
-          fillRandom reseeds a fixed constant (777) on every call
-          specifically so it's deterministic for the test suite (see
-          newVM.pas's own header comment and newVMTests.pas's
-          TestFillRandomDeterministic) - calling it here would push the
-          exact same "random" vector every 20ms, i.e. a frozen spectrum,
-          not a live one.
+       1. Draws a (1,SignalLength) TVMobj of fresh white noise from
+          FRandom, a newVMvsl.pas TVMRandom stream created once in
+          FormCreate with a seed from the clock, so each push continues
+          the stream. NOT newVM's own TVMobj.fillRandom: that reseeds a
+          fixed constant (777) on every call so that it is deterministic
+          for the test suite, and would push the same vector every 20ms -
+          a frozen spectrum, not a live one.
        2. Adds a fixed square-wave tone (FSquareWave, built once in
           FormCreate - see BuildSquareWave's own comment) via the ordinary
           same-type TVMobj '+' operator, so the spectrum shows a
@@ -73,7 +72,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, Dialogs, ExtCtrls,
   StdCtrls, ComCtrls,
-  newVM, newVMComplex, uVMPlotStack;
+  newVM, newVMComplex, newVMvsl, uVMPlotStack;
 
 const
   SignalLength = 4096;
@@ -111,6 +110,7 @@ type
     FPlot: TVMPlotStack;
     FTimer: TTimer;
     FSquareWave: TVMobj;
+    FRandom: TVMRandom;   // the noise stream - see TimerTick's step 1
     procedure TimerTick(Sender: TObject);
     function BuildSquareWave(N, FundamentalBin: Integer; Amplitude: Double): TVMobj;
   end;
@@ -126,8 +126,8 @@ implementation
 
 procedure TForm1.FormCreate(Sender: TObject);
 begin
-  Randomize;   // free-running seed - see TimerTick's own comment for why
-               // this demo generates its noise via RandG, not fillRandom
+  Randomize;   // a different seed, so different noise, on every run
+  FRandom := TVMRandom.Create(Cardinal(Random(MaxInt)) + 1);
 
   FPlot := TVMPlotStack.Create(Self);
   FPlot.Parent := Self;
@@ -155,6 +155,7 @@ end;
 procedure TForm1.FormDestroy(Sender: TObject);
 begin
   FTimer.Enabled := False;
+  FRandom.Free;
 end;
 
 // A +-Amplitude square wave completing exactly FundamentalBin cycles over
@@ -187,9 +188,7 @@ var
   Raw, Toned, LinearPower, PowerSpec: TVMobj;
   k: Integer;
 begin
-  Raw := TVMobj.Create(1, SignalLength);
-  for k := 0 to SignalLength - 1 do
-    Raw[0, k] := RandG(0, 1);
+  Raw := FRandom.Gaussian(1, SignalLength);
 
   Toned := Raw + FSquareWave;
   LinearPower := PowerSpectrum(Toned);   // newVMComplex.pas - windows, FFTs, returns linear |X|^2
