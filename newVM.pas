@@ -303,6 +303,30 @@ function DST2(const A: TVMobj): TVMobj; overload;  //FFTW_RODFT10
 function DST3(const A: TVMobj): TVMobj; overload;  //FFTW_RODFT01 (inverse of DST2, up to scale)
 function DST4(const A: TVMobj): TVMobj; overload;  //FFTW_RODFT11 (self-inverse, up to scale)
 
+{ The same eight transforms of a whole matrix: the 1D transform along
+  every row and then along every column (the same kind both ways). Named
+  with a _2D suffix because DCT2 already means the type-II transform.
+  UNNORMALIZED like the 1D ones, so the scale factors multiply:
+  DCT3_2D(DCT2_2D(x)) = x * (2*Rows) * (2*Cols),
+  DCT1_2D(DCT1_2D(x)) = x * 2*(Rows-1) * 2*(Cols-1). DCT1_2D needs at
+  least 2 rows and 2 columns. Input is never mutated. }
+function DCT1_2D(const A: TVMobj): TVMobj; overload;
+function DCT2_2D(const A: TVMobj): TVMobj; overload;
+function DCT3_2D(const A: TVMobj): TVMobj; overload;
+function DCT4_2D(const A: TVMobj): TVMobj; overload;
+function DST1_2D(const A: TVMobj): TVMobj; overload;
+function DST2_2D(const A: TVMobj): TVMobj; overload;
+function DST3_2D(const A: TVMobj): TVMobj; overload;
+function DST4_2D(const A: TVMobj): TVMobj; overload;
+
+{ FFTShift moves the zero-frequency element of a spectrum from [0, 0] to
+  the middle, [Rows div 2, Cols div 2], by rotating the rows and the
+  columns - the order a spectrum is usually drawn in. IFFTShift undoes it
+  (the two differ when a dimension is odd). A vector is rotated along its
+  length. As numpy.fft.fftshift / ifftshift. }
+function FFTShift(const A: TVMobj): TVMobj; overload;
+function IFFTShift(const A: TVMobj): TVMobj; overload;
+
 implementation
 
 function calcoffset(r, c, cols: TDim): integer;
@@ -1685,6 +1709,108 @@ end;
 function DST4(const A: TVMobj): TVMobj;
 begin
   result := r2rTransform(A, FFTW_RODFT11);
+end;
+
+function r2rTransform2D(const A: TVMobj; kind: TFFTW_r2r_kind): TVMobj;
+const
+  s : String = 'Routine r2rTransform2D : ';
+var
+  r, c : integer;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+{$ELSE}
+  i, j : Integer;
+  src : PDouble;
+  tmp, colin, colout : array of Double;
+{$ENDIF}
+begin
+  r := A.Rows; c := A.Cols;
+  assert((kind <> FFTW_REDFT00) or ((r >= 2) and (c >= 2)), s+'a type-I DCT needs at least 2 rows and 2 columns');
+  result := TVMobj.Create(r, c);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftw_plan_r2r_2d), s+'FFTW3 (double) library not loaded');
+  plan := CachedPlan2DD(ftR2R, r, c, A.DataPtr, result.DataPtr, kind);   // planned once per (r, c, kind) - see fftw3.pas, PLAN CACHE
+  fftw_execute_r2r(plan, A.DataPtr, result.DataPtr);
+{$ELSE}
+  //along every row, then along every column
+  src := A.DataPtr;
+  SetLength(tmp, r*c);
+  for i := 0 to r-1 do
+    PPr2rTransform(c, @src[i*c], @tmp[i*c], kind);
+  SetLength(colin, r);
+  SetLength(colout, r);
+  for j := 0 to c-1 do begin
+    for i := 0 to r-1 do colin[i] := tmp[i*c + j];
+    PPr2rTransform(r, @colin[0], @colout[0], kind);
+    for i := 0 to r-1 do result.DataPtr[i*c + j] := colout[i];
+  end;
+{$ENDIF}
+end;
+
+function DCT1_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_REDFT00);
+end;
+
+function DCT2_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_REDFT10);
+end;
+
+function DCT3_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_REDFT01);
+end;
+
+function DCT4_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_REDFT11);
+end;
+
+function DST1_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_RODFT00);
+end;
+
+function DST2_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_RODFT10);
+end;
+
+function DST3_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_RODFT01);
+end;
+
+function DST4_2D(const A: TVMobj): TVMobj;
+begin
+  result := r2rTransform2D(A, FFTW_RODFT11);
+end;
+
+{ Element [i, j] goes to [(i + SR) mod Rows, (j + SC) mod Cols]: each row
+  is copied to its new place in two pieces. }
+function RotateByD(const A: TVMobj; SR, SC: Integer): TVMobj;
+var
+  i, di, r, c : Integer;
+begin
+  r := A.Rows; c := A.Cols;
+  result := TVMobj.Create(r, c);
+  for i := 0 to r-1 do begin
+    di := (i + SR) mod r;
+    Move(A.DataPtr[i*c], result.DataPtr[di*c + SC], (c - SC)*SizeOf(Double));
+    if SC > 0 then
+      Move(A.DataPtr[i*c + c - SC], result.DataPtr[di*c], SC*SizeOf(Double));
+  end;
+end;
+
+function FFTShift(const A: TVMobj): TVMobj;
+begin
+  result := RotateByD(A, A.Rows div 2, A.Cols div 2);
+end;
+
+function IFFTShift(const A: TVMobj): TVMobj;
+begin
+  result := RotateByD(A, (A.Rows + 1) div 2, (A.Cols + 1) div 2);
 end;
 
 end.

@@ -275,6 +275,16 @@ function IFFT2(const A: TVMobjZ): TVMobjZ; overload;                      //comp
 function FFT2_R2C(const A: TVMobj): TVMobjZ; overload;                    //real -> half-spectrum, Rows x (Cols div 2 + 1)
 function FFT2_C2R(const A: TVMobjZ; Cols: Integer): TVMobj; overload;     //half-spectrum -> real Rows x Cols, normalized
 
+{ FFTShift moves the zero-frequency element of a spectrum from [0, 0] to
+  the middle, [Rows div 2, Cols div 2], by rotating the rows and the
+  columns - the order a spectrum is usually drawn in. IFFTShift undoes it
+  (the two differ when a dimension is odd). A vector is rotated along its
+  length. As numpy.fft.fftshift / ifftshift.
+  Meant for a whole spectrum (FFT, FFT2): the half-spectrum of FFT_R2C or
+  FFT2_R2C has no negative column frequencies to bring round. }
+function FFTShift(const A: TVMobjZ): TVMobjZ; overload;
+function IFFTShift(const A: TVMobjZ): TVMobjZ; overload;
+
 { PowerSpectrum(A): one-call Hamming-windowed LINEAR power spectrum - see
   the implementation's own header comment for the full rationale (built
   for repeated use on fixed-size ADC-derived buffers). Real input (A:
@@ -2711,6 +2721,32 @@ begin
   sc := 1.0/Nd;
   for i := 0 to r*Cols-1 do result.DataPtr[i] := outc[i].re * sc;
 {$ENDIF}
+end;
+
+{ Element [i, j] goes to [(i + SR) mod Rows, (j + SC) mod Cols]: each row
+  is copied to its new place in two pieces. }
+function RotateByZ(const A: TVMobjZ; SR, SC: Integer): TVMobjZ;
+var
+  i, di, r, c : Integer;
+begin
+  r := A.Rows; c := A.Cols;
+  result := TVMobjZ.Create(r, c);
+  for i := 0 to r-1 do begin
+    di := (i + SR) mod r;
+    Move(A.DataPtr[i*c], result.DataPtr[di*c + SC], (c - SC)*SizeOf(TComplex16));
+    if SC > 0 then
+      Move(A.DataPtr[i*c + c - SC], result.DataPtr[di*c], SC*SizeOf(TComplex16));
+  end;
+end;
+
+function FFTShift(const A: TVMobjZ): TVMobjZ;
+begin
+  result := RotateByZ(A, A.Rows div 2, A.Cols div 2);
+end;
+
+function IFFTShift(const A: TVMobjZ): TVMobjZ;
+begin
+  result := RotateByZ(A, (A.Rows + 1) div 2, (A.Cols + 1) div 2);
 end;
 
 // One-call linear power spectrum of a real signal: Hamming-windows A,
