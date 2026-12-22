@@ -3,7 +3,7 @@ object Form1: TForm1
   Height = 820
   Top = 120
   Width = 1200
-  Caption = 'newVM OpenGL 2D Plot Demo - lines, bars and whiskers'
+  Caption = 'newVM OpenGL 2D Plot Demo - lines, bars, whiskers and polygraph'
   Position = poScreenCenter
   LCLVersion = '4.99.0.0'
   OnCreate = FormCreate
