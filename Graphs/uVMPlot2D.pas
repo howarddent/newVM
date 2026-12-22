@@ -136,6 +136,45 @@ unit uVMPlot2D;
      the visible X range and don't move the bounds. ClearXMarkers removes
      them all.
 
+     POLYGRAPH FEATURES (added for anaesthesia-sims' PKPD_RLS, to stand in
+     for the Delphi TPolygraf chart-recorder component). All are opt-in:
+     with none of them used the component behaves exactly as before.
+     - SECOND Y AXIS: Series[i].Axis := pyaY2 plots a line series against
+       a second Y axis drawn on the right, with its own range, ticks and
+       Y2AxisTitle. Bar and whisker series always use Y1.
+     - FIXED AXES: SetXAxis/SetY1Axis/SetY2Axis(Min, Max, Interval) fix an
+       axis' range in place of the automatic fit, with ticks every
+       Interval from Min (0 = automatic "nice" ticks). A value beyond a
+       fixed Y range is drawn at the edge, as a pen at its stop, as
+       TPolygraf did. AutoXAxis/AutoY1Axis/AutoY2Axis go back to fitting.
+       With X and Y1 both fixed the axes are drawn before any data arrives.
+     - X AXIS FORMAT: XAxisFormat labels X (in seconds) as hh:mm:ss, hh:mm
+       or mm:ss, or as an integer, two decimals or milliseconds
+       (TPolygraf's H_M_S, H_M, M_S, I, D, ms).
+     - SCROLLING: with a fixed X axis, XScrollMode says what PlotXY does
+       when a point reaches XMax: psmInfinite extends the axis by its own
+       length and doubles the tick interval (the whole record stays in
+       view); psmFinite turns the page, the axis starting again at that
+       point with the same length; psmRepeat starts the trace again from
+       the left of the same axis, like a monitor sweep (TPolygraf declared
+       this one, RepeatScroll, but never implemented it). ResetXAxis puts
+       back the range first given to SetXAxis.
+     - AXES THROUGH ZERO: ZeroXAxis puts the X axis' ticks and labels on
+       the y = 0 line and ZeroY1Axis the Y1 axis' on x = 0, where those
+       lie inside the range, leaving out the label at the crossing.
+     - ShowXAxis/ShowY1Axis/ShowY2Axis hide an axis' ticks, labels and
+       title (TPolygraf's Options set).
+     - NewLine/NewPoint/DeleteLine are TPolygraf's calls: NewLine styles
+       the next unused series and returns its index, NewPoint is PlotXY,
+       DeleteLine empties one series.
+     - PlotPressure(Time, Pressure, Kind) adds an anaesthetic-chart symbol
+       on Y1: systolic (a V with its point on the value), diastolic (an
+       inverted V), mean (a cross), pulse (a dot) or CVP (a crossed
+       circle), optionally with a dotted line across the plot at that
+       pressure. Unlike TPolygraf's, which were painted straight onto the
+       canvas and lost at the next repaint, these are kept and redrawn.
+       ClearPressures removes them.
+
 *******************************************************************************}
 
 {$mode objfpc}{$H+}
@@ -181,6 +220,17 @@ type
   // Which corner of the plot rectangle the legend panel sits in.
   TVMPlotLegendCorner = (lcTopRight, lcTopLeft, lcBottomRight, lcBottomLeft);
 
+  // The POLYGRAPH FEATURES types - see that note in the header comment.
+  // Which Y axis a line series is plotted against.
+  TVMPlotYAxis = (pyaY1, pyaY2);
+  // How X tick values (seconds, for the three time formats) are written.
+  TVMPlotXAxisFormat = (pxfNumber, pxfHMS, pxfHM, pxfMS, pxfInteger,
+    pxfDecimal, pxfMillisec);
+  // What PlotXY does when a point reaches the end of a fixed X axis.
+  TVMPlotScrollMode = (psmNone, psmInfinite, psmFinite, psmRepeat);
+  // The symbols PlotPressure draws.
+  TVMPlotPressureKind = (ppkSystolic, ppkDiastolic, ppkMean, ppkPulse, ppkCVP);
+
   { TVMPlotSeriesStyle }
 
   TVMPlotSeriesStyle = class(TCollectionItem)
@@ -194,6 +244,8 @@ type
     FPlotType: TVMPlotSeriesType;
     FBarWidth: Single;
     FSegments: Boolean;
+    FAxis: TVMPlotYAxis;
+    procedure SetAxis(AValue: TVMPlotYAxis);
     procedure SetSegments(AValue: Boolean);
     procedure SetLineColor(AValue: TColor);
     procedure SetLineWidth(AValue: Single);
@@ -232,6 +284,8 @@ type
     // consecutive pair (0-1, 2-3, ..) one line, in place of one joined
     // strip - for contour lines and other sets of unconnected pieces.
     property Segments: Boolean read FSegments write SetSegments default False;
+    // pyaY2 plots a pstLine series against the second (right-hand) Y axis.
+    property Axis: TVMPlotYAxis read FAxis write SetAxis default pyaY1;
   end;
 
   { TVMPlotSeriesStyles }
@@ -273,6 +327,14 @@ type
     Caption: string;
   end;
 
+  // One PlotPressure symbol, on the Y1 axis.
+  TVMPlotPressureMark = record
+    X, Y: Double;
+    Kind: TVMPlotPressureKind;
+    Guide: Boolean;
+    Color: TColor;
+  end;
+
   { TVMPlot2D }
 
   TVMPlot2D = class(TOpenGLControl)
@@ -311,6 +373,39 @@ type
     // See TVMPlot3D's own FSwapIntervalApplied comment (uVMPlot3D.pas) -
     // same idiom, mirrored here.
     FSwapIntervalApplied: Boolean;
+    // --- polygraph features (see the header note) ---
+    FY2Min, FY2Max: Double;
+    FY2Ticks: TVMPlotDoubleArray;
+    FY2TickTex: array of TVMPlotTextTexture;
+    FY2AxisTitle: string;
+    FY2AxisTitleTex: TVMPlotTextTexture;
+    // fixed ranges: used in place of the fitted bounds while F?Fixed is set
+    FXFixed, FY1Fixed, FY2Fixed: Boolean;
+    FFixXMin, FFixXMax, FFixXInterval: Double;
+    FFixY1Min, FFixY1Max, FFixY1Interval: Double;
+    FFixY2Min, FFixY2Max, FFixY2Interval: Double;
+    FOrigXMin, FOrigXMax, FOrigXInterval: Double;   // for ResetXAxis
+    FSweepShift: Double;      // psmRepeat: taken off every X when drawing
+    FXAxisFormat: TVMPlotXAxisFormat;
+    FXScrollMode: TVMPlotScrollMode;
+    FZeroXAxis, FZeroY1Axis: Boolean;
+    FShowXAxis, FShowY1Axis, FShowY2Axis: Boolean;
+    FLinesAllocated: Integer;                       // NewLine's counter
+    FPressures: array of TVMPlotPressureMark;
+    procedure SetY2AxisTitle(const AValue: string);
+    procedure SetXAxisFormat(AValue: TVMPlotXAxisFormat);
+    procedure SetXScrollMode(AValue: TVMPlotScrollMode);
+    procedure SetZeroXAxis(AValue: Boolean);
+    procedure SetZeroY1Axis(AValue: Boolean);
+    procedure SetShowXAxis(AValue: Boolean);
+    procedure SetShowY1Axis(AValue: Boolean);
+    procedure SetShowY2Axis(AValue: Boolean);
+    function SeriesOnY2(iser: Integer): Boolean;
+    function Y2AxisVisible: Boolean;
+    function FormatXTick(v: Double): string;
+    procedure AxisChanged;
+    procedure HandleScroll(X: Double);
+    procedure DrawPressures(PlotLeft, PlotBottom, PlotW, PlotH: Integer);
     procedure SetVSync(AValue: Boolean);
     procedure SetLegendCorner(AValue: TVMPlotLegendCorner);
     procedure ApplySwapInterval;
@@ -392,7 +487,36 @@ type
     // the desktop allowing screen capture. False if there is no GL context
     // yet (the control must have been shown at least once).
     function SaveToPNG(const FileName: string): Boolean;
+    // --- polygraph features (see the header note) ---
+    // Fix an axis' range, with ticks every AInterval from AMin (0 gives
+    // automatic ticks); the Auto calls go back to fitting the data.
+    procedure SetXAxis(AMin, AMax, AInterval: Double);
+    procedure SetY1Axis(AMin, AMax, AInterval: Double);
+    procedure SetY2Axis(AMin, AMax, AInterval: Double);
+    procedure AutoXAxis;
+    procedure AutoY1Axis;
+    procedure AutoY2Axis;
+    // Back to the range first given to SetXAxis, after scrolling.
+    procedure ResetXAxis;
+    // Styles the next unused series as a line on AAxis and returns its
+    // index, for NewPoint/PlotXY.
+    function NewLine(AStyle: TVMPlotLineStyle; AWidth: Single; AColor: TColor;
+      AAxis: TVMPlotYAxis = pyaY1; const AName: string = ''): Integer;
+    procedure NewPoint(X, Y: Double; Line: Integer);
+    // Empties series Line, leaving its style and every other series.
+    procedure DeleteLine(Line: Integer);
+    procedure PlotPressure(ATime, APressure: Double; AKind: TVMPlotPressureKind;
+      AGuideLine: Boolean = False; AColor: TColor = clBlack);
+    procedure ClearPressures;
   published
+    property Y2AxisTitle: string read FY2AxisTitle write SetY2AxisTitle;
+    property XAxisFormat: TVMPlotXAxisFormat read FXAxisFormat write SetXAxisFormat default pxfNumber;
+    property XScrollMode: TVMPlotScrollMode read FXScrollMode write SetXScrollMode default psmNone;
+    property ZeroXAxis: Boolean read FZeroXAxis write SetZeroXAxis default False;
+    property ZeroY1Axis: Boolean read FZeroY1Axis write SetZeroY1Axis default False;
+    property ShowXAxis: Boolean read FShowXAxis write SetShowXAxis default True;
+    property ShowY1Axis: Boolean read FShowY1Axis write SetShowY1Axis default True;
+    property ShowY2Axis: Boolean read FShowY2Axis write SetShowY2Axis default True;
     property Title: string read FTitle write SetTitle;
     property XAxisTitle: string read FXAxisTitle write SetXAxisTitle;
     property YAxisTitle: string read FYAxisTitle write SetYAxisTitle;
@@ -512,6 +636,13 @@ begin
   Changed(False);
 end;
 
+procedure TVMPlotSeriesStyle.SetAxis(AValue: TVMPlotYAxis);
+begin
+  if FAxis = AValue then Exit;
+  FAxis := AValue;
+  Changed(False);
+end;
+
 procedure TVMPlotSeriesStyle.SetSegments(AValue: Boolean);
 begin
   if FSegments = AValue then Exit;
@@ -620,6 +751,54 @@ begin
   Result := False;
 end;
 
+// Ticks every Interval from lo up to hi - a fixed axis' own interval
+// (SetXAxis and friends). Falls back to nice ticks if that would be
+// more than 200 of them.
+function IntervalTicks(lo, hi, Interval: Double): TVMPlotDoubleArray;
+var
+  i, n: Integer;
+begin
+  if (Interval <= 0) or (hi <= lo) or ((hi - lo) / Interval > 200) then begin
+    result := ComputeTicks(lo, hi, 8);
+    Exit;
+  end;
+  n := Trunc((hi - lo) / Interval + 1e-9) + 1;
+  SetLength(result, n);
+  for i := 0 to n - 1 do result[i] := lo + i * Interval;
+end;
+
+// Nice ticks for an axis in seconds labelled as a time: steps of 1, 2, 5,
+// 10, 15, 30 s, 1, 2, 5, 10, 15, 30 min, 1, 2, 3, 6, 12, 24 h. MinStep is
+// 60 for hh:mm labels, which cannot show seconds.
+function ComputeTimeTicks(lo, hi: Double; TargetCount: Integer; MinStep: Double): TVMPlotDoubleArray;
+const
+  Steps: array[0..17] of Double = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600,
+    900, 1800, 3600, 7200, 10800, 21600, 43200, 86400);
+var
+  raw, step, first: Double;
+  i, n: Integer;
+begin
+  raw := (hi - lo) / Max(TargetCount - 1, 1);
+  if raw > Steps[High(Steps)] then begin
+    result := ComputeTicks(lo, hi, TargetCount);
+    Exit;
+  end;
+  step := Steps[High(Steps)];
+  for i := 0 to High(Steps) do
+    if (Steps[i] >= raw * 0.75) and (Steps[i] >= MinStep) then begin
+      step := Steps[i];
+      Break;
+    end;
+  first := Ceil(lo / step - 1e-9) * step;
+  n := 0;
+  SetLength(result, 0);
+  while first + n * step <= hi + step * 1e-9 do begin
+    SetLength(result, n + 1);
+    result[n] := first + n * step;
+    Inc(n);
+  end;
+end;
+
 { TVMPlot2D }
 
 constructor TVMPlot2D.Create(TheOwner: TComponent);
@@ -651,6 +830,10 @@ begin
   FTexturesBuilt := False;
   FVSync := True;
   FSwapIntervalApplied := False;
+  FShowXAxis := True;
+  FShowY1Axis := True;
+  FShowY2Axis := True;
+  FY2Min := 0; FY2Max := 1;
 
   // Default to the same "exp(-0.1x^2).{sin(3x),cos(3x)}" example the
   // Graphs/Plot2D demo builds in its own FormCreate (uplot2dmain.pas), so a
@@ -745,6 +928,342 @@ begin
   if FLegendCorner = AValue then Exit;
   FLegendCorner := AValue;
   Invalidate;
+end;
+
+// ---------------------------------------------------------------------
+// Polygraph features - see the header note.
+// ---------------------------------------------------------------------
+
+// After any change to an axis' range, format or visibility: refit, and
+// rebuild the labels.
+procedure TVMPlot2D.AxisChanged;
+begin
+  RecomputeBounds;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetY2AxisTitle(const AValue: string);
+begin
+  if FY2AxisTitle = AValue then Exit;
+  FY2AxisTitle := AValue;
+  InvalidateTextures;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetXAxisFormat(AValue: TVMPlotXAxisFormat);
+begin
+  if FXAxisFormat = AValue then Exit;
+  FXAxisFormat := AValue;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.SetXScrollMode(AValue: TVMPlotScrollMode);
+begin
+  if FXScrollMode = AValue then Exit;
+  FXScrollMode := AValue;
+  FSweepShift := 0;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.SetZeroXAxis(AValue: Boolean);
+begin
+  if FZeroXAxis = AValue then Exit;
+  FZeroXAxis := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetZeroY1Axis(AValue: Boolean);
+begin
+  if FZeroY1Axis = AValue then Exit;
+  FZeroY1Axis := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetShowXAxis(AValue: Boolean);
+begin
+  if FShowXAxis = AValue then Exit;
+  FShowXAxis := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetShowY1Axis(AValue: Boolean);
+begin
+  if FShowY1Axis = AValue then Exit;
+  FShowY1Axis := AValue;
+  Invalidate;
+end;
+
+procedure TVMPlot2D.SetShowY2Axis(AValue: Boolean);
+begin
+  if FShowY2Axis = AValue then Exit;
+  FShowY2Axis := AValue;
+  Invalidate;
+end;
+
+// Only line series can go on Y2: bars stand on Y1's zero, and whisker
+// data is fitted with Y1.
+function TVMPlot2D.SeriesOnY2(iser: Integer): Boolean;
+begin
+  result := (FSeriesStyles[iser].Axis = pyaY2) and
+    (FSeriesStyles[iser].PlotType = pstLine);
+end;
+
+// The right-hand axis is drawn once something uses it: a series on it
+// (with or without data yet) or a range given to SetY2Axis.
+function TVMPlot2D.Y2AxisVisible: Boolean;
+var
+  iser: Integer;
+begin
+  result := False;
+  if not FShowY2Axis then Exit;
+  if FY2Fixed then begin result := True; Exit; end;
+  for iser := 0 to Max(FSeriesCount, FLinesAllocated) - 1 do
+    if SeriesOnY2(iser) then begin result := True; Exit; end;
+end;
+
+function TVMPlot2D.FormatXTick(v: Double): string;
+var
+  t: Int64;
+  Sign: string;
+begin
+  case FXAxisFormat of
+    pxfHMS, pxfHM, pxfMS: begin
+      t := Round(Abs(v));
+      if (v < 0) and (t > 0) then Sign := '-' else Sign := '';
+      case FXAxisFormat of
+        pxfHMS: result := Sign + Format('%.2d:%.2d:%.2d', [t div 3600, (t div 60) mod 60, t mod 60]);
+        pxfHM:  result := Sign + Format('%.2d:%.2d', [t div 3600, (t div 60) mod 60]);
+      else      result := Sign + Format('%.2d:%.2d', [t div 60, t mod 60]);
+      end;
+    end;
+    pxfInteger:  result := Format('%.0f', [v]);
+    pxfDecimal:  result := Format('%.2f', [v]);
+    pxfMillisec: result := IntToStr(Round(v * 1000));
+  else
+    result := FormatTick(v);
+  end;
+end;
+
+procedure TVMPlot2D.SetXAxis(AMin, AMax, AInterval: Double);
+begin
+  assert(AMax > AMin, s + 'SetXAxis : AMax must exceed AMin');
+  FFixXMin := AMin; FFixXMax := AMax; FFixXInterval := AInterval;
+  FOrigXMin := AMin; FOrigXMax := AMax; FOrigXInterval := AInterval;
+  FXFixed := True;
+  FSweepShift := 0;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.SetY1Axis(AMin, AMax, AInterval: Double);
+begin
+  assert(AMax > AMin, s + 'SetY1Axis : AMax must exceed AMin');
+  FFixY1Min := AMin; FFixY1Max := AMax; FFixY1Interval := AInterval;
+  FY1Fixed := True;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.SetY2Axis(AMin, AMax, AInterval: Double);
+begin
+  assert(AMax > AMin, s + 'SetY2Axis : AMax must exceed AMin');
+  FFixY2Min := AMin; FFixY2Max := AMax; FFixY2Interval := AInterval;
+  FY2Fixed := True;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.AutoXAxis;
+begin
+  FXFixed := False;
+  FSweepShift := 0;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.AutoY1Axis;
+begin
+  FY1Fixed := False;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.AutoY2Axis;
+begin
+  FY2Fixed := False;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.ResetXAxis;
+begin
+  if not FXFixed then Exit;
+  FFixXMin := FOrigXMin; FFixXMax := FOrigXMax; FFixXInterval := FOrigXInterval;
+  FSweepShift := 0;
+  AxisChanged;
+end;
+
+// What TPolygraf.NewPoint did when a point reached XMax, by XScrollMode.
+// Called by PlotXY before it refits, and only with a fixed X axis.
+procedure TVMPlot2D.HandleScroll(X: Double);
+var
+  Span, Start: Double;
+  iser, i, k, n: Integer;
+begin
+  Span := FFixXMax - FFixXMin;
+  case FXScrollMode of
+    psmInfinite:
+      if X >= FFixXMax then begin
+        // as TPolygraf: the axis grows by its own length (so about
+        // doubles) and the interval doubles with it
+        FFixXMax := X + Span;
+        FFixXInterval := FFixXInterval * 2;
+        while (FFixXInterval > 0) and ((FFixXMax - FFixXMin) / FFixXInterval > 12) do
+          FFixXInterval := FFixXInterval * 2;
+      end;
+    psmFinite:
+      if X >= FFixXMax then begin
+        FFixXMin := X;
+        FFixXMax := X + Span;
+      end;
+    psmRepeat:
+      if X - FSweepShift >= FFixXMax then begin
+        while X - FSweepShift >= FFixXMax do FSweepShift := FSweepShift + Span;
+        // the earlier sweeps are no longer drawn: drop their points
+        Start := FFixXMin + FSweepShift;
+        for iser := 0 to FSeriesCount - 1 do begin
+          if FSeriesStyles[iser].PlotType <> pstLine then Continue;
+          n := Length(FXData[iser]);
+          k := 0;
+          for i := 0 to n - 1 do
+            if FXData[iser][i] >= Start then begin
+              FXData[iser][k] := FXData[iser][i];
+              FYData[iser][k] := FYData[iser][i];
+              Inc(k);
+            end;
+          SetLength(FXData[iser], k);
+          SetLength(FYData[iser], k);
+        end;
+      end;
+  end;
+end;
+
+function TVMPlot2D.NewLine(AStyle: TVMPlotLineStyle; AWidth: Single; AColor: TColor;
+  AAxis: TVMPlotYAxis = pyaY1; const AName: string = ''): Integer;
+begin
+  EnsureUserDataStarted;   // the placeholder data goes, as for a first PlotXY
+  assert(FLinesAllocated < VMPlotMaxSeries, s + 'NewLine : no series left');
+  result := FLinesAllocated;
+  Inc(FLinesAllocated);
+  FSeriesStyles[result].PlotType := pstLine;
+  FSeriesStyles[result].Axis := AAxis;
+  SetSeriesStyle(result, AColor, AWidth, AStyle, AName);
+  if result + 1 > FSeriesCount then FSeriesCount := result + 1;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.NewPoint(X, Y: Double; Line: Integer);
+begin
+  PlotXY(X, Y, Line);
+end;
+
+procedure TVMPlot2D.DeleteLine(Line: Integer);
+begin
+  assert((Line >= 0) and (Line < VMPlotMaxSeries), s + 'DeleteLine : Line out of range');
+  SetLength(FXData[Line], 0);
+  SetLength(FYData[Line], 0);
+  SetLength(FWLo[Line], 0); SetLength(FWBoxLo[Line], 0);
+  SetLength(FWBoxHi[Line], 0); SetLength(FWHi[Line], 0);
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.PlotPressure(ATime, APressure: Double; AKind: TVMPlotPressureKind;
+  AGuideLine: Boolean = False; AColor: TColor = clBlack);
+var
+  n: Integer;
+begin
+  EnsureUserDataStarted;
+  n := Length(FPressures);
+  SetLength(FPressures, n + 1);
+  FPressures[n].X := ATime;
+  FPressures[n].Y := APressure;
+  FPressures[n].Kind := AKind;
+  FPressures[n].Guide := AGuideLine;
+  FPressures[n].Color := AColor;
+  FHasData := True;
+  AxisChanged;
+end;
+
+procedure TVMPlot2D.ClearPressures;
+begin
+  if Length(FPressures) = 0 then Exit;
+  SetLength(FPressures, 0);
+  AxisChanged;
+end;
+
+// Pass 2 (pixel space): the PlotPressure symbols, each about 10 px, and
+// their dotted guide lines. Y1 only.
+procedure TVMPlot2D.DrawPressures(PlotLeft, PlotBottom, PlotW, PlotH: Integer);
+const
+  h = 5.0;          // half-width of a symbol
+  Segs = 16;
+var
+  i, k: Integer;
+  px, py, ang: Double;
+  Clr: TColor;
+begin
+  if Length(FPressures) = 0 then Exit;
+  glDisable(GL_TEXTURE_2D);
+  for i := 0 to High(FPressures) do begin
+    px := PlotLeft + (FPressures[i].X - FSweepShift - FXMin) / (FXMax - FXMin) * PlotW;
+    py := PlotBottom + (EnsureRange(FPressures[i].Y, FYMin, FYMax) - FYMin) / (FYMax - FYMin) * PlotH;
+    Clr := ColorToRGB(FPressures[i].Color);
+    glColor3ub(Clr and $FF, (Clr shr 8) and $FF, (Clr shr 16) and $FF);
+    if FPressures[i].Guide then begin
+      glLineWidth(1.0);
+      glEnable(GL_LINE_STIPPLE);
+      glLineStipple(2, $1111);
+      glBegin(GL_LINES);
+        glVertex2d(PlotLeft, py); glVertex2d(PlotLeft + PlotW, py);
+      glEnd;
+      glDisable(GL_LINE_STIPPLE);
+    end;
+    glLineWidth(1.5);
+    case FPressures[i].Kind of
+      ppkSystolic: begin
+        glBegin(GL_LINE_STRIP);
+          glVertex2d(px - h, py + 1.6 * h); glVertex2d(px, py); glVertex2d(px + h, py + 1.6 * h);
+        glEnd;
+      end;
+      ppkDiastolic: begin
+        glBegin(GL_LINE_STRIP);
+          glVertex2d(px - h, py - 1.6 * h); glVertex2d(px, py); glVertex2d(px + h, py - 1.6 * h);
+        glEnd;
+      end;
+      ppkMean: begin
+        glBegin(GL_LINES);
+          glVertex2d(px - h, py - h); glVertex2d(px + h, py + h);
+          glVertex2d(px - h, py + h); glVertex2d(px + h, py - h);
+        glEnd;
+      end;
+      ppkPulse: begin
+        glBegin(GL_TRIANGLE_FAN);
+          glVertex2d(px, py);
+          for k := 0 to Segs do begin
+            ang := 2 * Pi * k / Segs;
+            glVertex2d(px + 0.6 * h * Cos(ang), py + 0.6 * h * Sin(ang));
+          end;
+        glEnd;
+      end;
+      ppkCVP: begin
+        glBegin(GL_LINE_LOOP);
+          for k := 0 to Segs - 1 do begin
+            ang := 2 * Pi * k / Segs;
+            glVertex2d(px + h * Cos(ang), py + h * Sin(ang));
+          end;
+        glEnd;
+        glBegin(GL_LINES);
+          glVertex2d(px - 0.7 * h, py - 0.7 * h); glVertex2d(px + 0.7 * h, py + 0.7 * h);
+          glVertex2d(px - 0.7 * h, py + 0.7 * h); glVertex2d(px + 0.7 * h, py - 0.7 * h);
+        glEnd;
+      end;
+    end;
+  end;
 end;
 
 procedure TVMPlot2D.SetVSync(AValue: Boolean);
@@ -1188,6 +1707,8 @@ begin
   FreeTextTexture(FTitleTex);
   FreeTextTexture(FXAxisTitleTex);
   FreeTextTexture(FYAxisTitleTex);
+  FreeTextTexture(FY2AxisTitleTex);
+  for i := 0 to High(FY2TickTex) do FreeTextTexture(FY2TickTex[i]);
   for i := 0 to High(FXTickTex) do FreeTextTexture(FXTickTex[i]);
   for i := 0 to High(FYTickTex) do FreeTextTexture(FYTickTex[i]);
   for i := 0 to High(FLegendTex) do FreeTextTexture(FLegendTex[i]);
@@ -1212,24 +1733,49 @@ const
   BarXMarginFrac = 0.02;   // bars already carry half a bar of space at each end
 var
   i, iser: Integer;
-  XMargin, YMargin, hw: Double;
-  HasAny, HasBars, HasRealBars: Boolean;
+  XMargin, YMargin, hw, xv, yv: Double;
+  HasX, HasY1, HasY2, HasBars, HasRealBars, OnY2: Boolean;
+  OldXTicks, OldYTicks, OldY2Ticks: TVMPlotDoubleArray;
 begin
-  HasAny := False;
-  for iser := 0 to FSeriesCount - 1 do
+  HasX := False; HasY1 := False; HasY2 := False;
+  for iser := 0 to FSeriesCount - 1 do begin
+    OnY2 := SeriesOnY2(iser);
     for i := 0 to High(FXData[iser]) do begin
-      if not HasAny then begin
-        FXMin := FXData[iser][i]; FXMax := FXData[iser][i];
-        FYMin := FYData[iser][i]; FYMax := FYData[iser][i];
-        HasAny := True;
+      xv := FXData[iser][i]; yv := FYData[iser][i];
+      if not HasX then begin FXMin := xv; FXMax := xv; HasX := True; end
+      else begin
+        if xv < FXMin then FXMin := xv;
+        if xv > FXMax then FXMax := xv;
+      end;
+      if OnY2 then begin
+        if not HasY2 then begin FY2Min := yv; FY2Max := yv; HasY2 := True; end
+        else begin
+          if yv < FY2Min then FY2Min := yv;
+          if yv > FY2Max then FY2Max := yv;
+        end;
       end else begin
-        if FXData[iser][i] < FXMin then FXMin := FXData[iser][i];
-        if FXData[iser][i] > FXMax then FXMax := FXData[iser][i];
-        if FYData[iser][i] < FYMin then FYMin := FYData[iser][i];
-        if FYData[iser][i] > FYMax then FYMax := FYData[iser][i];
+        if not HasY1 then begin FYMin := yv; FYMax := yv; HasY1 := True; end
+        else begin
+          if yv < FYMin then FYMin := yv;
+          if yv > FYMax then FYMax := yv;
+        end;
       end;
     end;
-  if not HasAny then Exit;  // every series still empty - nothing to fit
+  end;
+  // PlotPressure symbols are data too (on Y1)
+  for i := 0 to High(FPressures) do begin
+    xv := FPressures[i].X; yv := FPressures[i].Y;
+    if not HasX then begin FXMin := xv; FXMax := xv; HasX := True; end
+    else begin FXMin := Min(FXMin, xv); FXMax := Max(FXMax, xv); end;
+    if not HasY1 then begin FYMin := yv; FYMax := yv; HasY1 := True; end
+    else begin FYMin := Min(FYMin, yv); FYMax := Max(FYMax, yv); end;
+  end;
+  // every series still empty - nothing to fit, unless X and Y1 are both
+  // fixed, when the empty axes are drawn (see the POLYGRAPH FEATURES note)
+  if not HasX and not (FXFixed and FY1Fixed) then Exit;
+  if not HasX then begin FXMin := 0; FXMax := 1; end;
+  if not HasY1 then begin FYMin := 0; FYMax := 1; end;   // only Y2 series so far
+  if not HasY2 then begin FY2Min := 0; FY2Max := 1; end;
 
   // Bar series reach half a bar beyond their outermost X, and always down
   // (or up) to y = 0 - see the BAR SERIES header note.
@@ -1270,10 +1816,33 @@ begin
   // all-non-negative bars stand on the axis itself, with no margin below
   if not (HasRealBars and (FYMin >= 0)) then FYMin := FYMin - YMargin;
   FYMax := FYMax + YMargin;
+  YMargin := (FY2Max - FY2Min) * MarginFrac;
+  if YMargin = 0 then YMargin := 1;
+  FY2Min := FY2Min - YMargin; FY2Max := FY2Max + YMargin;
 
+  // a fixed axis (SetXAxis and friends) replaces the fit outright
+  if FXFixed then begin FXMin := FFixXMin; FXMax := FFixXMax; end;
+  if FY1Fixed then begin FYMin := FFixY1Min; FYMax := FFixY1Max; end;
+  if FY2Fixed then begin FY2Min := FFixY2Min; FY2Max := FFixY2Max; end;
+
+  OldXTicks := FXTicks; OldYTicks := FYTicks; OldY2Ticks := FY2Ticks;
   if FUseXTickLabels then FXTicks := Copy(FXTickLabelPos, 0, Length(FXTickLabelPos))
+  else if FXFixed and (FFixXInterval > 0) then
+    FXTicks := IntervalTicks(FXMin, FXMax, FFixXInterval)
+  else if FXAxisFormat in [pxfHMS, pxfMS] then FXTicks := ComputeTimeTicks(FXMin, FXMax, 8, 1)
+  else if FXAxisFormat = pxfHM then FXTicks := ComputeTimeTicks(FXMin, FXMax, 8, 60)
   else FXTicks := ComputeTicks(FXMin, FXMax, 8);
-  FYTicks := ComputeTicks(FYMin, FYMax, 6);
+  if FY1Fixed and (FFixY1Interval > 0) then
+    FYTicks := IntervalTicks(FYMin, FYMax, FFixY1Interval)
+  else FYTicks := ComputeTicks(FYMin, FYMax, 6);
+  if FY2Fixed and (FFixY2Interval > 0) then
+    FY2Ticks := IntervalTicks(FY2Min, FY2Max, FFixY2Interval)
+  else FY2Ticks := ComputeTicks(FY2Min, FY2Max, 6);
+  // the callers compare X and Y1 ticks themselves; Y2's are checked here
+  // (and the other two again, for the calls that don't)
+  if TicksChanged(OldXTicks, FXTicks) or TicksChanged(OldYTicks, FYTicks) or
+     TicksChanged(OldY2Ticks, FY2Ticks) then InvalidateTextures;
+  if FXFixed and FY1Fixed then FHasData := True;   // empty fixed axes are drawn
 end;
 
 // Clears every series (both SetData's and PlotXY's storage - the two
@@ -1322,6 +1891,8 @@ begin
   end;
   FSeriesCount := 0;
   FHasData := False;
+  FLinesAllocated := 0;   // NewLine starts again from series 0
+  FSweepShift := 0;
   Invalidate;
 end;
 
@@ -1457,6 +2028,8 @@ begin
   FYData[PlotLine][n - 1] := Y;
 
   if PlotLine + 1 > FSeriesCount then FSeriesCount := PlotLine + 1;
+  // a point at the end of a fixed X axis scrolls it (XScrollMode)
+  if FXFixed and (FXScrollMode <> psmNone) then HandleScroll(X);
 
   OldXTicks := FXTicks;
   OldYTicks := FYTicks;
@@ -1480,17 +2053,22 @@ begin
     glVertex2d(FXMin, FYMax);
   glEnd;
 
-  glColor3f(0.55, 0.55, 0.55);
-  glBegin(GL_LINES);
-    if (FYMin < 0) and (FYMax > 0) then begin
+  // a zero line that is carrying an axis (ZeroXAxis/ZeroY1Axis) is drawn
+  // dark, as the axis it is; otherwise the usual grey gridline
+  if (FYMin < 0) and (FYMax > 0) then begin
+    if FZeroXAxis then glColor3f(0.2, 0.2, 0.2) else glColor3f(0.55, 0.55, 0.55);
+    glBegin(GL_LINES);
       glVertex2d(FXMin, 0); glVertex2d(FXMax, 0);
-    end;
-    // not on a category axis (SetXTickLabels), where x = 0 is just the
-    // first category and the line would cut through its bar
-    if (FXMin < 0) and (FXMax > 0) and not FUseXTickLabels then begin
+    glEnd;
+  end;
+  // not on a category axis (SetXTickLabels), where x = 0 is just the
+  // first category and the line would cut through its bar
+  if (FXMin < 0) and (FXMax > 0) and not FUseXTickLabels then begin
+    if FZeroY1Axis then glColor3f(0.2, 0.2, 0.2) else glColor3f(0.55, 0.55, 0.55);
+    glBegin(GL_LINES);
       glVertex2d(0, FYMin); glVertex2d(0, FYMax);
-    end;
-  glEnd;
+    glEnd;
+  end;
 end;
 
 // Sets the current GL colour/width/stipple pattern for one series, per its
@@ -1642,14 +2220,19 @@ end;
 procedure TVMPlot2D.DrawMarkers(PlotLeft, PlotBottom, PlotW, PlotH: Integer);
 var
   iser, i: Integer;
-  PX, PY: Double;
+  PX, PY, YLo, YHi: Double;
 begin
   for iser := 0 to FSeriesCount - 1 do begin
     if (FSeriesStyles[iser].MarkerShape = pmsNone) or
        (FSeriesStyles[iser].PlotType <> pstLine) then Continue;
+    // against the series' own Y axis; a value beyond a fixed range sits
+    // on the edge, as its line does (the caller's scissor box hides
+    // points beyond a fixed X range)
+    if SeriesOnY2(iser) then begin YLo := FY2Min; YHi := FY2Max; end
+    else begin YLo := FYMin; YHi := FYMax; end;
     for i := 0 to High(FXData[iser]) do begin
-      PX := PlotLeft + (FXData[iser][i] - FXMin) / (FXMax - FXMin) * PlotW;
-      PY := PlotBottom + (FYData[iser][i] - FYMin) / (FYMax - FYMin) * PlotH;
+      PX := PlotLeft + (FXData[iser][i] - FSweepShift - FXMin) / (FXMax - FXMin) * PlotW;
+      PY := PlotBottom + (EnsureRange(FYData[iser][i], YLo, YHi) - YLo) / (YHi - YLo) * PlotH;
       DrawMarker(PX, PY, FSeriesStyles[iser].MarkerShape,
         FSeriesStyles[iser].MarkerSize, FSeriesStyles[iser].LineColor);
     end;
@@ -1738,11 +2321,16 @@ begin
     if FUseXTickLabels and (i <= High(FXTickLabels)) then
       FXTickTex[i] := CreateTextTexture(FXTickLabels[i], 8, False)
     else
-      FXTickTex[i] := CreateTextTexture(FormatTick(FXTicks[i]), 8, False);
+      FXTickTex[i] := CreateTextTexture(FormatXTick(FXTicks[i]), 8, False);
 
   SetLength(FYTickTex, Length(FYTicks));
   for i := 0 to High(FYTicks) do
     FYTickTex[i] := CreateTextTexture(FormatTick(FYTicks[i]), 8, False);
+
+  FY2AxisTitleTex := CreateTextTexture(FY2AxisTitle, 10, False);
+  SetLength(FY2TickTex, Length(FY2Ticks));
+  for i := 0 to High(FY2Ticks) do
+    FY2TickTex[i] := CreateTextTexture(FormatTick(FY2Ticks[i]), 8, False);
 
   SetLength(FLegendTex, FSeriesCount);
   for i := 0 to FSeriesCount - 1 do
@@ -1988,10 +2576,12 @@ const
   TopMargin = 34;
   BottomMargin = 55;
   MinLeftMargin = 65;
-  RightMargin = 18;
+  MinRightMargin = 18;
 var
   i, iser, W, H, PlotLeft, PlotBottom, PlotW, PlotH, LeftMargin, TickW: Integer;
-  px, py: Double;
+  RightMargin, Tick2W, Pass: Integer;
+  px, py, YLo, YHi, AxisX, AxisY: Double;
+  ShowY2, ClampY, XOnZero, YOnZero: Boolean;
 begin
   result := False;
   W := Width;
@@ -2010,6 +2600,14 @@ begin
   TickW := 0;
   for i := 0 to High(FYTickTex) do TickW := Max(TickW, FYTickTex[i].W);
   LeftMargin := Max(MinLeftMargin, 8 + TickW + 4 + FYAxisTitleTex.H + 4);
+  // and the right margin likewise once the second Y axis is in use
+  ShowY2 := Y2AxisVisible;
+  Tick2W := 0;
+  RightMargin := MinRightMargin;
+  if ShowY2 then begin
+    for i := 0 to High(FY2TickTex) do Tick2W := Max(Tick2W, FY2TickTex[i].W);
+    RightMargin := Max(MinLeftMargin, 8 + Tick2W + 4 + FY2AxisTitleTex.H + 4);
+  end;
   PlotLeft := LeftMargin;
   PlotBottom := BottomMargin;
   PlotW := Max(W - LeftMargin - RightMargin, 1);
@@ -2022,7 +2620,7 @@ begin
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-  if FHasData then begin
+  if FHasData or (FXFixed and FY1Fixed) then begin
     // --- pass 1: data-space plot (border/gridlines/line-strips) ---
     glViewport(PlotLeft, PlotBottom, PlotW, PlotH);
     glMatrixMode(GL_PROJECTION);
@@ -2039,15 +2637,39 @@ begin
     DrawBars;       // under the line series
     DrawWhiskers;
 
-    for iser := 0 to FSeriesCount - 1 do begin
-      if (FSeriesStyles[iser].LineStyle = plsNone) or
-         (FSeriesStyles[iser].PlotType <> pstLine) then Continue;
-      ApplyLineStyle(FSeriesStyles[iser]);
-      if FSeriesStyles[iser].Segments then glBegin(GL_LINES)
-      else glBegin(GL_LINE_STRIP);
-        for i := 0 to High(FXData[iser]) do
-          glVertex2d(FXData[iser][i], FYData[iser][i]);
-      glEnd;
+    // Line series: those on Y1 in the projection already set, then those
+    // on Y2 (if any) in one fitted to the second axis. X is drawn less
+    // FSweepShift (0 except under psmRepeat), and a Y beyond a fixed
+    // range at the edge (see the POLYGRAPH FEATURES header note).
+    for Pass := 0 to 1 do begin
+      if Pass = 1 then begin
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity;
+        glOrtho(FXMin, FXMax, FY2Min, FY2Max, -1, 1);
+        glMatrixMode(GL_MODELVIEW);
+        YLo := FY2Min; YHi := FY2Max; ClampY := FY2Fixed;
+      end else begin
+        YLo := FYMin; YHi := FYMax; ClampY := FY1Fixed;
+      end;
+      for iser := 0 to FSeriesCount - 1 do begin
+        if (FSeriesStyles[iser].LineStyle = plsNone) or
+           (FSeriesStyles[iser].PlotType <> pstLine) then Continue;
+        // (a Y2 series keeps its own scale even with ShowY2Axis off)
+        if SeriesOnY2(iser) <> (Pass = 1) then Continue;
+        ApplyLineStyle(FSeriesStyles[iser]);
+        if FSeriesStyles[iser].Segments then glBegin(GL_LINES)
+        else glBegin(GL_LINE_STRIP);
+          if ClampY or (FSweepShift <> 0) then begin
+            for i := 0 to High(FXData[iser]) do
+              if ClampY then
+                glVertex2d(FXData[iser][i] - FSweepShift, EnsureRange(FYData[iser][i], YLo, YHi))
+              else
+                glVertex2d(FXData[iser][i] - FSweepShift, FYData[iser][i]);
+          end else
+            for i := 0 to High(FXData[iser]) do
+              glVertex2d(FXData[iser][i], FYData[iser][i]);
+        glEnd;
+      end;
     end;
     glDisable(GL_LINE_STIPPLE);
 
@@ -2060,49 +2682,89 @@ begin
     glLoadIdentity;
     glDisable(GL_LINE_SMOOTH);
 
+    // where each axis' ticks and labels go: the plot's bottom and left
+    // edges, or the zero lines under ZeroXAxis/ZeroY1Axis (when zero is
+    // inside the range). SkipX/SkipY are the labels left out at the
+    // crossing, as TPolygraf did.
+    AxisY := PlotBottom;
+    AxisX := PlotLeft;
+    XOnZero := FZeroXAxis and (FYMin < 0) and (FYMax > 0);
+    YOnZero := FZeroY1Axis and (FXMin < 0) and (FXMax > 0);
+    if XOnZero then AxisY := PlotBottom + (0 - FYMin) / (FYMax - FYMin) * PlotH;
+    if YOnZero then AxisX := PlotLeft + (0 - FXMin) / (FXMax - FXMin) * PlotW;
+
     glEnable(GL_TEXTURE_2D);
     glColor4f(1, 1, 1, 1);
     if FTitle <> '' then
       DrawTextTexture(FTitleTex, W / 2, H - TopMargin / 2, 0, 0.5, 0.5);
-    if FXAxisTitle <> '' then
+    if (FXAxisTitle <> '') and FShowXAxis then
       DrawTextTexture(FXAxisTitleTex, PlotLeft + PlotW / 2, 12, 0, 0.5, 0);
-    if FYAxisTitle <> '' then
+    if (FYAxisTitle <> '') and FShowY1Axis then
       DrawTextTexture(FYAxisTitleTex, Max(2, PlotLeft - 8 - TickW - 4 - FYAxisTitleTex.H), PlotBottom + PlotH / 2, 90, 0.5, 1);
+    if (FY2AxisTitle <> '') and ShowY2 then
+      DrawTextTexture(FY2AxisTitleTex, PlotLeft + PlotW + 8 + Tick2W + 4, PlotBottom + PlotH / 2, 90, 0.5, 1);
     glDisable(GL_TEXTURE_2D);
 
     glColor3f(0.55, 0.55, 0.55);
     glBegin(GL_LINES);
-      for i := 0 to High(FXTicks) do begin
-        if (FXTicks[i] < FXMin) or (FXTicks[i] > FXMax) then Continue;
-        px := PlotLeft + (FXTicks[i] - FXMin) / (FXMax - FXMin) * PlotW;
-        glVertex2d(px, PlotBottom); glVertex2d(px, PlotBottom - 5);
-      end;
-      for i := 0 to High(FYTicks) do begin
-        if (FYTicks[i] < FYMin) or (FYTicks[i] > FYMax) then Continue;
-        py := PlotBottom + (FYTicks[i] - FYMin) / (FYMax - FYMin) * PlotH;
-        glVertex2d(PlotLeft, py); glVertex2d(PlotLeft - 5, py);
+      if FShowXAxis then
+        for i := 0 to High(FXTicks) do begin
+          if (FXTicks[i] < FXMin) or (FXTicks[i] > FXMax) then Continue;
+          px := PlotLeft + (FXTicks[i] - FXMin) / (FXMax - FXMin) * PlotW;
+          glVertex2d(px, AxisY); glVertex2d(px, AxisY - 5);
+        end;
+      if FShowY1Axis then
+        for i := 0 to High(FYTicks) do begin
+          if (FYTicks[i] < FYMin) or (FYTicks[i] > FYMax) then Continue;
+          py := PlotBottom + (FYTicks[i] - FYMin) / (FYMax - FYMin) * PlotH;
+          glVertex2d(AxisX, py); glVertex2d(AxisX - 5, py);
+        end;
+      if ShowY2 then begin
+        glVertex2d(PlotLeft + PlotW, PlotBottom); glVertex2d(PlotLeft + PlotW, PlotBottom + PlotH);
+        for i := 0 to High(FY2Ticks) do begin
+          if (FY2Ticks[i] < FY2Min) or (FY2Ticks[i] > FY2Max) then Continue;
+          py := PlotBottom + (FY2Ticks[i] - FY2Min) / (FY2Max - FY2Min) * PlotH;
+          glVertex2d(PlotLeft + PlotW, py); glVertex2d(PlotLeft + PlotW + 5, py);
+        end;
       end;
     glEnd;
 
     glEnable(GL_TEXTURE_2D);
     glColor4f(1, 1, 1, 1);
-    for i := 0 to High(FXTicks) do begin
-      if (FXTicks[i] < FXMin) or (FXTicks[i] > FXMax) then Continue;
-      px := PlotLeft + (FXTicks[i] - FXMin) / (FXMax - FXMin) * PlotW;
-      DrawTextTexture(FXTickTex[i], px, PlotBottom - 8, 0, 0.5, 1);
-    end;
-    for i := 0 to High(FYTicks) do begin
-      if (FYTicks[i] < FYMin) or (FYTicks[i] > FYMax) then Continue;
-      py := PlotBottom + (FYTicks[i] - FYMin) / (FYMax - FYMin) * PlotH;
-      DrawTextTexture(FYTickTex[i], PlotLeft - 8, py, 0, 1, 0.5);
-    end;
+    if FShowXAxis then
+      for i := 0 to High(FXTicks) do begin
+        if (FXTicks[i] < FXMin) or (FXTicks[i] > FXMax) then Continue;
+        if XOnZero and YOnZero and (FXTicks[i] = 0) then Continue;
+        px := PlotLeft + (FXTicks[i] - FXMin) / (FXMax - FXMin) * PlotW;
+        DrawTextTexture(FXTickTex[i], px, AxisY - 8, 0, 0.5, 1);
+      end;
+    if FShowY1Axis then
+      for i := 0 to High(FYTicks) do begin
+        if (FYTicks[i] < FYMin) or (FYTicks[i] > FYMax) then Continue;
+        if YOnZero and XOnZero and (FYTicks[i] = 0) then Continue;
+        py := PlotBottom + (FYTicks[i] - FYMin) / (FYMax - FYMin) * PlotH;
+        DrawTextTexture(FYTickTex[i], AxisX - 8, py, 0, 1, 0.5);
+      end;
+    if ShowY2 then
+      for i := 0 to High(FY2Ticks) do begin
+        if (FY2Ticks[i] < FY2Min) or (FY2Ticks[i] > FY2Max) then Continue;
+        if i > High(FY2TickTex) then Break;
+        py := PlotBottom + (FY2Ticks[i] - FY2Min) / (FY2Max - FY2Min) * PlotH;
+        DrawTextTexture(FY2TickTex[i], PlotLeft + PlotW + 8, py, 0, 0, 0.5);
+      end;
     glDisable(GL_TEXTURE_2D);
 
     // Point markers, drawn on top of the gridlines/ticks/line strips
     // beneath them but before the legend panel, which stays topmost
     // (its own semi-transparent background would otherwise be drawn
-    // under any marker near the top-right corner).
+    // under any marker near the top-right corner). Scissored to the plot
+    // rectangle (and a marker's width round it): with a fitted axis every
+    // point is inside anyway, with a fixed or scrolled one some are not.
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(PlotLeft - 8, PlotBottom - 8, PlotW + 16, PlotH + 16);
     DrawMarkers(PlotLeft, PlotBottom, PlotW, PlotH);
+    DrawPressures(PlotLeft, PlotBottom, PlotW, PlotH);
+    glDisable(GL_SCISSOR_TEST);
 
     // labelled X bands' bars along the top edge, under the legend
     FBandBarH := DrawXBandBars(PlotLeft, PlotBottom, PlotW, PlotH);

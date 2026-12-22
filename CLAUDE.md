@@ -5176,6 +5176,24 @@ per-series grids.
   swap (rows flipped, written with `FPWritePNG`), so it does not depend on
   the window being visible or on the desktop allowing screen capture.
   Needs a GL context, i.e. the control shown at least once.
+- **Polygraph features** (added for anaesthesia-sims'
+  `Anaesthetics/PKPD_RLS`, reproducing the Delphi `TPolygraf` component;
+  all opt-in, nothing existing changes): a second Y axis on the right
+  (`TVMPlotSeriesStyle.Axis = pyaY2`, `Y2AxisTitle`; drawn only when a
+  series or `SetY2Axis` uses it, in a second line pass with its own
+  projection); fixed ranges `SetXAxis/SetY1Axis/SetY2Axis(Min, Max,
+  Interval)` with `AutoXAxis/AutoY1Axis/AutoY2Axis` to go back, lines
+  clamped to a fixed Y range as TPolygraf does; `XAxisFormat` (`pxfHMS`,
+  `pxfHM`, `pxfMS`, ... with X in seconds); `XScrollMode` for `PlotXY`/
+  `NewPoint` running past a fixed X axis (`psmInfinite` lengthens it,
+  `psmFinite` moves on a page, `psmRepeat` starts the sweep again);
+  `ZeroXAxis`/`ZeroY1Axis` (tick labels on the zero lines) and
+  `ShowXAxis`/`ShowY1Axis`/`ShowY2Axis`; TPolygraf's own calls
+  `NewLine`/`NewPoint`/`DeleteLine`/`ResetXAxis`; and `PlotPressure`
+  (systolic v, diastolic ^, mean x, pulse dot, CVP circled x, optional
+  dotted guide line) with `ClearPressures`. Checked by screenshot from
+  PKPD_RLS's `--snapshot`, not by the Plot2D demo, which does not use
+  them yet.
 - **Default demo data**: the constructor populates the same
   `exp(-0.1x^2).{sin(3x),cos(3x)}` example `Plot2D`'s demo form builds in
   `FormCreate`, calling `SetData`/`SetSeriesStyle` itself, so a
