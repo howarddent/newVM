@@ -31,8 +31,10 @@ unit fftw3;
      regardless of whether a -dev package is installed.
 
      Only the subset of the FFTW3 API newVM*.pas need is bound: 1D r2r
-     (DCT/DST kinds I-IV), 1D r2c/c2r, and 1D c2c (dft) plan/execute/
-     destroy, for both precisions.
+     (DCT/DST kinds I-IV), 1D and 2D r2c/c2r, and 1D and 2D c2c (dft)
+     plan/execute/destroy, for both precisions. The 2D plans
+     (CachedPlan2DD/CachedPlan2DF) share the plan cache and the execute
+     functions of the 1D ones.
 
      PLAN CACHE (CachedPlanD/CachedPlanF): plan once per size, then just
      execute. Building an FFTW plan is far more expensive than running
@@ -129,6 +131,12 @@ type
     outD: PDouble; flags: LongWord): fftw_plan; cdecl;
   Tfftw_plan_dft_1d = function(n: Integer; inD, outD: PComplex16;
     sign: Integer; flags: LongWord): fftw_plan; cdecl;
+  Tfftw_plan_dft_2d = function(n0, n1: Integer; inD, outD: PComplex16;
+    sign: Integer; flags: LongWord): fftw_plan; cdecl;
+  Tfftw_plan_dft_r2c_2d = function(n0, n1: Integer; inD: PDouble;
+    outD: PComplex16; flags: LongWord): fftw_plan; cdecl;
+  Tfftw_plan_dft_c2r_2d = function(n0, n1: Integer; inD: PComplex16;
+    outD: PDouble; flags: LongWord): fftw_plan; cdecl;
   Tfftw_execute_r2r = procedure(plan: fftw_plan; inD, outD: PDouble); cdecl;
   Tfftw_execute_dft_r2c = procedure(plan: fftw_plan; inD: PDouble; outD: PComplex16); cdecl;
   Tfftw_execute_dft_c2r = procedure(plan: fftw_plan; inD: PComplex16; outD: PDouble); cdecl;
@@ -145,6 +153,12 @@ type
     outD: PSingle; flags: LongWord): fftw_plan; cdecl;
   Tfftwf_plan_dft_1d = function(n: Integer; inD, outD: PComplex8;
     sign: Integer; flags: LongWord): fftw_plan; cdecl;
+  Tfftwf_plan_dft_2d = function(n0, n1: Integer; inD, outD: PComplex8;
+    sign: Integer; flags: LongWord): fftw_plan; cdecl;
+  Tfftwf_plan_dft_r2c_2d = function(n0, n1: Integer; inD: PSingle;
+    outD: PComplex8; flags: LongWord): fftw_plan; cdecl;
+  Tfftwf_plan_dft_c2r_2d = function(n0, n1: Integer; inD: PComplex8;
+    outD: PSingle; flags: LongWord): fftw_plan; cdecl;
   Tfftwf_execute_r2r = procedure(plan: fftw_plan; inD, outD: PSingle); cdecl;
   Tfftwf_execute_dft_r2c = procedure(plan: fftw_plan; inD: PSingle; outD: PComplex8); cdecl;
   Tfftwf_execute_dft_c2r = procedure(plan: fftw_plan; inD: PComplex8; outD: PSingle); cdecl;
@@ -157,6 +171,9 @@ var
   fftw_plan_dft_r2c_1d: Tfftw_plan_dft_r2c_1d;
   fftw_plan_dft_c2r_1d: Tfftw_plan_dft_c2r_1d;
   fftw_plan_dft_1d: Tfftw_plan_dft_1d;
+  fftw_plan_dft_2d: Tfftw_plan_dft_2d;           // the three 2D planners: nil in a library without them
+  fftw_plan_dft_r2c_2d: Tfftw_plan_dft_r2c_2d;
+  fftw_plan_dft_c2r_2d: Tfftw_plan_dft_c2r_2d;
   fftw_execute_r2r: Tfftw_execute_r2r;
   fftw_execute_dft_r2c: Tfftw_execute_dft_r2c;
   fftw_execute_dft_c2r: Tfftw_execute_dft_c2r;
@@ -169,6 +186,9 @@ var
   fftwf_plan_dft_r2c_1d: Tfftwf_plan_dft_r2c_1d;
   fftwf_plan_dft_c2r_1d: Tfftwf_plan_dft_c2r_1d;
   fftwf_plan_dft_1d: Tfftwf_plan_dft_1d;
+  fftwf_plan_dft_2d: Tfftwf_plan_dft_2d;
+  fftwf_plan_dft_r2c_2d: Tfftwf_plan_dft_r2c_2d;
+  fftwf_plan_dft_c2r_2d: Tfftwf_plan_dft_c2r_2d;
   fftwf_execute_r2r: Tfftwf_execute_r2r;
   fftwf_execute_dft_r2c: Tfftwf_execute_dft_r2c;
   fftwf_execute_dft_c2r: Tfftwf_execute_dft_c2r;
@@ -190,6 +210,17 @@ function CachedPlanD(Transform: TFFTWTransform; N: Integer; InP, OutP: Pointer;
 function CachedPlanF(Transform: TFFTWTransform; N: Integer; InP, OutP: Pointer;
   Kind: TFFTW_r2r_kind = FFTW_R2HC): fftw_plan;
 
+{ The 2D counterparts, for ftDFTForward, ftDFTBackward, ftR2C and ftC2R
+  (not ftR2R). The arrays are row-major, N0 rows of N1 columns - FFTW's own
+  layout, and newVM's. For ftR2C/ftC2R, N0 x N1 is the REAL shape; the
+  complex side is N0 x (N1 div 2 + 1).
+  ONE DIFFERENCE FROM 1D: a ftC2R plan OVERWRITES ITS INPUT. FFTW cannot
+  preserve the input of a multi-dimensional c2r transform (asked to, its
+  planner returns nil), so the caller must hand it a copy it can spare.
+  The other three preserve their input as the 1D plans do. }
+function CachedPlan2DD(Transform: TFFTWTransform; N0, N1: Integer; InP, OutP: Pointer): fftw_plan;
+function CachedPlan2DF(Transform: TFFTWTransform; N0, N1: Integer; InP, OutP: Pointer): fftw_plan;
+
 { Loads both libraries and resolves every entry point above. Safe to call
   more than once (a precision already loaded is left alone). Returns True
   iff both libraries loaded; a caller only needing one precision may still
@@ -203,6 +234,7 @@ type
   TPlanCacheEntry = record
     Transform: TFFTWTransform;
     N: Integer;
+    N1: Integer;                  // 0 for a 1D plan; else N is the row count and N1 the column count
     Kind: TFFTW_r2r_kind;
     InAlign, OutAlign: Integer;   // fftw_alignment_of, or -1 for an FFTW_UNALIGNED plan
     Plan: fftw_plan;
@@ -215,13 +247,13 @@ var
   PlanLockD, PlanLockF: TRTLCriticalSection;
   PlanCacheD, PlanCacheF: TPlanCache;
 
-function FindPlan(const Cache: TPlanCache; Transform: TFFTWTransform; N: Integer;
+function FindPlan(const Cache: TPlanCache; Transform: TFFTWTransform; N, N1: Integer;
   Kind: TFFTW_r2r_kind; InAlign, OutAlign: Integer; out Plan: fftw_plan): Boolean;
 var
   i: Integer;
 begin
   for i := 0 to High(Cache) do
-    if (Cache[i].Transform = Transform) and (Cache[i].N = N) and
+    if (Cache[i].Transform = Transform) and (Cache[i].N = N) and (Cache[i].N1 = N1) and
        ((Transform <> ftR2R) or (Cache[i].Kind = Kind)) and
        (Cache[i].InAlign = InAlign) and (Cache[i].OutAlign = OutAlign) then begin
       Plan := Cache[i].Plan;
@@ -230,12 +262,13 @@ begin
   Result := False;
 end;
 
-procedure AddPlan(var Cache: TPlanCache; Transform: TFFTWTransform; N: Integer;
+procedure AddPlan(var Cache: TPlanCache; Transform: TFFTWTransform; N, N1: Integer;
   Kind: TFFTW_r2r_kind; InAlign, OutAlign: Integer; Plan: fftw_plan);
 begin
   SetLength(Cache, Length(Cache) + 1);
   Cache[High(Cache)].Transform := Transform;
   Cache[High(Cache)].N := N;
+  Cache[High(Cache)].N1 := N1;
   Cache[High(Cache)].Kind := Kind;
   Cache[High(Cache)].InAlign := InAlign;
   Cache[High(Cache)].OutAlign := OutAlign;
@@ -263,7 +296,7 @@ begin
   end;
   EnterCriticalSection(PlanLockD);
   try
-    if FindPlan(PlanCacheD, Transform, N, Kind, InAlign, OutAlign, Result) then Exit;
+    if FindPlan(PlanCacheD, Transform, N, 0, Kind, InAlign, OutAlign, Result) then Exit;
     case Transform of
       ftR2R:         Result := fftw_plan_r2r_1d(N, InP, OutP, Kind, Flags);
       ftDFTForward:  Result := fftw_plan_dft_1d(N, InP, OutP, FFTW_FORWARD, Flags);
@@ -272,7 +305,7 @@ begin
       ftC2R:         Result := fftw_plan_dft_c2r_1d(N, InP, OutP, Flags);
     end;
     assert(Result <> nil, s + 'FFTW planning failed');
-    AddPlan(PlanCacheD, Transform, N, Kind, InAlign, OutAlign, Result);
+    AddPlan(PlanCacheD, Transform, N, 0, Kind, InAlign, OutAlign, Result);
   finally
     LeaveCriticalSection(PlanLockD);
   end;
@@ -299,7 +332,7 @@ begin
   end;
   EnterCriticalSection(PlanLockF);
   try
-    if FindPlan(PlanCacheF, Transform, N, Kind, InAlign, OutAlign, Result) then Exit;
+    if FindPlan(PlanCacheF, Transform, N, 0, Kind, InAlign, OutAlign, Result) then Exit;
     case Transform of
       ftR2R:         Result := fftwf_plan_r2r_1d(N, InP, OutP, Kind, Flags);
       ftDFTForward:  Result := fftwf_plan_dft_1d(N, InP, OutP, FFTW_FORWARD, Flags);
@@ -308,7 +341,7 @@ begin
       ftC2R:         Result := fftwf_plan_dft_c2r_1d(N, InP, OutP, Flags);
     end;
     assert(Result <> nil, s + 'FFTW planning failed');
-    AddPlan(PlanCacheF, Transform, N, Kind, InAlign, OutAlign, Result);
+    AddPlan(PlanCacheF, Transform, N, 0, Kind, InAlign, OutAlign, Result);
   finally
     LeaveCriticalSection(PlanLockF);
   end;
@@ -320,6 +353,9 @@ begin
   pointer(fftw_plan_dft_r2c_1d)  := GetProcedureAddress(LibHandle, 'fftw_plan_dft_r2c_1d');
   pointer(fftw_plan_dft_c2r_1d)  := GetProcedureAddress(LibHandle, 'fftw_plan_dft_c2r_1d');
   pointer(fftw_plan_dft_1d)      := GetProcedureAddress(LibHandle, 'fftw_plan_dft_1d');
+  pointer(fftw_plan_dft_2d)      := GetProcedureAddress(LibHandle, 'fftw_plan_dft_2d');
+  pointer(fftw_plan_dft_r2c_2d)  := GetProcedureAddress(LibHandle, 'fftw_plan_dft_r2c_2d');
+  pointer(fftw_plan_dft_c2r_2d)  := GetProcedureAddress(LibHandle, 'fftw_plan_dft_c2r_2d');
   pointer(fftw_execute_r2r)      := GetProcedureAddress(LibHandle, 'fftw_execute_r2r');
   pointer(fftw_execute_dft_r2c)  := GetProcedureAddress(LibHandle, 'fftw_execute_dft_r2c');
   pointer(fftw_execute_dft_c2r)  := GetProcedureAddress(LibHandle, 'fftw_execute_dft_c2r');
@@ -334,12 +370,93 @@ begin
   pointer(fftwf_plan_dft_r2c_1d) := GetProcedureAddress(LibHandle, 'fftwf_plan_dft_r2c_1d');
   pointer(fftwf_plan_dft_c2r_1d) := GetProcedureAddress(LibHandle, 'fftwf_plan_dft_c2r_1d');
   pointer(fftwf_plan_dft_1d)     := GetProcedureAddress(LibHandle, 'fftwf_plan_dft_1d');
+  pointer(fftwf_plan_dft_2d)     := GetProcedureAddress(LibHandle, 'fftwf_plan_dft_2d');
+  pointer(fftwf_plan_dft_r2c_2d) := GetProcedureAddress(LibHandle, 'fftwf_plan_dft_r2c_2d');
+  pointer(fftwf_plan_dft_c2r_2d) := GetProcedureAddress(LibHandle, 'fftwf_plan_dft_c2r_2d');
   pointer(fftwf_execute_r2r)     := GetProcedureAddress(LibHandle, 'fftwf_execute_r2r');
   pointer(fftwf_execute_dft_r2c) := GetProcedureAddress(LibHandle, 'fftwf_execute_dft_r2c');
   pointer(fftwf_execute_dft_c2r) := GetProcedureAddress(LibHandle, 'fftwf_execute_dft_c2r');
   pointer(fftwf_execute_dft)     := GetProcedureAddress(LibHandle, 'fftwf_execute_dft');
   pointer(fftwf_destroy_plan)    := GetProcedureAddress(LibHandle, 'fftwf_destroy_plan');
   pointer(fftwf_alignment_of)    := GetProcedureAddress(LibHandle, 'fftwf_alignment_of');
+end;
+
+function CachedPlan2DD(Transform: TFFTWTransform; N0, N1: Integer; InP, OutP: Pointer): fftw_plan;
+const
+  s = 'fftw3 CachedPlan2DD : ';
+var
+  InAlign, OutAlign: Integer;
+  Flags: LongWord;
+begin
+  assert((N0 > 0) and (N1 > 0), s + 'N0 and N1 must be positive');
+  assert(Transform <> ftR2R, s + 'no 2D r2r plans');
+  assert(Assigned(fftw_plan_dft_2d), s + 'FFTW3 (double) library not loaded, or has no 2D planners');
+  assert(InP <> OutP, s + 'cached plans are out-of-place only');
+  //a multi-dimensional c2r cannot preserve its input: see the interface comment
+  if Transform = ftC2R then Flags := FFTW_ESTIMATE
+  else Flags := FFTW_ESTIMATE or FFTW_PRESERVE_INPUT;
+  if Assigned(fftw_alignment_of) then begin
+    InAlign := fftw_alignment_of(InP);
+    OutAlign := fftw_alignment_of(OutP);
+  end else begin
+    InAlign := -1; OutAlign := -1;
+    Flags := Flags or FFTW_UNALIGNED;
+  end;
+  EnterCriticalSection(PlanLockD);
+  try
+    if FindPlan(PlanCacheD, Transform, N0, N1, FFTW_R2HC, InAlign, OutAlign, Result) then Exit;
+    case Transform of
+      ftDFTForward:  Result := fftw_plan_dft_2d(N0, N1, InP, OutP, FFTW_FORWARD, Flags);
+      ftDFTBackward: Result := fftw_plan_dft_2d(N0, N1, InP, OutP, FFTW_BACKWARD, Flags);
+      ftR2C:         Result := fftw_plan_dft_r2c_2d(N0, N1, InP, OutP, Flags);
+      ftC2R:         Result := fftw_plan_dft_c2r_2d(N0, N1, InP, OutP, Flags);
+    else
+      Result := nil;
+    end;
+    assert(Result <> nil, s + 'FFTW planning failed');
+    AddPlan(PlanCacheD, Transform, N0, N1, FFTW_R2HC, InAlign, OutAlign, Result);
+  finally
+    LeaveCriticalSection(PlanLockD);
+  end;
+end;
+
+function CachedPlan2DF(Transform: TFFTWTransform; N0, N1: Integer; InP, OutP: Pointer): fftw_plan;
+const
+  s = 'fftw3 CachedPlan2DF : ';
+var
+  InAlign, OutAlign: Integer;
+  Flags: LongWord;
+begin
+  assert((N0 > 0) and (N1 > 0), s + 'N0 and N1 must be positive');
+  assert(Transform <> ftR2R, s + 'no 2D r2r plans');
+  assert(Assigned(fftwf_plan_dft_2d), s + 'FFTW3 (single) library not loaded, or has no 2D planners');
+  assert(InP <> OutP, s + 'cached plans are out-of-place only');
+  //a multi-dimensional c2r cannot preserve its input: see the interface comment
+  if Transform = ftC2R then Flags := FFTW_ESTIMATE
+  else Flags := FFTW_ESTIMATE or FFTW_PRESERVE_INPUT;
+  if Assigned(fftwf_alignment_of) then begin
+    InAlign := fftwf_alignment_of(InP);
+    OutAlign := fftwf_alignment_of(OutP);
+  end else begin
+    InAlign := -1; OutAlign := -1;
+    Flags := Flags or FFTW_UNALIGNED;
+  end;
+  EnterCriticalSection(PlanLockF);
+  try
+    if FindPlan(PlanCacheF, Transform, N0, N1, FFTW_R2HC, InAlign, OutAlign, Result) then Exit;
+    case Transform of
+      ftDFTForward:  Result := fftwf_plan_dft_2d(N0, N1, InP, OutP, FFTW_FORWARD, Flags);
+      ftDFTBackward: Result := fftwf_plan_dft_2d(N0, N1, InP, OutP, FFTW_BACKWARD, Flags);
+      ftR2C:         Result := fftwf_plan_dft_r2c_2d(N0, N1, InP, OutP, Flags);
+      ftC2R:         Result := fftwf_plan_dft_c2r_2d(N0, N1, InP, OutP, Flags);
+    else
+      Result := nil;
+    end;
+    assert(Result <> nil, s + 'FFTW planning failed');
+    AddPlan(PlanCacheF, Transform, N0, N1, FFTW_R2HC, InAlign, OutAlign, Result);
+  finally
+    LeaveCriticalSection(PlanLockF);
+  end;
 end;
 
 function InitializeFFTW3: Boolean;

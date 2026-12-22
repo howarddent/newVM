@@ -260,6 +260,21 @@ function FFT_C2R(const A: TVMobjZ; N: Integer): TVMobj; overload; //packed half-
 function FFT(const A: TVMobjZ): TVMobjZ; overload;             //complex -> complex, forward
 function IFFT(const A: TVMobjZ): TVMobjZ; overload;            //complex -> complex, inverse, normalized
 
+{ 2D transforms of a whole matrix (both directions at once), as FFT..IFFT
+  above are of a vector. Element [r, c] of the result is the
+  coefficient of row frequency r and column frequency c, with the zero
+  frequency at [0, 0]. Input is never mutated. FFT2_R2C returns FFTW's
+  half-spectrum: all Rows rows but only Cols div 2 + 1 columns, the rest
+  following from X[r, c] = conj(X[-r mod Rows, -c mod Cols]) for real
+  input; FFT2_C2R needs the real column count Cols for the same reason
+  FFT_C2R needs N. IFFT2 and FFT2_C2R divide by Rows*Cols, so
+  IFFT2(FFT2(x)) = x and FFT2_C2R(FFT2_R2C(x), x.Cols) = x. A 1 x N or
+  N x 1 matrix is allowed and gives the 1D transform. }
+function FFT2(const A: TVMobjZ): TVMobjZ; overload;                       //complex -> complex, forward
+function IFFT2(const A: TVMobjZ): TVMobjZ; overload;                      //complex -> complex, inverse, normalized
+function FFT2_R2C(const A: TVMobj): TVMobjZ; overload;                    //real -> half-spectrum, Rows x (Cols div 2 + 1)
+function FFT2_C2R(const A: TVMobjZ; Cols: Integer): TVMobj; overload;     //half-spectrum -> real Rows x Cols, normalized
+
 { PowerSpectrum(A): one-call Hamming-windowed LINEAR power spectrum - see
   the implementation's own header comment for the full rationale (built
   for repeated use on fixed-size ADC-derived buffers). Real input (A:
@@ -2547,6 +2562,154 @@ begin
     result.FData[i].re := result.FData[i].re / n;
     result.FData[i].im := result.FData[i].im / n;
   end;
+{$ENDIF}
+end;
+
+{$IFNDEF HAVE_FFTW}
+// The 2D transform is the 1D one along every row and then along every
+// column, so the fallback is PPDirectDFT applied that way: O(R C (R + C)).
+procedure PPDirectDFT2(R, C: Integer; InData, OutData: PComplex16; Forward: Boolean);
+var
+  i, j : Integer;
+  tmp, colin, colout : array of TComplex16;
+begin
+  SetLength(tmp, R*C);
+  for i := 0 to R-1 do
+    PPDirectDFT(C, @InData[i*C], @tmp[i*C], Forward);
+  SetLength(colin, R);
+  SetLength(colout, R);
+  for j := 0 to C-1 do begin
+    for i := 0 to R-1 do colin[i] := tmp[i*C + j];
+    PPDirectDFT(R, @colin[0], @colout[0], Forward);
+    for i := 0 to R-1 do OutData[i*C + j] := colout[i];
+  end;
+end;
+{$ENDIF}
+
+function FFT2(const A: TVMobjZ): TVMobjZ;
+{$IFDEF HAVE_FFTW}
+const
+  s : String = 'Routine FFT2 : ';
+var
+  plan : fftw_plan;
+{$ENDIF}
+begin
+  result := TVMobjZ.Create(A.Rows, A.Cols);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftw_plan_dft_2d), s+'FFTW3 (double) library not loaded');
+  plan := CachedPlan2DD(ftDFTForward, A.Rows, A.Cols, PComplex16(@A.FData[0]), PComplex16(@result.FData[0]));
+  fftw_execute_dft(plan, PComplex16(@A.FData[0]), PComplex16(@result.FData[0]));
+{$ELSE}
+  PPDirectDFT2(A.Rows, A.Cols, PComplex16(@A.FData[0]), PComplex16(@result.FData[0]), True);
+{$ENDIF}
+end;
+
+function IFFT2(const A: TVMobjZ): TVMobjZ;
+{$IFDEF HAVE_FFTW}
+const
+  s : String = 'Routine IFFT2 : ';
+{$ENDIF}
+var
+  n, i : integer;
+  Nd, sc : Double;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+{$ENDIF}
+begin
+  n := A.Rows*A.Cols;
+  result := TVMobjZ.Create(A.Rows, A.Cols);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftw_plan_dft_2d), s+'FFTW3 (double) library not loaded');
+  plan := CachedPlan2DD(ftDFTBackward, A.Rows, A.Cols, PComplex16(@A.FData[0]), PComplex16(@result.FData[0]));
+  fftw_execute_dft(plan, PComplex16(@A.FData[0]), PComplex16(@result.FData[0]));
+{$ELSE}
+  PPDirectDFT2(A.Rows, A.Cols, PComplex16(@A.FData[0]), PComplex16(@result.FData[0]), False);
+{$ENDIF}
+  Nd := n;  //see FFT_C2R: not "1.0/n" with n an Integer
+  sc := 1.0/Nd;
+  for i := 0 to n-1 do begin
+    result.FData[i].re := result.FData[i].re * sc;
+    result.FData[i].im := result.FData[i].im * sc;
+  end;
+end;
+
+function FFT2_R2C(const A: TVMobj): TVMobjZ;
+{$IFDEF HAVE_FFTW}
+const
+  s : String = 'Routine FFT2_R2C : ';
+{$ENDIF}
+var
+  r, c, nc : integer;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+{$ELSE}
+  i, j : Integer;
+  full, outc : array of TComplex16;
+{$ENDIF}
+begin
+  r := A.Rows; c := A.Cols;
+  nc := c div 2 + 1;
+  result := TVMobjZ.Create(r, nc);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftw_plan_dft_r2c_2d), s+'FFTW3 (double) library not loaded');
+  plan := CachedPlan2DD(ftR2C, r, c, A.DataPtr, PComplex16(@result.FData[0]));
+  fftw_execute_dft_r2c(plan, A.DataPtr, PComplex16(@result.FData[0]));
+{$ELSE}
+  //the whole complex transform of A, of which the first nc columns are kept
+  SetLength(full, r*c);
+  SetLength(outc, r*c);
+  for i := 0 to r*c-1 do full[i] := Cplx(A.DataPtr[i], 0);
+  PPDirectDFT2(r, c, @full[0], @outc[0], True);
+  for i := 0 to r-1 do
+    for j := 0 to nc-1 do result.FData[i*nc + j] := outc[i*c + j];
+{$ENDIF}
+end;
+
+function FFT2_C2R(const A: TVMobjZ; Cols: Integer): TVMobj;
+const
+  s : String = 'Routine FFT2_C2R : ';
+var
+  r, nc, i : integer;
+  Nd, sc : Double;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+  work : array of TComplex16;
+{$ELSE}
+  j, si : Integer;
+  full, outc : array of TComplex16;
+{$ENDIF}
+begin
+  assert(Cols>0, s+'Cols must be > 0');
+  r := A.Rows; nc := A.Cols;
+  assert(nc = (Cols div 2 + 1), s+'A must have Cols div 2 + 1 columns');
+  result := TVMobj.Create(r, Cols);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftw_plan_dft_c2r_2d), s+'FFTW3 (double) library not loaded');
+  //FFTW overwrites the input of a multi-dimensional c2r (see fftw3.pas,
+  //CachedPlan2DD), so it is given a copy and A is left alone
+  SetLength(work, r*nc);
+  Move(A.FData[0], work[0], r*nc*SizeOf(TComplex16));
+  plan := CachedPlan2DD(ftC2R, r, Cols, PComplex16(@work[0]), result.DataPtr);
+  fftw_execute_dft_c2r(plan, PComplex16(@work[0]), result.DataPtr);
+  Nd := r; Nd := Nd*Cols;
+  sc := 1.0/Nd;
+  for i := 0 to r*Cols-1 do result.DataPtr[i] := result.DataPtr[i] * sc;
+{$ELSE}
+  //Rebuild the whole spectrum from the half that is stored, by
+  //X[i, j] = conj(X[-i mod r, -j mod Cols]) - what makes the signal real,
+  //and what FFTW's own c2r assumes - then invert it and keep the real part.
+  SetLength(full, r*Cols);
+  SetLength(outc, r*Cols);
+  for i := 0 to r-1 do begin
+    for j := 0 to nc-1 do full[i*Cols + j] := A.FData[i*nc + j];
+    si := (r - i) mod r;
+    for j := nc to Cols-1 do
+      full[i*Cols + j] := Cplx(A.FData[si*nc + Cols - j].re, -A.FData[si*nc + Cols - j].im);
+  end;
+  PPDirectDFT2(r, Cols, @full[0], @outc[0], False);
+  Nd := r; Nd := Nd*Cols;
+  sc := 1.0/Nd;
+  for i := 0 to r*Cols-1 do result.DataPtr[i] := outc[i].re * sc;
 {$ENDIF}
 end;
 
