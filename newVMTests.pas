@@ -120,6 +120,8 @@ type
     procedure Raise_ReshapeElementCountMismatch;
     procedure Raise_RepmatBadReps;
     procedure Raise_SubMatrixOutOfBounds;
+    procedure Check2D(const What: string; const Got: TVMobj; const Ref: array of Double; Tol: Double);
+    procedure Raise_DCT1_2DTooSmall;
   published
     procedure TestCreateZeroFills;
     procedure TestCreateInvalidDimsAssert;
@@ -156,6 +158,13 @@ type
     procedure TestDCT1SelfInverseRoundTrip;
     procedure TestDCT2DCT3InverseRoundTrip;
     procedure TestDCT4SelfInverseRoundTrip;
+    procedure TestDCT2DKnownValues;
+    procedure TestDCT2DMatchesRowsThenCols;
+    procedure TestDCT2DRoundTrips;
+    procedure TestDCT2DInputUntouched;
+    procedure TestDCT1_2DTooSmallAsserts;
+    procedure TestFFTShiftKnownValues;
+    procedure TestFFTShiftRoundTrip;
     procedure TestDST1SelfInverseRoundTrip;
     procedure TestDST2DST3InverseRoundTrip;
     procedure TestDST4SelfInverseRoundTrip;
@@ -207,6 +216,8 @@ type
     procedure Raise_ReshapeElementCountMismatch;
     procedure Raise_RepmatBadReps;
     procedure Raise_SubMatrixOutOfBounds;
+    procedure Check2D(const What: string; const Got: TVMobjS; const Ref: array of Double; Tol: Double);
+    procedure Raise_DCT1_2DTooSmall;
   published
     procedure TestCreateZeroFills;
     procedure TestCreateInvalidDimsAssert;
@@ -243,6 +254,13 @@ type
     procedure TestDCT1SelfInverseRoundTrip;
     procedure TestDCT2DCT3InverseRoundTrip;
     procedure TestDCT4SelfInverseRoundTrip;
+    procedure TestDCT2DKnownValues;
+    procedure TestDCT2DMatchesRowsThenCols;
+    procedure TestDCT2DRoundTrips;
+    procedure TestDCT2DInputUntouched;
+    procedure TestDCT1_2DTooSmallAsserts;
+    procedure TestFFTShiftKnownValues;
+    procedure TestFFTShiftRoundTrip;
     procedure TestDST1SelfInverseRoundTrip;
     procedure TestDST2DST3InverseRoundTrip;
     procedure TestDST4SelfInverseRoundTrip;
@@ -346,6 +364,8 @@ type
     procedure TestFFT2R2CC2RRoundTrip;
     procedure TestFFT2OfVectorIsFFT;
     procedure TestFFT2C2RWrongColsAsserts;
+    procedure TestFFTShiftKnownValues;
+    procedure TestFFTShiftCentresSpectrum;
     procedure TestPowerSpectrumRealKnownValue;
     procedure TestPowerSpectrumRealHalfLength;
     procedure TestPowerSpectrumComplexFullLength;
@@ -449,6 +469,8 @@ type
     procedure TestFFT2R2CC2RRoundTrip;
     procedure TestFFT2OfVectorIsFFT;
     procedure TestFFT2C2RWrongColsAsserts;
+    procedure TestFFTShiftKnownValues;
+    procedure TestFFTShiftCentresSpectrum;
     procedure TestPowerSpectrumRealKnownValue;
     procedure TestPowerSpectrumRealHalfLength;
     procedure TestPowerSpectrumComplexFullLength;
@@ -1310,6 +1332,130 @@ end;
   the original vector - see the DCT1..DST4 comment in newVM.pas for the
   scale factor per kind. }
 
+{ ---- 2D DCT/DST (DCT1_2D .. DST4_2D) and FFTShift/IFFTShift ---- }
+
+procedure TVMobjTests.Check2D(const What: string; const Got: TVMobj; const Ref: array of Double; Tol: Double);
+var i: Integer;
+begin
+  AssertEquals(What, Length(Ref), Integer(Got.Rows*Got.Cols));
+  for i := 0 to High(Ref) do
+    AssertEquals(What + ' [' + IntToStr(i) + ']', Ref[i], Got[i div Got.Cols, i mod Got.Cols], Tol*Max(1.0, Abs(Ref[i])));
+end;
+
+procedure TVMobjTests.TestDCT2DKnownValues;
+var A: TVMobj;
+begin
+  //scipy.fft.dctn / dstn (unnormalized, as FFTW) of this 3 x 4 matrix
+  A := TVMobj.Create(3, 4, [1, 2, 3, 4,  0, -1, 5, 2,  3, 3, -2, 1]);
+  Check2D('DCT1_2D', DCT1_2D(A), [41.0, -13.0, -1.0, 11.0, 9.0, -11.0, -3.0000000000000004, 7.0, 1.0, 19.0, 7.0, -29.0], 1e-9);
+  Check2D('DST1_2D', DST1_2D(A), [51.021720326185545, -17.75526122879716, 12.438788017725237, 5.70059043021077, 17.568045269892348, -33.12797638092242, -5.600337971498956, 11.069651345234222, 11.183347768061058, 25.675335141964005, 16.03101183036192, -30.54555831527703], 1e-9);
+  Check2D('DCT2_2D', DCT2_2D(A), [84.0, -14.14802184905616, 2.82842712474619, 2.7988350717092167, 17.32050807568877, -23.95598868067951, -7.348469228349533, 12.574204003878535, 6.0, 17.789147030750595, 9.899494936611664, -27.268044446170638], 1e-9);
+  Check2D('DST2_2D', DST2_2D(A), [35.81839615180836, -18.384776310850235, 13.30573173907094, 6.0, 14.127304619202615, -26.944387170614952, -2.102204603804407, 3.4641016151377535, 18.106172366312805, 31.112698372208087, 22.807159451395307, -36.0], 1e-9);
+  Check2D('DCT3_2D', DCT3_2D(A), [30.17818793657242, -22.80010273542344, 3.476778182845475, 5.145136616005544, -0.9608075940182719, -21.65648052557753, -8.142509347645797, 10.759797467241595, 6.7814984857013005, 17.147753607753316, 12.518716695332271, -20.447968788786888], 1e-9);
+  Check2D('DST3_2D', DST3_2D(A), [33.99696911198865, -3.8451256314071793, 3.8399214607037395, 7.825609743548551, 22.4309192178235, -13.556480420490916, -2.3849075452371036, 5.6024920930773145, -0.036380440371120315, 21.238600045858355, 5.2692817062855415, -22.149292319392913], 1e-9);
+  Check2D('DCT4_2D', DCT4_2D(A), [30.958311204272505, -31.278910442028035, 19.051939629528146, -5.134130863807201, -4.996360622722704, -6.27489232645164, -0.7910286287096908, -3.8776772077760677, 16.12828413850298, 24.380120469035596, -10.866759421215649, -24.602413335068746], 1e-9);
+  Check2D('DST4_2D', DST4_2D(A), [29.79712027213587, 8.138033444098118, 10.864305869555412, 6.0003480824463225, 33.141533150928474, -14.931707653371726, -25.690947249381136, 12.110248403301462, 15.732076956940421, 7.362090713203293, 19.011610754891134, -9.204713328986122], 1e-9);
+end;
+
+procedure TVMobjTests.TestDCT2DMatchesRowsThenCols;
+const NR = 3; NC = 5;
+var A, T, V, W, F: TVMobj; i, j: Integer;
+begin
+  A := TVMobj.Create(NR, NC);
+  for i := 0 to NR-1 do
+    for j := 0 to NC-1 do A[i, j] := Sin(1.3*i + 0.7*j) + 0.1*i*j - 0.3*j;
+  T := TVMobj.Create(NR, NC);
+  for i := 0 to NR-1 do begin
+    V := TVMobj.Create(1, NC);
+    for j := 0 to NC-1 do V[0, j] := A[i, j];
+    W := DCT2(V);
+    for j := 0 to NC-1 do T[i, j] := W[0, j];
+  end;
+  F := DCT2_2D(A);
+  for j := 0 to NC-1 do begin
+    V := TVMobj.Create(NR, 1);
+    for i := 0 to NR-1 do V[i, 0] := T[i, j];
+    W := DCT2(V);
+    for i := 0 to NR-1 do AssertEquals(W[i, 0], F[i, j], 1e-9);
+  end;
+end;
+
+procedure TVMobjTests.TestDCT2DRoundTrips;
+const NR = 4; NC = 6;
+var A, B: TVMobj; i, j: Integer;
+  procedure Same(const What: string; const R: TVMobj; Scale: Double);
+  var p, q: Integer;
+  begin
+    for p := 0 to NR-1 do
+      for q := 0 to NC-1 do AssertEquals(What, A[p, q], R[p, q]/Scale, 1e-9);
+  end;
+begin
+  A := TVMobj.Create(NR, NC);
+  for i := 0 to NR-1 do
+    for j := 0 to NC-1 do A[i, j] := Cos(0.9*i - 0.4*j) + 0.2*i - 0.1*j;
+  //each pair returns the original times the product of the 1D scale factors
+  B := DCT1_2D(DCT1_2D(A));  Same('DCT1 twice', B, 4.0*(NR-1)*(NC-1));
+  B := DCT3_2D(DCT2_2D(A));  Same('DCT3 of DCT2', B, 4.0*NR*NC);
+  B := DCT4_2D(DCT4_2D(A));  Same('DCT4 twice', B, 4.0*NR*NC);
+  B := DST1_2D(DST1_2D(A));  Same('DST1 twice', B, 4.0*(NR+1)*(NC+1));
+  B := DST3_2D(DST2_2D(A));  Same('DST3 of DST2', B, 4.0*NR*NC);
+  B := DST4_2D(DST4_2D(A));  Same('DST4 twice', B, 4.0*NR*NC);
+end;
+
+procedure TVMobjTests.TestDCT2DInputUntouched;
+var A, B: TVMobj;
+begin
+  A := TVMobj.Create(3, 4, [1, 2, 3, 4,  0, -1, 5, 2,  3, 3, -2, 1]);
+  B := DCT2_2D(A);
+  AssertEquals(3, B.Rows);
+  AssertEquals(4, B.Cols);
+  Check2D('argument after DCT2_2D', A, [1.0, 2.0, 3.0, 4.0,  0.0, -1.0, 5.0, 2.0,  3.0, 3.0, -2.0, 1.0], 0);
+end;
+
+procedure TVMobjTests.Raise_DCT1_2DTooSmall;
+begin
+  DCT1_2D(TVMobj.Create(1, 5));
+end;
+
+procedure TVMobjTests.TestDCT1_2DTooSmallAsserts;
+begin
+  AssertException(EAssertionFailed, @Raise_DCT1_2DTooSmall);
+end;
+
+procedure TVMobjTests.TestFFTShiftKnownValues;
+var A: TVMobj;
+begin
+  //as numpy.fft.fftshift / ifftshift
+  Check2D('even vector', FFTShift(TVMobj.Create(1, 6, [0, 1, 2, 3, 4, 5])), [3.0, 4.0, 5.0, 0.0, 1.0, 2.0], 0);
+  Check2D('odd vector', FFTShift(TVMobj.Create(1, 5, [0, 1, 2, 3, 4])), [3.0, 4.0, 0.0, 1.0, 2.0], 0);
+  Check2D('odd vector back', IFFTShift(TVMobj.Create(1, 5, [0, 1, 2, 3, 4])), [2.0, 3.0, 4.0, 0.0, 1.0], 0);
+  Check2D('column vector', FFTShift(TVMobj.Create(5, 1, [0, 1, 2, 3, 4])), [3.0, 4.0, 0.0, 1.0, 2.0], 0);
+  A := TVMobj.Create(3, 4, [0, 1, 2, 3,  4, 5, 6, 7,  8, 9, 10, 11]);
+  Check2D('3 x 4', FFTShift(A), [10.0, 11.0, 8.0, 9.0, 2.0, 3.0, 0.0, 1.0, 6.0, 7.0, 4.0, 5.0], 0);
+  Check2D('3 x 4 back', IFFTShift(A), [6.0, 7.0, 4.0, 5.0, 10.0, 11.0, 8.0, 9.0, 2.0, 3.0, 0.0, 1.0], 0);
+  AssertEquals('argument untouched', 0.0, A[0, 0], 0);
+  Check2D('1 x 1', FFTShift(TVMobj.Create(1, 1, [7])), [7.0], 0);
+end;
+
+procedure TVMobjTests.TestFFTShiftRoundTrip;
+var A, B: TVMobj; i, j, k: Integer;
+const Shapes: array[0..3, 0..1] of Integer = ((3, 5), (4, 6), (1, 7), (5, 2));
+begin
+  for k := 0 to 3 do begin
+    A := TVMobj.Create(Shapes[k, 0], Shapes[k, 1]);
+    for i := 0 to A.Rows-1 do
+      for j := 0 to A.Cols-1 do A[i, j] := 10*i + j;
+    B := IFFTShift(FFTShift(A));
+    for i := 0 to A.Rows-1 do
+      for j := 0 to A.Cols-1 do AssertEquals(A[i, j], B[i, j], 0);
+    B := FFTShift(IFFTShift(A));
+    for i := 0 to A.Rows-1 do
+      for j := 0 to A.Cols-1 do AssertEquals(A[i, j], B[i, j], 0);
+    //the zero-frequency element lands in the middle
+    AssertEquals(A[0, 0], FFTShift(A)[A.Rows div 2, A.Cols div 2], 0);
+  end;
+end;
+
 procedure TVMobjTests.TestDCT1SelfInverseRoundTrip;
 const N = 5;
 var A, B, C: TVMobj; i: Integer;
@@ -2038,6 +2184,130 @@ end;
 
 { DCT/DST round-trip tests - see the matching TVMobjTests tests above for
   why each pair needs the scale factor. }
+
+{ ---- 2D DCT/DST (DCT1_2D .. DST4_2D) and FFTShift/IFFTShift ---- }
+
+procedure TVMobjSTests.Check2D(const What: string; const Got: TVMobjS; const Ref: array of Double; Tol: Double);
+var i: Integer;
+begin
+  AssertEquals(What, Length(Ref), Integer(Got.Rows*Got.Cols));
+  for i := 0 to High(Ref) do
+    AssertEquals(What + ' [' + IntToStr(i) + ']', Ref[i], Got[i div Got.Cols, i mod Got.Cols], Tol*Max(1.0, Abs(Ref[i])));
+end;
+
+procedure TVMobjSTests.TestDCT2DKnownValues;
+var A: TVMobjS;
+begin
+  //scipy.fft.dctn / dstn (unnormalized, as FFTW) of this 3 x 4 matrix
+  A := TVMobjS.Create(3, 4, [1, 2, 3, 4,  0, -1, 5, 2,  3, 3, -2, 1]);
+  Check2D('DCT1_2D', DCT1_2D(A), [41.0, -13.0, -1.0, 11.0, 9.0, -11.0, -3.0000000000000004, 7.0, 1.0, 19.0, 7.0, -29.0], 2e-4);
+  Check2D('DST1_2D', DST1_2D(A), [51.021720326185545, -17.75526122879716, 12.438788017725237, 5.70059043021077, 17.568045269892348, -33.12797638092242, -5.600337971498956, 11.069651345234222, 11.183347768061058, 25.675335141964005, 16.03101183036192, -30.54555831527703], 2e-4);
+  Check2D('DCT2_2D', DCT2_2D(A), [84.0, -14.14802184905616, 2.82842712474619, 2.7988350717092167, 17.32050807568877, -23.95598868067951, -7.348469228349533, 12.574204003878535, 6.0, 17.789147030750595, 9.899494936611664, -27.268044446170638], 2e-4);
+  Check2D('DST2_2D', DST2_2D(A), [35.81839615180836, -18.384776310850235, 13.30573173907094, 6.0, 14.127304619202615, -26.944387170614952, -2.102204603804407, 3.4641016151377535, 18.106172366312805, 31.112698372208087, 22.807159451395307, -36.0], 2e-4);
+  Check2D('DCT3_2D', DCT3_2D(A), [30.17818793657242, -22.80010273542344, 3.476778182845475, 5.145136616005544, -0.9608075940182719, -21.65648052557753, -8.142509347645797, 10.759797467241595, 6.7814984857013005, 17.147753607753316, 12.518716695332271, -20.447968788786888], 2e-4);
+  Check2D('DST3_2D', DST3_2D(A), [33.99696911198865, -3.8451256314071793, 3.8399214607037395, 7.825609743548551, 22.4309192178235, -13.556480420490916, -2.3849075452371036, 5.6024920930773145, -0.036380440371120315, 21.238600045858355, 5.2692817062855415, -22.149292319392913], 2e-4);
+  Check2D('DCT4_2D', DCT4_2D(A), [30.958311204272505, -31.278910442028035, 19.051939629528146, -5.134130863807201, -4.996360622722704, -6.27489232645164, -0.7910286287096908, -3.8776772077760677, 16.12828413850298, 24.380120469035596, -10.866759421215649, -24.602413335068746], 2e-4);
+  Check2D('DST4_2D', DST4_2D(A), [29.79712027213587, 8.138033444098118, 10.864305869555412, 6.0003480824463225, 33.141533150928474, -14.931707653371726, -25.690947249381136, 12.110248403301462, 15.732076956940421, 7.362090713203293, 19.011610754891134, -9.204713328986122], 2e-4);
+end;
+
+procedure TVMobjSTests.TestDCT2DMatchesRowsThenCols;
+const NR = 3; NC = 5;
+var A, T, V, W, F: TVMobjS; i, j: Integer;
+begin
+  A := TVMobjS.Create(NR, NC);
+  for i := 0 to NR-1 do
+    for j := 0 to NC-1 do A[i, j] := Sin(1.3*i + 0.7*j) + 0.1*i*j - 0.3*j;
+  T := TVMobjS.Create(NR, NC);
+  for i := 0 to NR-1 do begin
+    V := TVMobjS.Create(1, NC);
+    for j := 0 to NC-1 do V[0, j] := A[i, j];
+    W := DCT2(V);
+    for j := 0 to NC-1 do T[i, j] := W[0, j];
+  end;
+  F := DCT2_2D(A);
+  for j := 0 to NC-1 do begin
+    V := TVMobjS.Create(NR, 1);
+    for i := 0 to NR-1 do V[i, 0] := T[i, j];
+    W := DCT2(V);
+    for i := 0 to NR-1 do AssertEquals(W[i, 0], F[i, j], 2e-4);
+  end;
+end;
+
+procedure TVMobjSTests.TestDCT2DRoundTrips;
+const NR = 4; NC = 6;
+var A, B: TVMobjS; i, j: Integer;
+  procedure Same(const What: string; const R: TVMobjS; Scale: Double);
+  var p, q: Integer;
+  begin
+    for p := 0 to NR-1 do
+      for q := 0 to NC-1 do AssertEquals(What, A[p, q], R[p, q]/Scale, 2e-4);
+  end;
+begin
+  A := TVMobjS.Create(NR, NC);
+  for i := 0 to NR-1 do
+    for j := 0 to NC-1 do A[i, j] := Cos(0.9*i - 0.4*j) + 0.2*i - 0.1*j;
+  //each pair returns the original times the product of the 1D scale factors
+  B := DCT1_2D(DCT1_2D(A));  Same('DCT1 twice', B, 4.0*(NR-1)*(NC-1));
+  B := DCT3_2D(DCT2_2D(A));  Same('DCT3 of DCT2', B, 4.0*NR*NC);
+  B := DCT4_2D(DCT4_2D(A));  Same('DCT4 twice', B, 4.0*NR*NC);
+  B := DST1_2D(DST1_2D(A));  Same('DST1 twice', B, 4.0*(NR+1)*(NC+1));
+  B := DST3_2D(DST2_2D(A));  Same('DST3 of DST2', B, 4.0*NR*NC);
+  B := DST4_2D(DST4_2D(A));  Same('DST4 twice', B, 4.0*NR*NC);
+end;
+
+procedure TVMobjSTests.TestDCT2DInputUntouched;
+var A, B: TVMobjS;
+begin
+  A := TVMobjS.Create(3, 4, [1, 2, 3, 4,  0, -1, 5, 2,  3, 3, -2, 1]);
+  B := DCT2_2D(A);
+  AssertEquals(3, B.Rows);
+  AssertEquals(4, B.Cols);
+  Check2D('argument after DCT2_2D', A, [1.0, 2.0, 3.0, 4.0,  0.0, -1.0, 5.0, 2.0,  3.0, 3.0, -2.0, 1.0], 0);
+end;
+
+procedure TVMobjSTests.Raise_DCT1_2DTooSmall;
+begin
+  DCT1_2D(TVMobjS.Create(1, 5));
+end;
+
+procedure TVMobjSTests.TestDCT1_2DTooSmallAsserts;
+begin
+  AssertException(EAssertionFailed, @Raise_DCT1_2DTooSmall);
+end;
+
+procedure TVMobjSTests.TestFFTShiftKnownValues;
+var A: TVMobjS;
+begin
+  //as numpy.fft.fftshift / ifftshift
+  Check2D('even vector', FFTShift(TVMobjS.Create(1, 6, [0, 1, 2, 3, 4, 5])), [3.0, 4.0, 5.0, 0.0, 1.0, 2.0], 0);
+  Check2D('odd vector', FFTShift(TVMobjS.Create(1, 5, [0, 1, 2, 3, 4])), [3.0, 4.0, 0.0, 1.0, 2.0], 0);
+  Check2D('odd vector back', IFFTShift(TVMobjS.Create(1, 5, [0, 1, 2, 3, 4])), [2.0, 3.0, 4.0, 0.0, 1.0], 0);
+  Check2D('column vector', FFTShift(TVMobjS.Create(5, 1, [0, 1, 2, 3, 4])), [3.0, 4.0, 0.0, 1.0, 2.0], 0);
+  A := TVMobjS.Create(3, 4, [0, 1, 2, 3,  4, 5, 6, 7,  8, 9, 10, 11]);
+  Check2D('3 x 4', FFTShift(A), [10.0, 11.0, 8.0, 9.0, 2.0, 3.0, 0.0, 1.0, 6.0, 7.0, 4.0, 5.0], 0);
+  Check2D('3 x 4 back', IFFTShift(A), [6.0, 7.0, 4.0, 5.0, 10.0, 11.0, 8.0, 9.0, 2.0, 3.0, 0.0, 1.0], 0);
+  AssertEquals('argument untouched', 0.0, A[0, 0], 0);
+  Check2D('1 x 1', FFTShift(TVMobjS.Create(1, 1, [7])), [7.0], 0);
+end;
+
+procedure TVMobjSTests.TestFFTShiftRoundTrip;
+var A, B: TVMobjS; i, j, k: Integer;
+const Shapes: array[0..3, 0..1] of Integer = ((3, 5), (4, 6), (1, 7), (5, 2));
+begin
+  for k := 0 to 3 do begin
+    A := TVMobjS.Create(Shapes[k, 0], Shapes[k, 1]);
+    for i := 0 to A.Rows-1 do
+      for j := 0 to A.Cols-1 do A[i, j] := 10*i + j;
+    B := IFFTShift(FFTShift(A));
+    for i := 0 to A.Rows-1 do
+      for j := 0 to A.Cols-1 do AssertEquals(A[i, j], B[i, j], 0);
+    B := FFTShift(IFFTShift(A));
+    for i := 0 to A.Rows-1 do
+      for j := 0 to A.Cols-1 do AssertEquals(A[i, j], B[i, j], 0);
+    //the zero-frequency element lands in the middle
+    AssertEquals(A[0, 0], FFTShift(A)[A.Rows div 2, A.Cols div 2], 0);
+  end;
+end;
 
 procedure TVMobjSTests.TestDCT1SelfInverseRoundTrip;
 const N = 5;
@@ -3078,6 +3348,48 @@ end;
 procedure TVMobjZTests.TestFFT2C2RWrongColsAsserts;
 begin
   AssertException(EAssertionFailed, @Raise_FFT2C2RWrongCols);
+end;
+
+procedure TVMobjZTests.TestFFTShiftKnownValues;
+var A, S, B: TVMobjZ; i, j: Integer;
+begin
+  //element [i, j] holds i + j*sqrt(-1), so where each one went can be read off
+  A := TVMobjZ.Create(3, 4);
+  for i := 0 to 2 do
+    for j := 0 to 3 do A[i, j] := Cplx(i, j);
+  S := FFTShift(A);
+  for i := 0 to 2 do
+    for j := 0 to 3 do begin
+      AssertEquals(A[i, j].re, S[(i + 1) mod 3, (j + 2) mod 4].re, 0);
+      AssertEquals(A[i, j].im, S[(i + 1) mod 3, (j + 2) mod 4].im, 0);
+    end;
+  B := IFFTShift(S);
+  for i := 0 to 2 do
+    for j := 0 to 3 do begin
+      AssertEquals(A[i, j].re, B[i, j].re, 0);
+      AssertEquals(A[i, j].im, B[i, j].im, 0);
+    end;
+  //an odd vector: [0, 1, 2, 3, 4] -> [3, 4, 0, 1, 2]
+  A := TVMobjZ.Create(1, 5, [Cplx(0,0), Cplx(1,-1), Cplx(2,-2), Cplx(3,-3), Cplx(4,-4)]);
+  S := FFTShift(A);
+  AssertEquals(3.0, S[0, 0].re, 0);  AssertEquals(-3.0, S[0, 0].im, 0);
+  AssertEquals(0.0, S[0, 2].re, 0);
+  AssertEquals(2.0, S[0, 4].re, 0);  AssertEquals(-2.0, S[0, 4].im, 0);
+end;
+
+procedure TVMobjZTests.TestFFTShiftCentresSpectrum;
+const N = 8;
+var A, S: TVMobjZ; i, j: Integer;
+begin
+  //a constant matrix has only a zero-frequency term, which FFTShift puts in the middle
+  A := TVMobjZ.Create(N, N);
+  for i := 0 to N-1 do
+    for j := 0 to N-1 do A[i, j] := Cplx(1, 0);
+  S := FFTShift(FFT2(A));
+  for i := 0 to N-1 do
+    for j := 0 to N-1 do
+      if (i = N div 2) and (j = N div 2) then AssertEquals(N*N*1.0, S[i, j].re, 1e-3)
+      else AssertEquals(0.0, S[i, j].re, 1e-3);
 end;
 
 procedure TVMobjZTests.TestPowerSpectrumRealKnownValue;
@@ -4138,6 +4450,48 @@ end;
 procedure TVMobjCTests.TestFFT2C2RWrongColsAsserts;
 begin
   AssertException(EAssertionFailed, @Raise_FFT2C2RWrongCols);
+end;
+
+procedure TVMobjCTests.TestFFTShiftKnownValues;
+var A, S, B: TVMobjC; i, j: Integer;
+begin
+  //element [i, j] holds i + j*sqrt(-1), so where each one went can be read off
+  A := TVMobjC.Create(3, 4);
+  for i := 0 to 2 do
+    for j := 0 to 3 do A[i, j] := Cplx8(i, j);
+  S := FFTShift(A);
+  for i := 0 to 2 do
+    for j := 0 to 3 do begin
+      AssertEquals(A[i, j].re, S[(i + 1) mod 3, (j + 2) mod 4].re, 0);
+      AssertEquals(A[i, j].im, S[(i + 1) mod 3, (j + 2) mod 4].im, 0);
+    end;
+  B := IFFTShift(S);
+  for i := 0 to 2 do
+    for j := 0 to 3 do begin
+      AssertEquals(A[i, j].re, B[i, j].re, 0);
+      AssertEquals(A[i, j].im, B[i, j].im, 0);
+    end;
+  //an odd vector: [0, 1, 2, 3, 4] -> [3, 4, 0, 1, 2]
+  A := TVMobjC.Create(1, 5, [Cplx8(0,0), Cplx8(1,-1), Cplx8(2,-2), Cplx8(3,-3), Cplx8(4,-4)]);
+  S := FFTShift(A);
+  AssertEquals(3.0, S[0, 0].re, 0);  AssertEquals(-3.0, S[0, 0].im, 0);
+  AssertEquals(0.0, S[0, 2].re, 0);
+  AssertEquals(2.0, S[0, 4].re, 0);  AssertEquals(-2.0, S[0, 4].im, 0);
+end;
+
+procedure TVMobjCTests.TestFFTShiftCentresSpectrum;
+const N = 8;
+var A, S: TVMobjC; i, j: Integer;
+begin
+  //a constant matrix has only a zero-frequency term, which FFTShift puts in the middle
+  A := TVMobjC.Create(N, N);
+  for i := 0 to N-1 do
+    for j := 0 to N-1 do A[i, j] := Cplx8(1, 0);
+  S := FFTShift(FFT2(A));
+  for i := 0 to N-1 do
+    for j := 0 to N-1 do
+      if (i = N div 2) and (j = N div 2) then AssertEquals(N*N*1.0, S[i, j].re, 1e-3)
+      else AssertEquals(0.0, S[i, j].re, 1e-3);
 end;
 
 procedure TVMobjCTests.TestPowerSpectrumRealKnownValue;

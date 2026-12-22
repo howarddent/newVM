@@ -566,8 +566,29 @@ convention):
   trips for even and odd sizes); 577/577 on the P620 with FFTW and with
   `HAVE_FFTW` forced off (scratch copy of the sources with the define
   commented out - an include file is found beside its source first, so
-  `-Fi` alone cannot override `newVMConfig.inc`). Not included: N-D,
-  2D DCT/DST, `fftshift`, and 2D transforms on the GPU types.
+  `-Fi` alone cannot override `newVMConfig.inc`). Not included: N-D and
+  2D transforms on the GPU types.
+- **2D DCT/DST** (added 2026-12-22), `newVM.pas`/`newVMSingle.pas`:
+  `DCT1_2D` .. `DCT4_2D` and `DST1_2D` .. `DST4_2D` - the 1D transform
+  along every row and then every column, the same kind both ways. The
+  `_2D` suffix (not `DCT2...` as `FFT2`) because `DCT2` already means the
+  type-II transform. **Unnormalized** like the 1D ones, so the scale
+  factors multiply: `DCT3_2D(DCT2_2D(x)) = x * 4*Rows*Cols`,
+  `DCT1_2D(DCT1_2D(x)) = x * 4*(Rows-1)*(Cols-1)`,
+  `DST1_2D` twice `x * 4*(Rows+1)*(Cols+1)`. `DCT1_2D` asserts below
+  2 x 2. Plans are `fftw_plan_r2r_2d` through `CachedPlan2DD/F` (which
+  took a `Kind` parameter for this); the fallback is `PPr2rTransform`
+  along rows then columns. Values agree with SciPy's `dctn`/`dstn`.
+- **`FFTShift` / `IFFTShift`** (added 2026-12-22), all four types, each in
+  its own type's unit: rotate rows and columns so the zero-frequency
+  element moves from `[0, 0]` to `[Rows div 2, Cols div 2]`, and back.
+  NumPy's `fftshift`/`ifftshift`; the two differ when a dimension is odd.
+  A vector is rotated along its length. Meant for a whole spectrum: the
+  half-spectrum from `FFT_R2C`/`FFT2_R2C` has no negative column
+  frequencies to bring round. Tests for both additions: 7 in each of
+  `TVMobjTests`/`TVMobjSTests`, 2 in each of `TVMobjZTests`/
+  `TVMobjCTests`; 595/595 on the P620 with FFTW and with `HAVE_FFTW`
+  forced off.
 - **Plans are cached, not rebuilt per call.** Every FFT/IFFT/R2C/C2R/
   DCT/DST wrapper in all four units gets its plan from `fftw3.pas`'s
   `CachedPlanD`/`CachedPlanF`: built the first time a (transform, length,
