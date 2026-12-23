@@ -566,8 +566,30 @@ convention):
   trips for even and odd sizes); 577/577 on the P620 with FFTW and with
   `HAVE_FFTW` forced off (scratch copy of the sources with the define
   commented out - an include file is found beside its source first, so
-  `-Fi` alone cannot override `newVMConfig.inc`). Not included: N-D and
-  2D transforms on the GPU types.
+  `-Fi` alone cannot override `newVMConfig.inc`). Not included: 2D
+  transforms on the GPU types.
+- **N-D** (added 2026-12-22), same two units: `FFTN(A, Dims)`,
+  `IFFTN(A, Dims)`, `FFTN_R2C(A, Dims)`, `FFTN_C2R(A, Dims)`. The types
+  are matrices, so **an N-D array is a matrix read through `Dims`**:
+  row-major, last index fastest (FFTW's own layout). `Dims = [D0, D1, D2]`
+  puts element (i, j, k) at flat position `(i*D1 + j)*D2 + k`, i.e.
+  `[i*D1 + j, k]` of a `(D0*D1) x D2` matrix. `FFTN`/`IFFTN` accept any
+  shape holding the right number of elements and return the same shape.
+  `FFTN_R2C` returns `(D0*..*Dn-1) x (Dn div 2 + 1)` - halved along the
+  **last** dimension - and `FFTN_C2R` takes that and returns
+  `(D0*..*Dn-1) x Dn`; note that is the shape whatever shape the real
+  input had. Unlike `FFT_C2R`/`FFT2_C2R`, `FFTN_C2R` takes the full real
+  `Dims`, not just the last size. Normalized like the others. The product
+  of all but the last dimension must be below `MaxDim` (2,097,152), since
+  it is a row count: 1024 x 1024 x anything fits, 2048 x 1024 x anything
+  does not. Plans: `CachedPlanNDD`/`CachedPlanNDF`, same cache, keyed on
+  the whole of `Dims`; c2r runs on a copy, as in 2D. Fallback: the 1D
+  direct DFT down every line of every dimension. With one or two sizes
+  the results equal the 1D and 2D functions' (tested). Tests: 7 per
+  precision (NumPy `fftn`/`rfftn` values, 3-D and 4-D round trips, even
+  and odd last dimension); 609/609 with FFTW and with `HAVE_FFTW` forced
+  off. Not included: transforms over chosen axes only, N-D DCT/DST, N-D
+  `FFTShift`.
 - **2D DCT/DST** (added 2026-12-22), `newVM.pas`/`newVMSingle.pas`:
   `DCT1_2D` .. `DCT4_2D` and `DST1_2D` .. `DST4_2D` - the 1D transform
   along every row and then every column, the same kind both ways. The
