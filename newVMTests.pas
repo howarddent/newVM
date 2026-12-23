@@ -315,6 +315,8 @@ type
     procedure FillTestMatrix(const A: TVMobjZ);
     procedure FillTestMatrixReal(const A: TVMobj);
     procedure Raise_FFT2C2RWrongCols;
+    procedure Raise_FFTNWrongSize;
+    procedure Raise_FFTNC2RWrongSize;
   published
     procedure TestCreateZeroFills;
     procedure TestCreateInvalidDimsAssert;
@@ -366,6 +368,13 @@ type
     procedure TestFFT2C2RWrongColsAsserts;
     procedure TestFFTShiftKnownValues;
     procedure TestFFTShiftCentresSpectrum;
+    procedure TestFFTNKnownValues;
+    procedure TestFFTNMatchesFFT2AndFFT;
+    procedure TestFFTNRoundTrip;
+    procedure TestFFTNR2CKnownValues;
+    procedure TestFFTNR2CMatchesFFTN;
+    procedure TestFFTNR2CC2RRoundTrip;
+    procedure TestFFTNWrongSizeAsserts;
     procedure TestPowerSpectrumRealKnownValue;
     procedure TestPowerSpectrumRealHalfLength;
     procedure TestPowerSpectrumComplexFullLength;
@@ -420,6 +429,8 @@ type
     procedure FillTestMatrix(const A: TVMobjC);
     procedure FillTestMatrixReal(const A: TVMobjS);
     procedure Raise_FFT2C2RWrongCols;
+    procedure Raise_FFTNWrongSize;
+    procedure Raise_FFTNC2RWrongSize;
   published
     procedure TestCreateZeroFills;
     procedure TestCreateInvalidDimsAssert;
@@ -471,6 +482,13 @@ type
     procedure TestFFT2C2RWrongColsAsserts;
     procedure TestFFTShiftKnownValues;
     procedure TestFFTShiftCentresSpectrum;
+    procedure TestFFTNKnownValues;
+    procedure TestFFTNMatchesFFT2AndFFT;
+    procedure TestFFTNRoundTrip;
+    procedure TestFFTNR2CKnownValues;
+    procedure TestFFTNR2CMatchesFFTN;
+    procedure TestFFTNR2CC2RRoundTrip;
+    procedure TestFFTNWrongSizeAsserts;
     procedure TestPowerSpectrumRealKnownValue;
     procedure TestPowerSpectrumRealHalfLength;
     procedure TestPowerSpectrumComplexFullLength;
@@ -3392,6 +3410,159 @@ begin
       else AssertEquals(0.0, S[i, j].re, 1e-3);
 end;
 
+{ ---- N-D transforms (FFTN, IFFTN, FFTN_R2C, FFTN_C2R) ---- }
+
+procedure TVMobjZTests.TestFFTNKnownValues;
+const
+  //numpy.fft.fftn of a 2 x 2 x 2 array, (re, im) pairs in row-major order
+  Ref: array[0..15] of Double = (16.0, 4.5, 2.0, -7.5, -12.0, 4.5, -2.0, 4.5, 4.0, -0.5, -6.0, 3.5, 4.0, -4.5, 2.0, 3.5);
+var A, F: TVMobjZ; i: Integer;
+begin
+  A := TVMobjZ.Create(1, 8, [Cplx(1,1), Cplx(2,0), Cplx(3,-1), Cplx(4,2), Cplx(0,0.5), Cplx(-1,3), Cplx(5,-2), Cplx(2,1)]);
+  F := FFTN(A, [2, 2, 2]);
+  AssertEquals(1, F.Rows);
+  AssertEquals(8, F.Cols);
+  for i := 0 to 7 do begin
+    AssertEquals(Ref[2*i], F[0, i].re, DblSolveTol);
+    AssertEquals(Ref[2*i + 1], F[0, i].im, DblSolveTol);
+  end;
+end;
+
+procedure TVMobjZTests.TestFFTNMatchesFFT2AndFFT;
+var A, F, G: TVMobjZ; i, j: Integer;
+begin
+  A := TVMobjZ.Create(3, 5);
+  FillTestMatrix(A);
+  F := FFTN(A, [3, 5]);
+  G := FFT2(A);
+  for i := 0 to 2 do
+    for j := 0 to 4 do begin
+      AssertEquals(G[i, j].re, F[i, j].re, DblSolveTol);
+      AssertEquals(G[i, j].im, F[i, j].im, DblSolveTol);
+    end;
+  A := TVMobjZ.Create(1, 6);
+  FillTestMatrix(A);
+  F := FFTN(A, [6]);
+  G := FFT(A);
+  for j := 0 to 5 do begin
+    AssertEquals(G[0, j].re, F[0, j].re, DblSolveTol);
+    AssertEquals(G[0, j].im, F[0, j].im, DblSolveTol);
+  end;
+  //a dimension of size 1 changes nothing
+  A := TVMobjZ.Create(3, 5);
+  FillTestMatrix(A);
+  F := FFTN(A, [3, 1, 5]);
+  G := FFT2(A);
+  for i := 0 to 2 do
+    for j := 0 to 4 do AssertEquals(G[i, j].re, F[i, j].re, DblSolveTol);
+end;
+
+procedure TVMobjZTests.TestFFTNRoundTrip;
+var A, A0, R: TVMobjZ; i, j: Integer;
+begin
+  //3 x 4 x 5 held as 12 x 5, and 2 x 3 x 2 x 4 held as 6 x 8
+  A := TVMobjZ.Create(12, 5);  FillTestMatrix(A);
+  A0 := TVMobjZ.Create(12, 5); FillTestMatrix(A0);
+  R := IFFTN(FFTN(A, [3, 4, 5]), [3, 4, 5]);
+  AssertEquals(12, R.Rows);
+  AssertEquals(5, R.Cols);
+  for i := 0 to 11 do
+    for j := 0 to 4 do begin
+      AssertEquals(A0[i, j].re, R[i, j].re, DblSolveTol);
+      AssertEquals(A0[i, j].im, R[i, j].im, DblSolveTol);
+      AssertEquals(A0[i, j].re, A[i, j].re, 0);   //the argument is as it was
+    end;
+  A := TVMobjZ.Create(6, 8);  FillTestMatrix(A);
+  R := IFFTN(FFTN(A, [2, 3, 2, 4]), [2, 3, 2, 4]);
+  for i := 0 to 5 do
+    for j := 0 to 7 do begin
+      AssertEquals(A[i, j].re, R[i, j].re, DblSolveTol);
+      AssertEquals(A[i, j].im, R[i, j].im, DblSolveTol);
+    end;
+end;
+
+procedure TVMobjZTests.TestFFTNR2CKnownValues;
+const
+  //numpy.fft.rfftn of a 2 x 2 x 3 array: 2 x 2 x 2
+  Ref: array[0..15] of Double = (21.0, 0.0, 9.0, 3.4641016151377544, 11.0, 0.0, -7.0, -2.220446049250313e-16, -3.0, 0.0, -3.0, -3.4641016151377544, -5.0, 0.0, -5.0, 3.4641016151377544);
+var A: TVMobj; H: TVMobjZ; i: Integer;
+begin
+  A := TVMobj.Create(4, 3, [1, 2, 3,  4, 0, -1,  5, 2, 3,  3, -2, 1]);
+  H := FFTN_R2C(A, [2, 2, 3]);
+  AssertEquals(4, H.Rows);
+  AssertEquals(2, H.Cols);
+  for i := 0 to 7 do begin
+    AssertEquals(Ref[2*i], H[i div 2, i mod 2].re, DblSolveTol);
+    AssertEquals(Ref[2*i + 1], H[i div 2, i mod 2].im, DblSolveTol);
+  end;
+end;
+
+procedure TVMobjZTests.TestFFTNR2CMatchesFFTN;
+var A: TVMobj; Z, H, F: TVMobjZ; i, j: Integer;
+begin
+  //3 x 4 x 5: the half-spectrum is the first 3 of the last dimension's 5
+  A := TVMobj.Create(12, 5);
+  FillTestMatrixReal(A);
+  Z := TVMobjZ.Create(12, 5);
+  for i := 0 to 11 do
+    for j := 0 to 4 do Z[i, j] := Cplx(A[i, j], 0);
+  F := FFTN(Z, [3, 4, 5]);
+  H := FFTN_R2C(A, [3, 4, 5]);
+  AssertEquals(12, H.Rows);
+  AssertEquals(3, H.Cols);
+  for i := 0 to 11 do
+    for j := 0 to 2 do begin
+      AssertEquals(F[i, j].re, H[i, j].re, DblSolveTol);
+      AssertEquals(F[i, j].im, H[i, j].im, DblSolveTol);
+    end;
+end;
+
+procedure TVMobjZTests.TestFFTNR2CC2RRoundTrip;
+  procedure Trip(Rows, Cols: Integer; const Dims: array of Integer);
+  var A, R: TVMobj; H, H0: TVMobjZ; i, j: Integer;
+  begin
+    A := TVMobj.Create(Rows, Cols);
+    FillTestMatrixReal(A);
+    H := FFTN_R2C(A, Dims);
+    H0 := FFTN_R2C(A, Dims);
+    R := FFTN_C2R(H, Dims);
+    AssertEquals(Rows, R.Rows);
+    AssertEquals(Cols, R.Cols);
+    for i := 0 to Rows-1 do
+      for j := 0 to Cols-1 do AssertEquals(A[i, j], R[i, j], DblSolveTol);
+    //the spectrum passed in must have survived (FFTW's c2r overwrites its input)
+    for i := 0 to H.Rows-1 do
+      for j := 0 to H.Cols-1 do begin
+        AssertEquals(H0[i, j].re, H[i, j].re, 0);
+        AssertEquals(H0[i, j].im, H[i, j].im, 0);
+      end;
+  end;
+begin
+  Trip(12, 5, [3, 4, 5]);      //odd last dimension
+  Trip(12, 6, [4, 3, 6]);      //even last dimension
+  Trip(12, 4, [2, 3, 2, 4]);   //four dimensions: (2*3*2) x 4
+  Trip(1, 7, [7]);             //one
+  Trip(4, 6, [4, 6]);          //two
+end;
+
+procedure TVMobjZTests.Raise_FFTNWrongSize;
+begin
+  //12 elements cannot be read as 2 x 3 x 4
+  FFTN(TVMobjZ.Create(3, 4), [2, 3, 4]);
+end;
+
+procedure TVMobjZTests.Raise_FFTNC2RWrongSize;
+begin
+  //the half-spectrum of 2 x 3 x 4 is 6 x 3, not 6 x 4
+  FFTN_C2R(TVMobjZ.Create(6, 4), [2, 3, 4]);
+end;
+
+procedure TVMobjZTests.TestFFTNWrongSizeAsserts;
+begin
+  AssertException(EAssertionFailed, @Raise_FFTNWrongSize);
+  AssertException(EAssertionFailed, @Raise_FFTNC2RWrongSize);
+end;
+
 procedure TVMobjZTests.TestPowerSpectrumRealKnownValue;
 const N = 4;
 var A, P: TVMobj;
@@ -4492,6 +4663,159 @@ begin
     for j := 0 to N-1 do
       if (i = N div 2) and (j = N div 2) then AssertEquals(N*N*1.0, S[i, j].re, 1e-3)
       else AssertEquals(0.0, S[i, j].re, 1e-3);
+end;
+
+{ ---- N-D transforms (FFTN, IFFTN, FFTN_R2C, FFTN_C2R) ---- }
+
+procedure TVMobjCTests.TestFFTNKnownValues;
+const
+  //numpy.fft.fftn of a 2 x 2 x 2 array, (re, im) pairs in row-major order
+  Ref: array[0..15] of Double = (16.0, 4.5, 2.0, -7.5, -12.0, 4.5, -2.0, 4.5, 4.0, -0.5, -6.0, 3.5, 4.0, -4.5, 2.0, 3.5);
+var A, F: TVMobjC; i: Integer;
+begin
+  A := TVMobjC.Create(1, 8, [Cplx8(1,1), Cplx8(2,0), Cplx8(3,-1), Cplx8(4,2), Cplx8(0,0.5), Cplx8(-1,3), Cplx8(5,-2), Cplx8(2,1)]);
+  F := FFTN(A, [2, 2, 2]);
+  AssertEquals(1, F.Rows);
+  AssertEquals(8, F.Cols);
+  for i := 0 to 7 do begin
+    AssertEquals(Ref[2*i], F[0, i].re, SngTol);
+    AssertEquals(Ref[2*i + 1], F[0, i].im, SngTol);
+  end;
+end;
+
+procedure TVMobjCTests.TestFFTNMatchesFFT2AndFFT;
+var A, F, G: TVMobjC; i, j: Integer;
+begin
+  A := TVMobjC.Create(3, 5);
+  FillTestMatrix(A);
+  F := FFTN(A, [3, 5]);
+  G := FFT2(A);
+  for i := 0 to 2 do
+    for j := 0 to 4 do begin
+      AssertEquals(G[i, j].re, F[i, j].re, SngTol);
+      AssertEquals(G[i, j].im, F[i, j].im, SngTol);
+    end;
+  A := TVMobjC.Create(1, 6);
+  FillTestMatrix(A);
+  F := FFTN(A, [6]);
+  G := FFT(A);
+  for j := 0 to 5 do begin
+    AssertEquals(G[0, j].re, F[0, j].re, SngTol);
+    AssertEquals(G[0, j].im, F[0, j].im, SngTol);
+  end;
+  //a dimension of size 1 changes nothing
+  A := TVMobjC.Create(3, 5);
+  FillTestMatrix(A);
+  F := FFTN(A, [3, 1, 5]);
+  G := FFT2(A);
+  for i := 0 to 2 do
+    for j := 0 to 4 do AssertEquals(G[i, j].re, F[i, j].re, SngTol);
+end;
+
+procedure TVMobjCTests.TestFFTNRoundTrip;
+var A, A0, R: TVMobjC; i, j: Integer;
+begin
+  //3 x 4 x 5 held as 12 x 5, and 2 x 3 x 2 x 4 held as 6 x 8
+  A := TVMobjC.Create(12, 5);  FillTestMatrix(A);
+  A0 := TVMobjC.Create(12, 5); FillTestMatrix(A0);
+  R := IFFTN(FFTN(A, [3, 4, 5]), [3, 4, 5]);
+  AssertEquals(12, R.Rows);
+  AssertEquals(5, R.Cols);
+  for i := 0 to 11 do
+    for j := 0 to 4 do begin
+      AssertEquals(A0[i, j].re, R[i, j].re, SngTol);
+      AssertEquals(A0[i, j].im, R[i, j].im, SngTol);
+      AssertEquals(A0[i, j].re, A[i, j].re, 0);   //the argument is as it was
+    end;
+  A := TVMobjC.Create(6, 8);  FillTestMatrix(A);
+  R := IFFTN(FFTN(A, [2, 3, 2, 4]), [2, 3, 2, 4]);
+  for i := 0 to 5 do
+    for j := 0 to 7 do begin
+      AssertEquals(A[i, j].re, R[i, j].re, SngTol);
+      AssertEquals(A[i, j].im, R[i, j].im, SngTol);
+    end;
+end;
+
+procedure TVMobjCTests.TestFFTNR2CKnownValues;
+const
+  //numpy.fft.rfftn of a 2 x 2 x 3 array: 2 x 2 x 2
+  Ref: array[0..15] of Double = (21.0, 0.0, 9.0, 3.4641016151377544, 11.0, 0.0, -7.0, -2.220446049250313e-16, -3.0, 0.0, -3.0, -3.4641016151377544, -5.0, 0.0, -5.0, 3.4641016151377544);
+var A: TVMobjS; H: TVMobjC; i: Integer;
+begin
+  A := TVMobjS.Create(4, 3, [1, 2, 3,  4, 0, -1,  5, 2, 3,  3, -2, 1]);
+  H := FFTN_R2C(A, [2, 2, 3]);
+  AssertEquals(4, H.Rows);
+  AssertEquals(2, H.Cols);
+  for i := 0 to 7 do begin
+    AssertEquals(Ref[2*i], H[i div 2, i mod 2].re, SngTol);
+    AssertEquals(Ref[2*i + 1], H[i div 2, i mod 2].im, SngTol);
+  end;
+end;
+
+procedure TVMobjCTests.TestFFTNR2CMatchesFFTN;
+var A: TVMobjS; Z, H, F: TVMobjC; i, j: Integer;
+begin
+  //3 x 4 x 5: the half-spectrum is the first 3 of the last dimension's 5
+  A := TVMobjS.Create(12, 5);
+  FillTestMatrixReal(A);
+  Z := TVMobjC.Create(12, 5);
+  for i := 0 to 11 do
+    for j := 0 to 4 do Z[i, j] := Cplx8(A[i, j], 0);
+  F := FFTN(Z, [3, 4, 5]);
+  H := FFTN_R2C(A, [3, 4, 5]);
+  AssertEquals(12, H.Rows);
+  AssertEquals(3, H.Cols);
+  for i := 0 to 11 do
+    for j := 0 to 2 do begin
+      AssertEquals(F[i, j].re, H[i, j].re, SngTol);
+      AssertEquals(F[i, j].im, H[i, j].im, SngTol);
+    end;
+end;
+
+procedure TVMobjCTests.TestFFTNR2CC2RRoundTrip;
+  procedure Trip(Rows, Cols: Integer; const Dims: array of Integer);
+  var A, R: TVMobjS; H, H0: TVMobjC; i, j: Integer;
+  begin
+    A := TVMobjS.Create(Rows, Cols);
+    FillTestMatrixReal(A);
+    H := FFTN_R2C(A, Dims);
+    H0 := FFTN_R2C(A, Dims);
+    R := FFTN_C2R(H, Dims);
+    AssertEquals(Rows, R.Rows);
+    AssertEquals(Cols, R.Cols);
+    for i := 0 to Rows-1 do
+      for j := 0 to Cols-1 do AssertEquals(A[i, j], R[i, j], SngTol);
+    //the spectrum passed in must have survived (FFTW's c2r overwrites its input)
+    for i := 0 to H.Rows-1 do
+      for j := 0 to H.Cols-1 do begin
+        AssertEquals(H0[i, j].re, H[i, j].re, 0);
+        AssertEquals(H0[i, j].im, H[i, j].im, 0);
+      end;
+  end;
+begin
+  Trip(12, 5, [3, 4, 5]);      //odd last dimension
+  Trip(12, 6, [4, 3, 6]);      //even last dimension
+  Trip(12, 4, [2, 3, 2, 4]);   //four dimensions: (2*3*2) x 4
+  Trip(1, 7, [7]);             //one
+  Trip(4, 6, [4, 6]);          //two
+end;
+
+procedure TVMobjCTests.Raise_FFTNWrongSize;
+begin
+  //12 elements cannot be read as 2 x 3 x 4
+  FFTN(TVMobjC.Create(3, 4), [2, 3, 4]);
+end;
+
+procedure TVMobjCTests.Raise_FFTNC2RWrongSize;
+begin
+  //the half-spectrum of 2 x 3 x 4 is 6 x 3, not 6 x 4
+  FFTN_C2R(TVMobjC.Create(6, 4), [2, 3, 4]);
+end;
+
+procedure TVMobjCTests.TestFFTNWrongSizeAsserts;
+begin
+  AssertException(EAssertionFailed, @Raise_FFTNWrongSize);
+  AssertException(EAssertionFailed, @Raise_FFTNC2RWrongSize);
 end;
 
 procedure TVMobjCTests.TestPowerSpectrumRealKnownValue;

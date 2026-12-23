@@ -258,6 +258,23 @@ function FFT2_C2R(const A: TVMobjC; Cols: Integer): TVMobjS; overload;     //hal
 function FFTShift(const A: TVMobjC): TVMobjC; overload;
 function IFFTShift(const A: TVMobjC): TVMobjC; overload;
 
+{ Transforms over any number of dimensions (single precision: see newVMComplex.pas). newVM's types are
+  matrices, so an N-D array is held in one, row-major with the LAST index
+  varying fastest - Dims says how its elements are to be read. Dims =
+  [D0, D1, D2] makes element (i, j, k) the one at flat position
+  (i*D1 + j)*D2 + k, which is [i*D1 + j, k] of a (D0*D1) x D2 matrix.
+  FFTN and IFFTN take a matrix of any shape holding D0*D1*...*Dn elements
+  and return one of the same shape. FFTN_R2C returns the half-spectrum,
+  halved along the LAST dimension: (D0*...*Dn-1) x (Dn div 2 + 1).
+  FFTN_C2R takes that and returns the real (D0*...*Dn-1) x Dn matrix.
+  Zero frequency is at index 0 of every dimension; input is never mutated;
+  IFFTN and FFTN_C2R divide by the number of elements. With one size in
+  Dims these are FFT..FFT_C2R; with two, FFT2..FFT2_C2R. }
+function FFTN(const A: TVMobjC; const Dims: array of Integer): TVMobjC; overload;
+function IFFTN(const A: TVMobjC; const Dims: array of Integer): TVMobjC; overload;
+function FFTN_R2C(const A: TVMobjS; const Dims: array of Integer): TVMobjC; overload;
+function FFTN_C2R(const A: TVMobjC; const Dims: array of Integer): TVMobjS; overload;
+
 { PowerSpectrum(A): one-call Hamming-windowed LINEAR power spectrum - see
   the matching PowerSpectrum comment in newVMComplex.pas for the full
   rationale (built for repeated use on fixed-size ADC-derived buffers),
@@ -2619,6 +2636,197 @@ end;
 function IFFTShift(const A: TVMobjC): TVMobjC;
 begin
   result := RotateByC(A, (A.Rows + 1) div 2, (A.Cols + 1) div 2);
+end;
+
+// Number of elements Dims describes, and the number in all but the last
+// dimension (the row count of an N-D array held as a matrix).
+procedure NDCountsS(const Dims: array of Integer; out Total, Lead: Int64; const s: String);
+var
+  d : Integer;
+begin
+  assert(Length(Dims) > 0, s+'Dims must not be empty');
+  Total := 1;
+  for d := 0 to High(Dims) do begin
+    assert(Dims[d] > 0, s+'every size in Dims must be positive');
+    Total := Total * Dims[d];
+  end;
+  Lead := Total div Dims[High(Dims)];
+  assert(Lead < MaxDimC, s+'the dimensions before the last hold too many elements for one matrix');
+end;
+
+{$IFNDEF HAVE_FFTW}
+// The N-D transform is the 1D one along each dimension in turn, so the
+// fallback is PPDirectDFT down every line of every dimension, in place.
+procedure PPDirectDFTNS(const Dims: array of Integer; Data: PComplex8; Forward: Boolean);
+var
+  d, n, k : Integer;
+  total, stride, blk, inner, base : Int64;
+  lin, lout : array of TComplex8;
+begin
+  total := 1;
+  for d := 0 to High(Dims) do total := total * Dims[d];
+  stride := total;
+  for d := 0 to High(Dims) do begin
+    n := Dims[d];
+    stride := stride div n;          //elements between neighbours along dimension d
+    if n = 1 then Continue;
+    SetLength(lin, n);
+    SetLength(lout, n);
+    blk := 0;
+    while blk < total do begin
+      for inner := 0 to stride-1 do begin
+        base := blk + inner;
+        for k := 0 to n-1 do lin[k] := Data[base + k*stride];
+        PPDirectDFTS(n, @lin[0], @lout[0], Forward);
+        for k := 0 to n-1 do Data[base + k*stride] := lout[k];
+      end;
+      blk := blk + stride*n;
+    end;
+  end;
+end;
+{$ENDIF}
+
+function FFTN(const A: TVMobjC; const Dims: array of Integer): TVMobjC;
+const
+  s : String = 'Routine FFTN : ';
+var
+  total, lead : Int64;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+{$ENDIF}
+begin
+  NDCountsS(Dims, total, lead, s);
+  assert(Int64(A.Rows)*A.Cols = total, s+'A must hold as many elements as Dims describes');
+  result := TVMobjC.Create(A.Rows, A.Cols);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftwf_plan_dft), s+'FFTW3 (single) library not loaded');
+  plan := CachedPlanNDF(ftDFTForward, Dims, PComplex8(@A.FData[0]), PComplex8(@result.FData[0]));
+  fftwf_execute_dft(plan, PComplex8(@A.FData[0]), PComplex8(@result.FData[0]));
+{$ELSE}
+  Move(A.FData[0], result.FData[0], total*SizeOf(TComplex8));
+  PPDirectDFTNS(Dims, PComplex8(@result.FData[0]), True);
+{$ENDIF}
+end;
+
+function IFFTN(const A: TVMobjC; const Dims: array of Integer): TVMobjC;
+const
+  s : String = 'Routine IFFTN : ';
+var
+  total, lead, i : Int64;
+  Nd : Double;
+  sc : Single;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+{$ENDIF}
+begin
+  NDCountsS(Dims, total, lead, s);
+  assert(Int64(A.Rows)*A.Cols = total, s+'A must hold as many elements as Dims describes');
+  result := TVMobjC.Create(A.Rows, A.Cols);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftwf_plan_dft), s+'FFTW3 (single) library not loaded');
+  plan := CachedPlanNDF(ftDFTBackward, Dims, PComplex8(@A.FData[0]), PComplex8(@result.FData[0]));
+  fftwf_execute_dft(plan, PComplex8(@A.FData[0]), PComplex8(@result.FData[0]));
+{$ELSE}
+  Move(A.FData[0], result.FData[0], total*SizeOf(TComplex8));
+  PPDirectDFTNS(Dims, PComplex8(@result.FData[0]), False);
+{$ENDIF}
+  Nd := total;
+  sc := 1.0/Nd;
+  for i := 0 to total-1 do begin
+    result.FData[i].re := result.FData[i].re * sc;
+    result.FData[i].im := result.FData[i].im * sc;
+  end;
+end;
+
+function FFTN_R2C(const A: TVMobjS; const Dims: array of Integer): TVMobjC;
+const
+  s : String = 'Routine FFTN_R2C : ';
+var
+  total, lead : Int64;
+  last, nc : Integer;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+{$ELSE}
+  l : Int64;
+  j : Integer;
+  full : array of TComplex8;
+{$ENDIF}
+begin
+  NDCountsS(Dims, total, lead, s);
+  assert(Int64(A.Rows)*A.Cols = total, s+'A must hold as many elements as Dims describes');
+  last := Dims[High(Dims)];
+  nc := last div 2 + 1;
+  result := TVMobjC.Create(lead, nc);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftwf_plan_dft_r2c), s+'FFTW3 (single) library not loaded');
+  plan := CachedPlanNDF(ftR2C, Dims, A.DataPtr, PComplex8(@result.FData[0]));
+  fftwf_execute_dft_r2c(plan, A.DataPtr, PComplex8(@result.FData[0]));
+{$ELSE}
+  //the whole complex transform, of which the first nc along the last dimension are kept
+  SetLength(full, total);
+  for l := 0 to total-1 do full[l] := Cplx8(A.DataPtr[l], 0);
+  PPDirectDFTNS(Dims, @full[0], True);
+  for l := 0 to lead-1 do
+    for j := 0 to nc-1 do result.FData[l*nc + j] := full[l*last + j];
+{$ENDIF}
+end;
+
+function FFTN_C2R(const A: TVMobjC; const Dims: array of Integer): TVMobjS;
+const
+  s : String = 'Routine FFTN_C2R : ';
+var
+  total, lead, i : Int64;
+  last, nc : Integer;
+  Nd : Double;
+  sc : Single;
+{$IFDEF HAVE_FFTW}
+  plan : fftw_plan;
+  work : array of TComplex8;
+{$ELSE}
+  l, rem, ml, mult : Int64;
+  j, d, id : Integer;
+  full : array of TComplex8;
+{$ENDIF}
+begin
+  NDCountsS(Dims, total, lead, s);
+  last := Dims[High(Dims)];
+  nc := last div 2 + 1;
+  assert(Int64(A.Rows)*A.Cols = lead*nc, s+'A must hold the half-spectrum Dims describes: all but the last dimension, times (last div 2 + 1)');
+  result := TVMobjS.Create(lead, last);
+{$IFDEF HAVE_FFTW}
+  assert(Assigned(fftwf_plan_dft_c2r), s+'FFTW3 (single) library not loaded');
+  //FFTW overwrites the input of a c2r planned this way (see fftw3.pas,
+  //CachedPlanNDF), so it is given a copy and A is left alone
+  SetLength(work, lead*nc);
+  Move(A.FData[0], work[0], lead*nc*SizeOf(TComplex8));
+  plan := CachedPlanNDF(ftC2R, Dims, PComplex8(@work[0]), result.DataPtr);
+  fftwf_execute_dft_c2r(plan, PComplex8(@work[0]), result.DataPtr);
+  Nd := total;
+  sc := 1.0/Nd;
+  for i := 0 to total-1 do result.DataPtr[i] := result.DataPtr[i] * sc;
+{$ELSE}
+  //Rebuild the whole spectrum from the stored half: the element at index
+  //(i0, .., j) with j >= nc is the conjugate of the one at
+  //(-i0 mod D0, .., last - j) - what makes the signal real. Then invert.
+  SetLength(full, total);
+  for l := 0 to lead-1 do begin
+    for j := 0 to nc-1 do full[l*last + j] := A.FData[l*nc + j];
+    //ml: the leading index with every component negated modulo its size
+    ml := 0; mult := 1; rem := l;
+    for d := High(Dims)-1 downto 0 do begin
+      id := rem mod Dims[d];
+      rem := rem div Dims[d];
+      ml := ml + ((Dims[d] - id) mod Dims[d]) * mult;
+      mult := mult * Dims[d];
+    end;
+    for j := nc to last-1 do
+      full[l*last + j] := Cplx8(A.FData[ml*nc + last - j].re, -A.FData[ml*nc + last - j].im);
+  end;
+  PPDirectDFTNS(Dims, @full[0], False);
+  Nd := total;
+  sc := 1.0/Nd;
+  for i := 0 to total-1 do result.DataPtr[i] := full[i].re * sc;
+{$ENDIF}
 end;
 
 // Single-precision analogue of newVMComplex.pas's PowerSpectrum(A:
