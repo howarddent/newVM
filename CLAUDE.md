@@ -17,7 +17,8 @@ maths: inverse trig, hyperbolics, erf, gamma, rounding, ...) and
 `newVMlapack.pas` (SVD, Cholesky, QR, least squares, symmetric and general
 eigenproblems, Schur, band/tridiagonal/triangular solves) over all four
 types, `newVMvsl.pas` (random-number streams, summary statistics,
-convolution and correlation), and five
+convolution and correlation), `newVMpoisson.pas` (Poisson/Helmholtz
+solvers on 2-D and 3-D rectangular grids), and five
 further non-duplicated companion units: `newVMI.pas`, providing an integer
 array/matrix type for index operations (pivot vectors, index lists) on the
 other four; `newPolymath.pas`, a polynomial type with a least-squares
@@ -34,8 +35,8 @@ place of OpenBLAS where those are what a machine actually has — see the
 
 There is no README and no CI, but there is a real automated test suite:
 `newVMTests.pas` (FPCUnit `TTestCase`s, one per `TVMobj*` type), with
-`newVMvmlTests.pas`, `newVMlapackTests.pas` and `newVMvslTests.pas` for
-those three units, plus
+`newVMvmlTests.pas`, `newVMlapackTests.pas`, `newVMvslTests.pas` and
+`newVMpoissonTests.pas` for those four units, plus
 `newVMtest.lpr`, which now builds as a plain-text FPCUnit console runner
 rather than an eyeballed demo — see the `newVMTests.pas and newVMtest.lpr`
 section below.
@@ -1747,6 +1748,144 @@ Things worth knowing:
   and leapfrog, saving a stream, the remaining distributions (von Mises
   etc.), partial/streaming summary statistics, missing-value imputation,
   pooled and group covariance, sorting, and N-D correlation.
+
+### `newVMpoisson.pas` (Poisson / Helmholtz solvers on a rectangular grid)
+
+Wraps MKL's Poisson library (Cartesian solvers). A program adds
+`newVMpoisson` to its `uses`. Double (`TVMobj`) and single (`TVMobjS`).
+
+```pascal
+function Helmholtz2D(const F: TVMobj; X0, X1, Y0, Y1, Q: Double; const BC: string;
+  const BdX0, BdX1, BdY0, BdY1: TVMobj; out U: TVMobj): Integer;
+function Helmholtz2D(const F: TVMobj; X0, X1, Y0, Y1, Q: Double; const BC: string;
+  out U: TVMobj): Integer;                       // zero boundary data
+function Helmholtz3D(const F: TVMobj; Planes: Integer; X0, X1, Y0, Y1, Z0, Z1, Q: Double;
+  const BC: string; const BdX0, BdX1, BdY0, BdY1, BdZ0, BdZ1: TVMobj; out U: TVMobj): Integer;
+function Helmholtz3D(... no boundary matrices ...): Integer;
+var PoissonUseLibraries: Boolean = True;         // False: plain-Pascal body in an MKL build
+function PoissonMKLInUse: Boolean;
+```
+
+- **Equation**: `-Laplacian(u) + Q u = f`. `Q = 0` is Poisson (and
+  `F` all zero is Laplace).
+- **Grid**: values at the grid points, ends included. 2-D: `F` and `U`
+  are (ny+1) x (nx+1), **rows are y, columns are x**. 3-D: ((nz+1)(ny+1))
+  x (nx+1) with `Planes = nz+1` - the same "matrix read through its
+  dimensions" layout as `FFTN`, x fastest. At least 2 intervals each way.
+- **`BC`**: one letter per face in the order X0, X1, Y0, Y1 (, Z0, Z1):
+  `D` value given, `N` normal derivative given, `P` periodic (both
+  letters of that direction). Boundary matrices: X faces are 1 x (ny+1)
+  in 2-D and (nz+1) x (ny+1) in 3-D; Y faces 1 x (nx+1) / (nz+1) x (nx+1);
+  Z faces (ny+1) x (nx+1). A periodic face's matrix is not read (pass
+  anything, e.g. an empty `TVMobj`).
+- **Neumann data is the OUTWARD normal derivative**: `-du/dx` at X0,
+  `+du/dx` at X1. That is MKL's convention; the other sign gives a wrong
+  answer with no error.
+- **Periodic**: the last point of a periodic direction is the first one
+  again. Whatever `F` holds there is ignored, and `U` repeats the start.
+- **Returns** 0 solved; 1 the problem has no unique solution (`Q = 0`
+  and no Dirichlet face) - `F` is made consistent by subtracting a
+  constant and the solution whose values sum to zero is returned; 2
+  `Q < 0` - solved, but the operator may be singular or indefinite.
+  Bad sizes or `BC` strings assert.
+- **Accuracy**: the standard 5-point (7-point) scheme, second order.
+  Neumann faces use a ghost point, so a quadratic `u` is reproduced to
+  rounding under any mix of conditions.
+- **Gate**: `USE_MKL_POISSON` = `HAVE_MKL` and not `PUREPASCAL`. 14
+  bindings (`d_/s_init_helmholtz_2d/3d`, `_commit_`, the solve,
+  `free_helmholtz_2d/3d`); MKL exports them in lower case.
+- **Fallback** (`PascalSolve`, always compiled): per direction, the
+  eigenvectors of the 1-D second-difference matrix (`EigSym` from
+  `newVMlapack`), then transform, divide by the summed eigenvalues + Q,
+  transform back. Same scheme, so it agrees with MKL to rounding. It is
+  O(n^3) per direction where MKL is n log n: measured on the P620,
+  1024 x 1024 takes 15 ms with MKL and 14 s without; 128^3 takes 23 ms
+  and 4.5 s.
+- **MKL is not used as it comes.** Found by experiment 2026-12-23
+  (`mkl_rt` from `/opt/intel/oneapi/mkl/latest`), by comparing against the fallback on random
+  data - a smooth test problem hides all three:
+  - Given Neumann data, MKL halves it at a node where two Neumann faces
+    meet (2-D), and in 3-D puts part of the X- and Y-face data of plane
+    k on plane 0. So the data is folded into the right-hand side here
+    (`2 g / h` at the face nodes) and MKL is always given zero Neumann
+    data.
+  - MKL reads both ends of a periodic direction in `F` and in Dirichlet
+    data and goes wrong when they differ. `Solve` copies the start over
+    the end first (on its own copies; the caller's matrices are untouched).
+  - With an **odd number of intervals in a periodic direction that is
+    not the last one** (x in 2-D; x or y in 3-D) MKL returns a wrong
+    answer with status 0. Those problems, and any MKL refuses (it wants
+    4 or more intervals in a periodic direction), go to the fallback.
+    `MKLCanDoIt` holds the rule.
+  - MKL's own warnings are silenced (`ipar[1] = ipar[2] = 0`) and FP
+    exceptions are masked round its calls.
+- **Test-writing trap** met here: in FPC `1.0/n` with integer `n` is a
+  single-precision division, because 1.0 is exact as a Single. The test
+  unit sets `{$MINFPCONSTPREC 64}`; so does the solver unit.
+- **Tests**: `newVMpoissonTests.pas`, `TVMpoissonTests`, 15 tests.
+  Quadratic solutions reproduced exactly under 9 mixes of D/N in 2-D and
+  6 in 3-D; 4-fold error drop on halving the grid; periodic (even and odd
+  sizes); singular problems; and both bodies against each other on random
+  data for all 25 2-D combinations x 4 sizes and 12 3-D combinations x 3
+  sizes. Each exactness test runs with `PoissonUseLibraries` both ways.
+- **Verified 2026-12-23 on the P620**: the full suite 624/624 through
+  `lazbuild` and again with `fpc -dPUREPASCAL -dNEWVM_NO_LAPACKE`; the
+  Windows-style loading branch forced on Linux (scratch copy, all 14
+  symbols resolved, 15/15).
+  **Not run on Windows, macOS or the Pi.**
+- **Demo**: `demos/MKL/Poisson/` (`Poisson.lpi`). The problem of
+  `demos/Chebyshev/2DChebBVP_FPC` (`u_xx+u_yy = 10 sin(8x(y-1))`, u = 0
+  on the edge of [-1,1]^2) solved by `Helmholtz2D` on n = 16..2048 and
+  compared with Chebyshev collocation (N = 24, 48, and 64 as reference),
+  in a table and as a surface (either solution, or their difference).
+  `upoissonmodel.pas` holds the numerics; `uCheb.pas` is shared from
+  `demos/Chebyshev/NormalIntegration`. Measured 2026-12-23 on the P620:
+  the difference falls 4.00-fold per doubling down to 8e-7 at n = 2048
+  (51 ms); n of about 590 matches N = 24 (1e-5). Chebyshev is **not**
+  exponentially convergent on this problem (the source is non-zero at two
+  corners where u = 0: N = 24, 32, 48 differ from 64 by 1e-5, 5e-7,
+  5e-8), which is what limits the comparison. `.gitignore` has a
+  `demos/MKL/` block like `demos/Chebyshev/`'s. The demo keeps rows = y,
+  columns = x; the Chebyshev demo has x in the rows.
+- Not included: the spherical solvers (`d_sph_p`, `d_sph_np`),
+  non-uniform meshes, variable coefficients. Boundary conditions are per
+  face, not per point.
+
+### `demos/Chebyshev/3DChebBVP_FPC` and uCheb's 3D routines
+
+The 2D Chebyshev Poisson demo taken to three dimensions (2026-12-23):
+`u_xx+u_yy+u_zz = f` in [-1,1]^3, u = 0 on the faces.
+
+- **Layout of a 3D grid function**: one matrix, (nx*ny) x nz, value at
+  (x_i, y_j, z_k) in element `[i*ny + j, k]` - row-major, z fastest, the
+  same as `FFTN` with `Dims = [nx, ny, nz]`.
+- **Added to `demos/Chebyshev/NormalIntegration/uCheb.pas`** (the shared
+  unit; nothing existing changed): `BaryMatrix(Nodes, Pts)` (the 1D
+  interpolation matrix, unit rows where a point is a node),
+  `Tensor3Apply(A, B, C, F)` ((A (x) B (x) C) F without forming the
+  Kronecker product), `BaryLag3D(F, XN, YN, ZN, XF, YF, ZF)` (= the
+  three `BaryMatrix`es through `Tensor3Apply`; a plane is a grid with
+  one point on one axis) and `ChebGrid3D` (coordinate arrays).
+- **`ucheb3dmodel.pas`**: `ChebSolve3DDirect` is the 2D demo's way,
+  `Kron(D,I2) + Kron(Kron(I,D),I) + Kron(I2,D)` and `LinearSolve` -
+  dense (N-1)^3 square, so N <= 16 only (N = 16: 87 MB, 0.5 s; N = 24
+  would be 1.1 GB). `ChebSolve3D` diagonalises the 1D operator instead
+  (`D = V diag(lam) V^-1`; transform by `V^-1` on each axis, divide by
+  `lam_i+lam_j+lam_k`, transform back): O(N^4), 13 ms at N = 48. D is
+  not symmetric and newVM has no real non-symmetric eigen-solver, so it
+  goes through the complex `Eig` and the (zero) imaginary parts are
+  dropped; `EigImag` records their size.
+- **Problems**: a known solution `sin(pi x) sin(2 pi y) sin(3 pi z)`
+  (different wavenumber per axis, so an axis mix-up shows), and two
+  opposite Gaussian charges in an earthed box.
+- **Display**: planes x, y or z = constant through the solution (combo +
+  slider), each evaluated by `BaryLag3D` at 65 x 65 points and drawn
+  with `TVMPlot3D`, the Z range fixed to the whole solution's.
+- **Measured on the P620**: direct and fast solvers agree to 2e-14
+  (N = 8, 12, 16); known-solution error 9e-4, 8e-9, 2e-14 at N = 16, 24,
+  32 (spectral); charges differ from N = 64 by 1e-5 at N = 24 and 3e-8
+  at N = 32. Console checks only, plus two screenshots of the form - there
+  is no FPCUnit test for these routines.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 
