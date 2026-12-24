@@ -604,6 +604,22 @@ convention):
   2 x 2. Plans are `fftw_plan_r2r_2d` through `CachedPlan2DD/F` (which
   took a `Kind` parameter for this); the fallback is `PPr2rTransform`
   along rows then columns. Values agree with SciPy's `dctn`/`dstn`.
+- **`DCT1_3D(A, Nx, Ny, Nz)`** (added 2026-12-24), `newVM.pas`/
+  `newVMSingle.pas`: the type-I DCT along all three axes of an
+  Nx x Ny x Nz grid held row-major with z fastest (any shape with that
+  many elements, usually (Nx*Ny) x Nz - `FFTN`'s layout); the result has
+  A's shape. **Unnormalized**: twice returns `x * 8*(Nx-1)*(Ny-1)*(Nz-1)`.
+  Asserts on a size below 2 or a wrong element count. One FFTW plan,
+  `fftw_plan_r2r` (newly bound in `fftw3.pas`) through
+  `CachedPlanNDD/F`, which now take a `Kind` and accept `ftR2R` (the
+  same kind along every dimension); the fallback is `PPr2rTransform`
+  along z, y, x and gives the same values. Only the type-I 3-D transform
+  is exposed - it is the one that goes between values at Chebyshev
+  points and Chebyshev coefficients (see `demos/Chebyshev/3DChebBVP_FPC`);
+  the other seven kinds would be one-line wrappers on the same plan
+  call. Tests: 2 in each of `TVMobjTests`/`TVMobjSTests` (equals the 1D
+  `DCT1` axis by axis, round trip, argument untouched, any shape; wrong
+  size asserts); full suite 651/651.
 - **`FFTShift` / `IFFTShift`** (added 2026-12-22), all four types, each in
   its own type's unit: rotate rows and columns so the zero-frequency
   element moves from `[0, 0]` to `[Rows div 2, Cols div 2]`, and back.
@@ -1888,6 +1904,27 @@ The 2D Chebyshev Poisson demo taken to three dimensions (2026-12-23):
   32 (spectral); charges differ from N = 64 by 1e-5 at N = 24 and 3e-8
   at N = 32. Console checks only, plus two screenshots of the form - there
   is no FPCUnit test for these routines.
+- **Matrix-free solver, `ChebSolve3DDCT`** (added 2026-12-24). A DCT
+  does not solve this problem directly: the second derivative is not
+  diagonal in Chebyshev coefficients, so there is no transform - divide -
+  transform back as with an FFT on a uniform grid. What `DCT1_3D` does
+  give is the operator for O(N^3 log N): `ChebLaplacianDCT` goes to
+  coefficients (DCT / (N c_k)), applies the derivative recurrence twice
+  along each axis, and comes back - the same collocation Laplacian as
+  the `D2` matrices, no matrix stored. The solve is then GMRES (a small
+  one in the unit, right-preconditioned, no restart) with the 7-point
+  finite-difference Laplacian on the same Chebyshev grid as
+  preconditioner; scaled by the cell volumes that is symmetric positive
+  definite, and `TPardisoFactor` (MType 2) factorises it once. So the
+  demo now needs `newVMsparse`. Measured (P620, Tol 1e-10): 5 to 15
+  iterations at every N from 8 to 96, not growing with N; agrees with the
+  eigenvector solver to 1e-10 or better. **It is much slower than the
+  eigenvector solver at these sizes** - N = 48: 327 ms to factorise and
+  160 ms to iterate against 3 + 10 ms; N = 64: 0.99 s + 0.50 s against
+  5 + 24 ms; N = 96: 10.5 s + 2.2 s (7 GB, nearly all PARDISO's) against
+  15 + 89 ms. Its place is problems the eigenvector trick cannot do
+  (variable coefficients, non-separable operators), where applying L
+  stays cheap. The demo's memo reports it beside the other two.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 

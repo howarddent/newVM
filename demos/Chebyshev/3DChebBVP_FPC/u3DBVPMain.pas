@@ -22,7 +22,7 @@ unit u3DBVPMain;
      by Chebyshev collocation on an (N+1)^3 grid, and draws planes through
      the solution with TVMPlot3D.
 
-     The numerics are in ucheb3dmodel.pas (the grid, the operator, the two
+     The numerics are in ucheb3dmodel.pas (the grid, the operator, the three
      solvers and the two problems - see its header) and the 3D
      interpolation, BaryLag3D, is in uCheb.pas beside BaryLag1D/2D.
 
@@ -37,7 +37,10 @@ unit u3DBVPMain;
      The memo reports, for the chosen N: the grid; the fast solver's times
      and the residual of its solution in the collocation equations; the
      direct Kron + LinearSolve solve of the 2D demo where its matrix is
-     small enough (N <= 16), with the difference between the two; and the
+     small enough (N <= 16), with the difference between the two; the
+     matrix-free solve (the Laplacian applied through DCT1_3D, GMRES with
+     a finite-difference preconditioner), its iteration count and its
+     difference from the fast one; and the
      accuracy - against the exact solution for the test problem (at the
      grid points, and through BaryLag3D at 33^3 points off them), against
      N = 64 for the charges. Below that, the same accuracy figure for a
@@ -173,9 +176,10 @@ procedure TfmMain.SolveAndReport;
 var
   P: TProblem;
   N, n1, i: Integer;
-  setupUs, solveUs, asmUs, dirUs: Int64;
-  Ud, Xd, Uref, Xref, Ut, Xt, RefGrid, Check: TVMobj;
-  lo, hi, e: Double;
+  setupUs, solveUs, asmUs, dirUs, dctSetUs, dctUs: Int64;
+  Ud, Xd, Uc, Xc, Uref, Xref, Ut, Xt, RefGrid, Check: TVMobj;
+  lo, hi, e, relRes: Double;
+  its: Integer;
 begin
   P := Problem;
   N := Order;
@@ -222,6 +226,15 @@ begin
       Memo1.Lines.Add(Format('  not run: the matrix would be %d', [n1*n1*n1]));
       Memo1.Lines.Add(Format('  square, %.1f GB', [8.0*n1*n1*n1*n1*n1*n1/1073741824]));
     end;
+    Memo1.Lines.Add('');
+    Memo1.Lines.Add('MATRIX-FREE (3-D DCT-I applies the');
+    Memo1.Lines.Add('Laplacian; GMRES, finite-difference');
+    Memo1.Lines.Add('preconditioner factorised by PARDISO)');
+    ChebSolve3DDCT(P, N, Uc, Xc, dctSetUs, dctUs, its, relRes);
+    Memo1.Lines.Add('  factorise  ' + Ms(dctSetUs));
+    Memo1.Lines.Add(Format('  solve      %s, %d iterations', [Ms(dctUs), its]));
+    Memo1.Lines.Add(Format('  residual   %.1e', [Residual3D(P, Uc, Xc)]));
+    Memo1.Lines.Add(Format('  differs from the fast one by %.1e', [MaxDiff(FU, Uc)]));
     Memo1.Lines.Add('');
     Memo1.Lines.Add('ACCURACY');
     if P = prKnown then begin
