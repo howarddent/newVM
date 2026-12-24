@@ -4,7 +4,7 @@ unit CXS.FEMLAP.ThermalEngine;
 
 interface
 
-uses newVM, newVMsparse, SysUtils,
+uses newVM, newVMsparse, newVMsparseSolvers, SysUtils,
   CXS.FEMLAP.EngineData,
   CXS.FEMLAP.Exceptions,
   CXS.FEMLAP.Node,
@@ -1018,7 +1018,7 @@ begin
       end;
     soGMRES:
       begin
-        FT := FGMRESSolve(A, b);
+        FT := SparseIterativeSolve(A, b);
       end;
     soPardiso:
       begin

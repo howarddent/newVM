@@ -2270,6 +2270,7 @@ that file, which cannot be compiled on the Linux box.
 |---|---|---|
 | `CGSolve` | RCI `dcg` | A x = b, A symmetric positive definite |
 | `GMRESSolve` | `dfgmres`, `dcsrilu0`, `dcsrilut` | A x = b, A square, with a choice of preconditioner |
+| `SparseIterativeSolve` | the two above | CG if A is symmetric, GMRES if not or if CG fails |
 | `SparseQRSolve` | `mkl_sparse_qr_reorder` / `_d_qr_factorize` / `_d_qr_solve` | least squares, rows >= columns |
 | `SparseEigSym`, `SparseEigSymGen` | `mkl_sparse_d_ev`, `mkl_sparse_d_gv` | K largest or smallest eigenpairs of symmetric A, or of A x = l M x |
 | `SparseEigInterval`, `SparseEigIntervalGen` | FEAST `dfeast_scsrev`, `dfeast_scsrgv` | every eigenpair in [EMin, EMax] |
@@ -2357,8 +2358,54 @@ largest 6.1 s at Tol 1e-10; FEAST 26 eigenvalues in 4.1 s. The
 eigensolvers are slow on this matrix because its ends of the spectrum
 are tightly clustered.
 
-**Tests**: `TVMSparseSolverTests` in `newVMsparseSolverTests.pas` (21;
-10 without MKL's sparse solvers), added to `newVMtest.lpr` under the
+**`SparseIterativeSolve(A, B, [out Method,] Tol = 1e-10, MaxIter = 5000)`**
+(added 2026-12-24, exists on every back end) picks the method for a
+caller that does not know its matrix: conjugate gradients with ILU0 when
+A is symmetric to within 1e-6, FGMRES with ILU0 when it is not or when CG
+does not converge or breaks down (`GMRESSolve` with MKL, `newVMsparse`'s
+`FGMRESSolve` otherwise). FEM4's `TStructuralEngine` and
+`TThermalEngine` call it for `soGMRES` in place of `FGMRESSolve(A, b)`.
+The symmetry test is loose because FEM4's penalty-method stiffness
+matrices are symmetric only to about 1e-7 (they fail the test at 1e-8),
+and CG still solves them to 1e-12.
+
+What was measured to get there, on the three headless arch examples
+(`ArchEx1`-`3`, 924 to 1078 unknowns, the only console users of
+`soGMRES`), so that nobody tries the alternatives again:
+
+- **ILUT is worse than ILU0 on these penalty-method systems**: 284
+  iterations against 82 at Tol 1e-12 (fill 10), still 148 against 74 at
+  1e-8 with fill 40. On the plain Laplacian it is the other way round
+  (56 against 204). ILU0 is therefore what `SparseIterativeSolve` uses.
+- CG with ILU0 and GMRES with ILU0 take the same 82 iterations and about
+  8 ms; the old `FGMRESSolve` call took 45 ms (next item). The arch
+  programs' reports are unchanged to every printed digit. The gain is a
+  few tens of milliseconds a solve at this size.
+- **`FGMRESSolve` (MKL body) never used its `Tol`.** `ipar(9)`, the
+  residual stopping test, is off by default and was not set, so the
+  iteration ran until dfgmres's zero-norm check stopped it near 1e-13:
+  the answers at Tol 1e-3, 1e-6 and 1e-9 were identical to the last
+  bit. Fixed 2026-12-24 (`ipar[8] := 1`), so `FGMRESSolve` now stops at
+  Tol (default 1e-8) as the Accelerate body always did - which means its
+  results are now accurate to about 1e-8 rather than 1e-13 unless a
+  smaller Tol is passed. `TestFGMRESHonoursTol` pins it.
+- **PARDISO solved all three arch systems correctly** in 2-3 ms, as SPD
+  and as general (2e-14 from the iterative answer). The comments in
+  `Ex42/Unit42.pas` and `uArchEx1.pas` say PARDISO returns all zeros for
+  this framework's penalty-method systems; that was not reproduced on
+  these three, and Ex42 itself (a form, about 8600 unknowns) was not run.
+  The examples were left on `soGMRES`.
+- **`SolveMulti` was tried in `demos/rf_coil/urfcoilmodel.pas`** (one
+  right-hand side for each turn) **and in HFJV's `SolveFrequencyN`, and
+  taken out again**: identical results, but no faster - rf_coil's
+  `rfcheck` went from 513/769 ms to 526/843 ms (mesh plus solve, 48,326
+  and 85,436 unknowns) and `hfjvcheck` from 11.9 s to 12.2 s. The
+  factorisation dominates, a handful of extra forward and back solves
+  cost little, and the copy to and from PARDISO's column-major layout
+  cost about as much as was saved.
+
+**Tests**: `TVMSparseSolverTests` in `newVMsparseSolverTests.pas` (23;
+12 without MKL's sparse solvers), added to `newVMtest.lpr` under the
 same gate as `TVMSparseTests`. Iterative solvers are checked against
 PARDISO, sparse QR against the dense normal equations, eigenvalues and
 singular values against `newVMlapack`'s dense `EigSym`, `EigSymGen` and

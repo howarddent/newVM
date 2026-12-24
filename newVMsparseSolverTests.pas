@@ -72,6 +72,8 @@ type
     procedure TestCGNotConverged;
     procedure TestCGZeroRightHandSide;
     procedure TestCGAsserts;
+    procedure TestIterativeSolveChoosesMethod;
+    procedure TestFGMRESHonoursTol;
     procedure TestPardisoSolveMulti;
   {$IFDEF HAVE_MKL}
     procedure TestPardisoSolveTranspose;
@@ -410,6 +412,71 @@ begin
   AssertException(EAssertionFailed, @Raise_CGWithILUT);
   AssertException(EAssertionFailed, @Raise_CGNotSquare);
   AssertException(EAssertionFailed, @Raise_CGWrongB);
+end;
+
+procedure TVMSparseSolverTests.TestIterativeSolveChoosesMethod;
+var
+  T: TTrip;
+  A: TVMSparseMtx;
+  b, x: TVMobj;
+  Method: string;
+  i: Integer;
+begin
+  // symmetric: conjugate gradients
+  T := Grid(15, True, 0);
+  A := TSparse(T);
+  b := Rhs(A.Rows);
+  x := SparseIterativeSolve(A, b, Method);
+  AssertEquals('CG', Method);
+  AssertTrue(RelDiff(x, PardisoSolve(A, b, True)) < 1e-8);
+  // symmetric but for rounding-sized differences, as a penalty-method matrix is
+  T := Grid(15, True, 0);
+  for i := 0 to T.Count - 1 do
+    if T.C[i] > T.R[i] then T.V[i] := T.V[i]*(1 + 1e-8);
+  A := TSparse(T);
+  x := SparseIterativeSolve(A, b, Method);
+  AssertEquals('CG', Method);
+  AssertTrue(RelDiff(x, PardisoSolve(A, b, False)) < 1e-8);
+  // not symmetric: GMRES
+  T := Grid(15, True, 0.5);
+  A := TSparse(T);
+  x := SparseIterativeSolve(A, b, Method);
+  AssertEquals('GMRES', Method);
+  AssertTrue(RelDiff(x, PardisoSolve(A, b, False)) < 1e-8);
+  // symmetric and indefinite: whichever method ends up answering (CG can
+  // get there on a small matrix), the answer must be right
+  T := Grid(6, False, 0);
+  for i := 0 to 35 do TAdd(T, i, i, -3.3);
+  A := TSparse(T);
+  b := Rhs(A.Rows);
+  x := SparseIterativeSolve(A, b, Method);
+  AssertTrue((Method = 'CG') or (Method = 'GMRES'));
+  AssertTrue(Format('indefinite: %.3g', [RelDiff(x, PardisoSolve(A, b, False))]), RelDiff(x, PardisoSolve(A, b, False)) < 1e-7);
+  // the overload without Method
+  T := Grid(8, False, 0);
+  A := TSparse(T);
+  b := Rhs(A.Rows);
+  AssertTrue(RelDiff(SparseIterativeSolve(A, b), PardisoSolve(A, b, True)) < 1e-8);
+end;
+
+{ newVMsparse's FGMRESSolve ignored its Tol until 2026-12-24 (MKL body) }
+procedure TVMSparseSolverTests.TestFGMRESHonoursTol;
+var
+  T: TTrip;
+  A: TVMSparseMtx;
+  b, ref, loose, tight: TVMobj;
+  dl, dt: Double;
+begin
+  T := Grid(30, True, 0.5);
+  A := TSparse(T);
+  b := Rhs(A.Rows);
+  ref := PardisoSolve(A, b, False);
+  loose := FGMRESSolve(A, b, True, 5000, 1e-3);
+  tight := FGMRESSolve(A, b, True, 5000, 1e-11);
+  dl := RelDiff(loose, ref); dt := RelDiff(tight, ref);
+  AssertTrue(Format('tight %.3g', [dt]), dt < 1e-8);
+  AssertTrue(Format('loose %.3g is no better than tight %.3g: Tol was not used', [dl, dt]), dl > 100*dt);
+  AssertTrue(Format('loose %.3g', [dl]), dl < 1e-1);
 end;
 
 procedure TVMSparseSolverTests.TestPardisoSolveMulti;

@@ -1102,6 +1102,13 @@ begin
                                 //triggers a (benign) "incompatible values"
                                 //warning, see dfgmres_check below. Genuine
                                 //errors are still reported via RCI_request.
+  ipar[8] := 1;               //Fortran ipar(9): stop when the residual is below
+                                //Tol. NOT the default: until 2026-12-24 this
+                                //line was missing, Tol was never looked at
+                                //and the iteration ran on until dfgmres's
+                                //zero-norm check (ipar(12)) stopped it at a
+                                //residual near 1e-13 - right, but several
+                                //times the work that was asked for.
   ipar[9] := 0;               //Fortran ipar(10): no user-defined stopping test
   ipar[10] := Ord(UseILU0);   //Fortran ipar(11): preconditioning on/off
   ipar[11] := 1;               //Fortran ipar(12): let dfgmres auto-check for a

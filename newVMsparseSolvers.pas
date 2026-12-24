@@ -24,6 +24,8 @@ unit newVMsparseSolvers;
                             ILUT among them (dfgmres, dcsrilut), and a
                             report of what happened
        SparseQRSolve        least squares, rows >= columns (mkl_sparse_d_qr)
+       SparseIterativeSolve CG if the matrix is symmetric, GMRES if not or
+                            if CG fails: for callers that do not know
        SparseEigSym         a few of the largest or smallest eigenvalues
        SparseEigSymGen        of a symmetric matrix, or of A x = l M x
                             (mkl_sparse_d_ev, mkl_sparse_d_gv)
@@ -144,6 +146,19 @@ function CGSolve(const A: TVMSparseMtx; const B: TVMobj; out Info: TSparseSolveI
   Precond: TSparsePrecond = spJacobi; MaxIter: Integer = 1000; Tol: Double = 1e-8): TVMobj; overload;
 function CGSolve(const A: TVMSparseMtx; const B: TVMobj;
   Precond: TSparsePrecond = spJacobi; MaxIter: Integer = 1000; Tol: Double = 1e-8): TVMobj; overload;
+
+{ A x = b by iteration, the method chosen here: conjugate gradients with
+  ILU0 when A is symmetric to within 1e-6 (relative, entry by entry), and
+  FGMRES with ILU0 when it is not, or when CG fails to converge or breaks
+  down (ILU0 need not be positive definite for every SPD matrix). Raises
+  an exception if neither converges. The symmetry test is loose on
+  purpose: FEM4's penalty-method stiffness matrices are symmetric only to
+  about 1e-7, and CG solves them to 1e-12 all the same. Method, when
+  given, says what was used: 'CG' or 'GMRES'. }
+function SparseIterativeSolve(const A: TVMSparseMtx; const B: TVMobj;
+  Tol: Double = 1e-10; MaxIter: Integer = 5000): TVMobj; overload;
+function SparseIterativeSolve(const A: TVMSparseMtx; const B: TVMobj; out Method: string;
+  Tol: Double = 1e-10; MaxIter: Integer = 5000): TVMobj; overload;
 
 { True when this unit was compiled against MKL's sparse solvers }
 function SparseSolversMKLInUse: Boolean;
@@ -746,6 +761,37 @@ begin
   if not Info.Converged then
     raise Exception.Create(Format('Function CGSolve : not converged after %d iterations (relative residual %.3g)',
       [Info.Iterations, Info.Residual]));
+end;
+
+function SparseIterativeSolve(const A: TVMSparseMtx; const B: TVMobj; out Method: string;
+  Tol: Double; MaxIter: Integer): TVMobj;
+var
+  Info: TSparseSolveInfo;
+begin
+  if SparseIsSymmetric(A, 1e-6) then
+  begin
+    Method := 'CG';
+    try
+      result := CGSolve(A, B, Info, spILU0, MaxIter, Tol);
+      if Info.Converged then Exit;
+    except
+      on Exception do ;       // a breakdown: GMRES below has the last word
+    end;
+  end;
+  Method := 'GMRES';
+  {$IFDEF USE_MKL_SPARSE_SOLVERS}
+  result := GMRESSolve(A, B, spILU0, MaxIter, Tol);
+  {$ELSE}
+  result := FGMRESSolve(A, B, True, MaxIter, Tol);
+  {$ENDIF}
+end;
+
+function SparseIterativeSolve(const A: TVMSparseMtx; const B: TVMobj;
+  Tol: Double; MaxIter: Integer): TVMobj;
+var
+  Method: string;
+begin
+  result := SparseIterativeSolve(A, B, Method, Tol, MaxIter);
 end;
 
 {$IFDEF USE_MKL_SPARSE_SOLVERS}

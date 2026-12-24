@@ -4,7 +4,7 @@ unit CXS.FEMLAP.StructuralEngine;
 
 interface
 
-uses newVM, newVMsparse, SysUtils,
+uses newVM, newVMsparse, newVMsparseSolvers, SysUtils,
   CXS.FEMLAP.EngineData,
   CXS.FEMLAP.Exceptions,
   CXS.FEMLAP.Expression,
@@ -616,8 +616,11 @@ begin
 end;
 
 // Solver dispatch: soUMFPACK -> PardisoSolve direct/SPD (matches the
-// original ssUmfPack+mtSymmPosDef combination), soGMRES -> FGMRESSolve
-// (ILU0-preconditioned RCI iterative, matches ssIterative+itmLUGMRES),
+// original ssUmfPack+mtSymmPosDef combination), soGMRES -> the iterative
+// solver (originally ssIterative+itmLUGMRES; FGMRESSolve until 2026-12-24,
+// now newVMsparseSolvers' SparseIterativeSolve: conjugate gradients with
+// ILU0 when the matrix is symmetric, which a stiffness matrix is, and
+// ILU0-preconditioned FGMRES otherwise or if CG fails),
 // soPardiso -> PardisoSolve direct/general (matches ssPardiso+mtGeneral).
 // See newVMsparse.pas's own header comment for the full rationale.
 procedure TStructuralEngine.SolveMatrix(A: TVMSparseMtx; b: TVMobj);
@@ -630,7 +633,7 @@ begin
       end;
     soGMRES:
       begin
-        Fu := FGMRESSolve(A, b);
+        Fu := SparseIterativeSolve(A, b);
       end;
     soPardiso:
       begin
