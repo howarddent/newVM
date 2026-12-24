@@ -122,6 +122,7 @@ type
     procedure Raise_SubMatrixOutOfBounds;
     procedure Check2D(const What: string; const Got: TVMobj; const Ref: array of Double; Tol: Double);
     procedure Raise_DCT1_2DTooSmall;
+    procedure Raise_DCT1_3DWrongSize;
   published
     procedure TestCreateZeroFills;
     procedure TestCreateInvalidDimsAssert;
@@ -163,6 +164,8 @@ type
     procedure TestDCT2DRoundTrips;
     procedure TestDCT2DInputUntouched;
     procedure TestDCT1_2DTooSmallAsserts;
+    procedure TestDCT1_3D;
+    procedure TestDCT1_3DWrongSizeAsserts;
     procedure TestFFTShiftKnownValues;
     procedure TestFFTShiftRoundTrip;
     procedure TestDST1SelfInverseRoundTrip;
@@ -218,6 +221,7 @@ type
     procedure Raise_SubMatrixOutOfBounds;
     procedure Check2D(const What: string; const Got: TVMobjS; const Ref: array of Double; Tol: Double);
     procedure Raise_DCT1_2DTooSmall;
+    procedure Raise_DCT1_3DWrongSize;
   published
     procedure TestCreateZeroFills;
     procedure TestCreateInvalidDimsAssert;
@@ -259,6 +263,8 @@ type
     procedure TestDCT2DRoundTrips;
     procedure TestDCT2DInputUntouched;
     procedure TestDCT1_2DTooSmallAsserts;
+    procedure TestDCT1_3D;
+    procedure TestDCT1_3DWrongSizeAsserts;
     procedure TestFFTShiftKnownValues;
     procedure TestFFTShiftRoundTrip;
     procedure TestDST1SelfInverseRoundTrip;
@@ -1430,6 +1436,66 @@ begin
   Check2D('argument after DCT2_2D', A, [1.0, 2.0, 3.0, 4.0,  0.0, -1.0, 5.0, 2.0,  3.0, 3.0, -2.0, 1.0], 0);
 end;
 
+procedure TVMobjTests.TestDCT1_3D;
+const NX = 3; NY = 4; NZ = 5;
+var A, F, B, V, W, T: TVMobj; i, j, k: Integer;
+begin
+  A := TVMobj.Create(NX*NY, NZ);
+  for i := 0 to NX-1 do
+    for j := 0 to NY-1 do
+      for k := 0 to NZ-1 do A[i*NY + j, k] := Sin(1.3*i + 0.7*j - 0.5*k) + 0.1*i*j - 0.3*k;
+  F := DCT1_3D(A, NX, NY, NZ);
+  AssertEquals(NX*NY, Integer(F.Rows));
+  AssertEquals(NZ, Integer(F.Cols));
+  //the same as the 1D DCT1 along z, then y, then x
+  T := CopyObj(A);
+  for i := 0 to NX*NY-1 do begin
+    V := TVMobj.Create(1, NZ);
+    for k := 0 to NZ-1 do V[0, k] := T[i, k];
+    W := DCT1(V);
+    for k := 0 to NZ-1 do T[i, k] := W[0, k];
+  end;
+  for i := 0 to NX-1 do
+    for k := 0 to NZ-1 do begin
+      V := TVMobj.Create(1, NY);
+      for j := 0 to NY-1 do V[0, j] := T[i*NY + j, k];
+      W := DCT1(V);
+      for j := 0 to NY-1 do T[i*NY + j, k] := W[0, j];
+    end;
+  for j := 0 to NY-1 do
+    for k := 0 to NZ-1 do begin
+      V := TVMobj.Create(1, NX);
+      for i := 0 to NX-1 do V[0, i] := T[i*NY + j, k];
+      W := DCT1(V);
+      for i := 0 to NX-1 do T[i*NY + j, k] := W[0, i];
+    end;
+  for i := 0 to NX*NY-1 do
+    for k := 0 to NZ-1 do AssertEquals('axis by axis', T[i, k], F[i, k], 1e-9*10);
+  //twice is the original times 8 (NX-1)(NY-1)(NZ-1); the argument is untouched
+  B := DCT1_3D(F, NX, NY, NZ);
+  for i := 0 to NX-1 do
+    for j := 0 to NY-1 do
+      for k := 0 to NZ-1 do begin
+        AssertEquals('twice', A[i*NY + j, k], B[i*NY + j, k]/(8.0*(NX-1)*(NY-1)*(NZ-1)), 1e-9);
+        AssertEquals('argument', Sin(1.3*i + 0.7*j - 0.5*k) + 0.1*i*j - 0.3*k, A[i*NY + j, k], 1e-9);
+      end;
+  //any shape with the right number of elements
+  B := DCT1_3D(Reshape(A, 1, NX*NY*NZ), NX, NY, NZ);
+  AssertEquals(1, Integer(B.Rows));
+  for i := 0 to NX*NY-1 do
+    for k := 0 to NZ-1 do AssertEquals('as a row', F[i, k], B[0, i*NZ + k], 1e-9);
+end;
+
+procedure TVMobjTests.Raise_DCT1_3DWrongSize;
+begin
+  DCT1_3D(TVMobj.Create(6, 4), 3, 2, 5);
+end;
+
+procedure TVMobjTests.TestDCT1_3DWrongSizeAsserts;
+begin
+  AssertException(EAssertionFailed, @Raise_DCT1_3DWrongSize);
+end;
+
 procedure TVMobjTests.Raise_DCT1_2DTooSmall;
 begin
   DCT1_2D(TVMobj.Create(1, 5));
@@ -2281,6 +2347,66 @@ begin
   AssertEquals(3, B.Rows);
   AssertEquals(4, B.Cols);
   Check2D('argument after DCT2_2D', A, [1.0, 2.0, 3.0, 4.0,  0.0, -1.0, 5.0, 2.0,  3.0, 3.0, -2.0, 1.0], 0);
+end;
+
+procedure TVMobjSTests.TestDCT1_3D;
+const NX = 3; NY = 4; NZ = 5;
+var A, F, B, V, W, T: TVMobjS; i, j, k: Integer;
+begin
+  A := TVMobjS.Create(NX*NY, NZ);
+  for i := 0 to NX-1 do
+    for j := 0 to NY-1 do
+      for k := 0 to NZ-1 do A[i*NY + j, k] := Sin(1.3*i + 0.7*j - 0.5*k) + 0.1*i*j - 0.3*k;
+  F := DCT1_3D(A, NX, NY, NZ);
+  AssertEquals(NX*NY, Integer(F.Rows));
+  AssertEquals(NZ, Integer(F.Cols));
+  //the same as the 1D DCT1 along z, then y, then x
+  T := CopyObjS(A);
+  for i := 0 to NX*NY-1 do begin
+    V := TVMobjS.Create(1, NZ);
+    for k := 0 to NZ-1 do V[0, k] := T[i, k];
+    W := DCT1(V);
+    for k := 0 to NZ-1 do T[i, k] := W[0, k];
+  end;
+  for i := 0 to NX-1 do
+    for k := 0 to NZ-1 do begin
+      V := TVMobjS.Create(1, NY);
+      for j := 0 to NY-1 do V[0, j] := T[i*NY + j, k];
+      W := DCT1(V);
+      for j := 0 to NY-1 do T[i*NY + j, k] := W[0, j];
+    end;
+  for j := 0 to NY-1 do
+    for k := 0 to NZ-1 do begin
+      V := TVMobjS.Create(1, NX);
+      for i := 0 to NX-1 do V[0, i] := T[i*NY + j, k];
+      W := DCT1(V);
+      for i := 0 to NX-1 do T[i*NY + j, k] := W[0, i];
+    end;
+  for i := 0 to NX*NY-1 do
+    for k := 0 to NZ-1 do AssertEquals('axis by axis', T[i, k], F[i, k], 2e-4*10);
+  //twice is the original times 8 (NX-1)(NY-1)(NZ-1); the argument is untouched
+  B := DCT1_3D(F, NX, NY, NZ);
+  for i := 0 to NX-1 do
+    for j := 0 to NY-1 do
+      for k := 0 to NZ-1 do begin
+        AssertEquals('twice', A[i*NY + j, k], B[i*NY + j, k]/(8.0*(NX-1)*(NY-1)*(NZ-1)), 2e-4);
+        AssertEquals('argument', Sin(1.3*i + 0.7*j - 0.5*k) + 0.1*i*j - 0.3*k, A[i*NY + j, k], 2e-4);
+      end;
+  //any shape with the right number of elements
+  B := DCT1_3D(ReshapeS(A, 1, NX*NY*NZ), NX, NY, NZ);
+  AssertEquals(1, Integer(B.Rows));
+  for i := 0 to NX*NY-1 do
+    for k := 0 to NZ-1 do AssertEquals('as a row', F[i, k], B[0, i*NZ + k], 2e-4);
+end;
+
+procedure TVMobjSTests.Raise_DCT1_3DWrongSize;
+begin
+  DCT1_3D(TVMobjS.Create(6, 4), 3, 2, 5);
+end;
+
+procedure TVMobjSTests.TestDCT1_3DWrongSizeAsserts;
+begin
+  AssertException(EAssertionFailed, @Raise_DCT1_3DWrongSize);
 end;
 
 procedure TVMobjSTests.Raise_DCT1_2DTooSmall;

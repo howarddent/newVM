@@ -200,6 +200,17 @@ function DST2_2D(const A: TVMobjS): TVMobjS; overload;
 function DST3_2D(const A: TVMobjS): TVMobjS; overload;
 function DST4_2D(const A: TVMobjS): TVMobjS; overload;
 
+{ The type-I DCT of a function on an Nx x Ny x Nz grid: the 1D DCT1 along
+  each of the three axes. A holds the Nx*Ny*Nz values in row-major order
+  with z fastest - any shape with that many elements, usually (Nx*Ny) x Nz,
+  the layout FFTN reads through Dims = [Nx, Ny, Nz] - and the result has
+  A's shape. UNNORMALIZED: DCT1_3D twice returns the original times
+  8*(Nx-1)*(Ny-1)*(Nz-1). Every size must be at least 2. Input is never
+  mutated. (On the Chebyshev points cos(pi j/N) this is the transform
+  between values and Chebyshev coefficients, up to scale - see
+  demos/Chebyshev/3DChebBVP_FPC.) }
+function DCT1_3D(const A: TVMobjS; Nx, Ny, Nz: Integer): TVMobjS; overload;
+
 { FFTShift moves the zero-frequency element of a spectrum from [0, 0] to
   the middle, [Rows div 2, Cols div 2], by rotating the rows and the
   columns - the order a spectrum is usually drawn in. IFFTShift undoes it
@@ -1516,6 +1527,48 @@ begin
     PPr2rTransformS(r, @colin[0], @colout[0], kind);
     for i := 0 to r-1 do result.DataPtr[i*c + j] := colout[i];
   end;
+{$ENDIF}
+end;
+
+function DCT1_3D(const A: TVMobjS; Nx, Ny, Nz: Integer): TVMobjS;
+const
+  s : String = 'Routine DCT1_3D : ';
+{$IFDEF HAVE_FFTW}
+var
+  plan : fftw_plan;
+{$ELSE}
+var
+  i, j, k, n : Integer;
+  src, dst : PSingle;
+  lin, lout : array of Single;
+{$ENDIF}
+begin
+  assert((Nx >= 2) and (Ny >= 2) and (Nz >= 2), s+'a type-I DCT needs at least 2 points along every axis');
+  assert(Int64(A.Rows)*A.Cols = Int64(Nx)*Ny*Nz, s+'A must hold Nx*Ny*Nz elements');
+  result := TVMobjS.Create(A.Rows, A.Cols);
+{$IFDEF HAVE_FFTW}
+  plan := CachedPlanNDF(ftR2R, [Nx, Ny, Nz], A.DataPtr, result.DataPtr, FFTW_REDFT00);   // planned once per size - see fftw3.pas, PLAN CACHE
+  fftwf_execute_r2r(plan, A.DataPtr, result.DataPtr);
+{$ELSE}
+  //along z, then y, then x
+  src := A.DataPtr; dst := result.DataPtr;
+  n := Nx; if Ny > n then n := Ny;
+  SetLength(lin, n);
+  SetLength(lout, n);
+  for i := 0 to Nx*Ny-1 do
+    PPr2rTransformS(Nz, @src[i*Nz], @dst[i*Nz], FFTW_REDFT00);
+  for i := 0 to Nx-1 do
+    for k := 0 to Nz-1 do begin
+      for j := 0 to Ny-1 do lin[j] := dst[(i*Ny + j)*Nz + k];
+      PPr2rTransformS(Ny, @lin[0], @lout[0], FFTW_REDFT00);
+      for j := 0 to Ny-1 do dst[(i*Ny + j)*Nz + k] := lout[j];
+    end;
+  for j := 0 to Ny-1 do
+    for k := 0 to Nz-1 do begin
+      for i := 0 to Nx-1 do lin[i] := dst[(i*Ny + j)*Nz + k];
+      PPr2rTransformS(Nx, @lin[0], @lout[0], FFTW_REDFT00);
+      for i := 0 to Nx-1 do dst[(i*Ny + j)*Nz + k] := lout[i];
+    end;
 {$ENDIF}
 end;
 
