@@ -127,6 +127,35 @@ function BaryLag1D(const Nodes, NodeValues, GridX: TVMobj): TVMobj;
 // fine - see that header comment for why).
 function BaryLag2D(const F, XN, YN, XF, YF: TVMobj): TVMobj;
 
+// ---- three dimensions -------------------------------------------------
+//
+// A function on a tensor grid of nx x ny x nz points is held as one matrix
+// of (nx*ny) rows and nz columns: the value at (x_i, y_j, z_k) is element
+// [i*ny + j, k]. That is newVM's row-major order with z fastest - the
+// layout FFTN reads through Dims = [nx, ny, nz] - and the natural
+// continuation of BaryLag2D's F[i, j].
+
+// The matrix that interpolates from Nodes to Pts: (number of Pts) x
+// (number of Nodes), row a holding the Lagrange basis polynomials' values
+// at Pts[a], so that (BaryMatrix * NodeValues) are the interpolant's
+// values at Pts. A point that coincides with a node gets the unit row,
+// exactly. Any distinct nodes will do (general barycentric weights).
+function BaryMatrix(const Nodes, Pts: TVMobj): TVMobj;
+
+// (A (x) B (x) C) applied to F: A along x, B along y, C along z. A is
+// ma x nx, B mb x ny, C mc x nz; F is (nx*ny) x nz; the result is
+// (ma*mb) x mc. Never forms the Kronecker product.
+function Tensor3Apply(const A, B, C, F: TVMobj): TVMobj;
+
+// 3D barycentric Lagrange interpolation: F on the tensor grid XN x YN x ZN
+// onto the tensor grid XF x YF x ZF, both in the layout above. A plane is
+// a grid with one point along one axis.
+function BaryLag3D(const F, XN, YN, ZN, XF, YF, ZF: TVMobj): TVMobj;
+
+// The coordinates of every point of the tensor grid XN x YN x ZN, each as
+// a matrix in the layout above - for sampling a function over the grid.
+procedure ChebGrid3D(const XN, YN, ZN: TVMobj; out XX, YY, ZZ: TVMobj);
+
 implementation
 
 function VecLen(const V: TVMobj): Integer; inline;
@@ -462,6 +491,110 @@ begin
         Result.Element[a, b] := Numer1 / Denom1;
       end;
     end;
+end;
+
+
+// ---- three dimensions -------------------------------------------------
+
+function BaryMatrix(const Nodes, Pts: TVMobj): TVMobj;
+var
+  n, m, a, i, k, Match: Integer;
+  W: array of Double;
+  xn: array of Double;
+  prod, x, d, sum: Double;
+  P: PDouble;
+begin
+  n := VecLen(Nodes); m := VecLen(Pts);
+  SetLength(xn, n);
+  for i := 0 to n - 1 do xn[i] := VecGet(Nodes, i);
+  SetLength(W, n);
+  for i := 0 to n - 1 do begin
+    prod := 1;
+    for k := 0 to n - 1 do
+      if k <> i then prod := prod*(xn[i] - xn[k]);
+    W[i] := 1/prod;
+  end;
+  Result := TVMobj.Create(m, n);
+  P := Result.DataPtr;
+  for a := 0 to m - 1 do begin
+    x := VecGet(Pts, a);
+    Match := -1;
+    for i := 0 to n - 1 do
+      if x = xn[i] then Match := i;
+    if Match >= 0 then
+      P[a*n + Match] := 1          //on a node: the interpolant is the node's value, exactly
+    else begin
+      sum := 0;
+      for i := 0 to n - 1 do begin
+        d := W[i]/(x - xn[i]);
+        P[a*n + i] := d;
+        sum := sum + d;
+      end;
+      for i := 0 to n - 1 do P[a*n + i] := P[a*n + i]/sum;
+    end;
+  end;
+end;
+
+function Tensor3Apply(const A, B, C, F: TVMobj): TVMobj;
+const
+  s = 'Tensor3Apply : ';
+var
+  nx, ny, nz, ma, mb, mc, i: Integer;
+  G1, G2, Blk, T: TVMobj;
+  PS, PD: PDouble;
+begin
+  nx := A.Cols; ny := B.Cols; nz := C.Cols;
+  ma := A.Rows; mb := B.Rows; mc := C.Rows;
+  assert((F.Rows = nx*ny) and (F.Cols = nz), s + 'F must be (A.Cols*B.Cols) x C.Cols');
+  //along z: every row of F is a line in z
+  G1 := MatMult(F, C.Transpose);                    // (nx*ny) x mc
+  //along y: for each x, the ny rows of that x are a (y, z) plane
+  G2 := TVMobj.Create(nx*mb, mc);
+  Blk := TVMobj.Create(ny, mc);
+  for i := 0 to nx - 1 do begin
+    PS := G1.DataPtr;
+    Move(PS[i*ny*mc], Blk.DataPtr^, ny*mc*SizeOf(Double));
+    T := MatMult(B, Blk);                           // mb x mc
+    PD := G2.DataPtr;
+    Move(T.DataPtr^, PD[i*mb*mc], mb*mc*SizeOf(Double));
+  end;
+  //along x: read as nx rows of (y, z) planes - the same buffer, row-major
+  Result := Reshape(MatMult(A, Reshape(G2, nx, mb*mc)), ma*mb, mc);
+end;
+
+function BaryLag3D(const F, XN, YN, ZN, XF, YF, ZF: TVMobj): TVMobj;
+const
+  s = 'BaryLag3D : ';
+begin
+  assert((F.Rows = VecLen(XN)*VecLen(YN)) and (F.Cols = VecLen(ZN)),
+    s + 'F must be (Length(XN)*Length(YN)) x Length(ZN)');
+  //the interpolant is a tensor product of 1D ones, so it is the three 1D
+  //interpolation matrices applied one axis at a time
+  Result := Tensor3Apply(BaryMatrix(XN, XF), BaryMatrix(YN, YF), BaryMatrix(ZN, ZF), F);
+end;
+
+procedure ChebGrid3D(const XN, YN, ZN: TVMobj; out XX, YY, ZZ: TVMobj);
+var
+  nx, ny, nz, i, j, k: Integer;
+  PX, PY, PZ: PDouble;
+  x, y: Double;
+begin
+  nx := VecLen(XN); ny := VecLen(YN); nz := VecLen(ZN);
+  XX := TVMobj.Create(nx*ny, nz);
+  YY := TVMobj.Create(nx*ny, nz);
+  ZZ := TVMobj.Create(nx*ny, nz);
+  PX := XX.DataPtr; PY := YY.DataPtr; PZ := ZZ.DataPtr;
+  for i := 0 to nx - 1 do begin
+    x := VecGet(XN, i);
+    for j := 0 to ny - 1 do begin
+      y := VecGet(YN, j);
+      for k := 0 to nz - 1 do begin
+        PX[(i*ny + j)*nz + k] := x;
+        PY[(i*ny + j)*nz + k] := y;
+        PZ[(i*ny + j)*nz + k] := VecGet(ZN, k);
+      end;
+    end;
+  end;
 end;
 
 end.

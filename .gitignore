@@ -65,6 +65,12 @@ demos/*/*.dll
 demos/Chebyshev/*/[A-Za-z0-9]*
 !demos/Chebyshev/*/*.*
 
+# demos/MKL/ groups its sub-projects the same way (demos/MKL/Poisson/)
+!demos/MKL/
+!demos/MKL/*/
+demos/MKL/*/[A-Za-z0-9]*
+!demos/MKL/*/*.*
+
 # Same for Graphs/<Name>/ (Plot2D, Plot3D) - unlike demos/, these are only
 # ignored on Linux where the binary has no extension; Windows .exe builds
 # are caught by the unscoped *.exe rule below either way.
