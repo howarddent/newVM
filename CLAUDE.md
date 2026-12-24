@@ -23,7 +23,9 @@ further non-duplicated companion units: `newVMI.pas`, providing an integer
 array/matrix type for index operations (pivot vectors, index lists) on the
 other four; `newPolymath.pas`, a polynomial type with a least-squares
 `Fit` over `TVMobj` vectors; `newVMsparse.pas`, providing a sparse double-real matrix type
-with MKL's PARDISO and RCI FGMRES solvers over it; and two GPU-resident
+with MKL's PARDISO and RCI FGMRES solvers over it (and `newVMsparseSolvers.pas`,
+adding conjugate gradients, ILUT-preconditioned GMRES, sparse QR, and
+sparse eigenvalue and singular value solvers); and two GPU-resident
 single-precision types, `newVMCL.pas` (OpenCL + clFFT) and `newVMMetal.pas`
 (Metal + MetalPerformanceShadersGraph). The last three are each gated on a
 config define and are simply absent on a machine without their backend.
@@ -35,8 +37,8 @@ place of OpenBLAS where those are what a machine actually has — see the
 
 There is no README and no CI, but there is a real automated test suite:
 `newVMTests.pas` (FPCUnit `TTestCase`s, one per `TVMobj*` type), with
-`newVMvmlTests.pas`, `newVMlapackTests.pas`, `newVMvslTests.pas` and
-`newVMpoissonTests.pas` for those four units, plus
+`newVMvmlTests.pas`, `newVMlapackTests.pas`, `newVMvslTests.pas`,
+`newVMpoissonTests.pas` and `newVMsparseSolverTests.pas` for those five units, plus
 `newVMtest.lpr`, which now builds as a plain-text FPCUnit console runner
 rather than an eyeballed demo — see the `newVMTests.pas and newVMtest.lpr`
 section below.
@@ -2255,6 +2257,121 @@ box and the gmsh torso abdomen. The solve tests assert the
 **residual** `A*X - B ≈ 0` row by row rather than hard-coded `X` values,
 since a known-value expectation rounded to fixed digits would be fragile
 where the residual is the actual contract.
+
+### `newVMsparseSolvers.pas` (CG, preconditioned GMRES, sparse QR, sparse eigenvalues and SVD)
+
+Added 2026-12-24. `newVMsparse.pas` has the direct solver and FGMRES with
+ILU0; this unit adds the rest of MKL's sparse solver chapter that a real
+double `TVMSparseMtx` can use. It is a separate unit, not more of
+`newVMsparse.pas`, so that nothing here can break the Accelerate build of
+that file, which cannot be compiled on the Linux box.
+
+| Routine | MKL underneath | What it does |
+|---|---|---|
+| `CGSolve` | RCI `dcg` | A x = b, A symmetric positive definite |
+| `GMRESSolve` | `dfgmres`, `dcsrilu0`, `dcsrilut` | A x = b, A square, with a choice of preconditioner |
+| `SparseQRSolve` | `mkl_sparse_qr_reorder` / `_d_qr_factorize` / `_d_qr_solve` | least squares, rows >= columns |
+| `SparseEigSym`, `SparseEigSymGen` | `mkl_sparse_d_ev`, `mkl_sparse_d_gv` | K largest or smallest eigenpairs of symmetric A, or of A x = l M x |
+| `SparseEigInterval`, `SparseEigIntervalGen` | FEAST `dfeast_scsrev`, `dfeast_scsrgv` | every eigenpair in [EMin, EMax] |
+| `SparseSVD` | `mkl_sparse_d_svd` | K largest or smallest singular triplets |
+| `SparseIsSymmetric` | plain Pascal | the symmetry check the eigen routines assert |
+
+and three methods on `TPardisoFactor` in `newVMsparse.pas`:
+`SolveMulti` (B is (N, k), one PARDISO call with nrhs = k; a loop over
+`Solve` in the Accelerate include), and, MKL only, `SolveTranspose`
+(iparm(12) = 2, reset afterwards) and `Inertia` (iparm(22), iparm(23)
+after an `MType -2` factorisation: the number of eigenvalues below sigma
+is `Negative` for A - sigma I).
+
+`TVMSparseMtx` gained `RowPtrData`, `ColIndData` and `ValuesData`,
+read-only pointers to its CSR arrays, because the record's fields are
+private to `newVMsparse.pas` and this unit has to hand them to MKL.
+
+- **Gate.** `USE_MKL_SPARSE_SOLVERS` = `HAVE_MKL` and not `PUREPASCAL`.
+  Without it only `CGSolve` and `SparseIsSymmetric` exist: CG needs
+  nothing but a matrix product, so it has a plain-Pascal body (with
+  Jacobi and a Pascal ILU0); the others have no fallback and their
+  declarations are absent. `SparseSolversUseLibraries := False` makes the
+  MKL build run the Pascal CG. The unit still needs `newVMsparse`, so it
+  exists where that does (MKL or Accelerate).
+- **Preconditioners.** `TSparsePrecond = (spNone, spJacobi, spILU0,
+  spILUT)`. ILUT is for `GMRESSolve` only (asserted): its factors are not
+  symmetric. ILU0 of a symmetric matrix is symmetric, but positive
+  definite only for diffusion-type (M-) matrices; the unit header says to
+  fall back to Jacobi if CG with ILU0 stalls. The incomplete factors are
+  applied as two `mkl_sparse_d_trsv` calls through **two** handles on the
+  one packed buffer, for the reason given under `FGMRESSolve`. ILUT's
+  factors come back in their own 1-based CSR, so those handles are made
+  with `SPARSE_INDEX_BASE_ONE`.
+- **Stopping and `TSparseSolveInfo`.** Both iterations start from x = 0
+  and stop when ||r|| <= Tol ||b|| or at `MaxIter`. `Info.Residual` is
+  the true ||b - A x|| / ||b||, computed afterwards with one more
+  product. The overloads without `Info` raise when not converged; those
+  with it return the last iterate.
+- **Bindings** are in the unit itself (15 symbols), `external` on Unix
+  and procedural variables filled from `MKLProc` on Windows, as in
+  `newVMpoisson.pas`. `dfgmres*`, `dcsrilu0` and the Inspector-Executor
+  calls are `OneAPI.pas`'s.
+
+Found by experiment on MKL 2026.1 (2026-12-24), all dealt with in the
+unit:
+
+- **`dcg`'s own stopping test is not on the residual norm.** It compares
+  squared norms, and with a preconditioner it measures r'z, so it stopped
+  with a true residual of 4.8e-5 at a tolerance of 1e-5 (Jacobi) and
+  3.4e-5 (ILU0). The test is therefore made by the caller at
+  `RCI_request = 2` (`ipar(9) = 0`, `ipar(10) = 1`), on the residual
+  in the third column of `tmp`. With that the MKL loop and the Pascal
+  one do exactly the same number of iterations.
+- **`dcg` reports `RCI_request = 0` at the iteration limit**, not -1, so
+  "returned 0" does not mean converged. `Converged` is set only by the
+  caller's own test.
+- **`mkl_sparse_d_ev`'s default tolerance leaves vectors good to about
+  1e-6** (`pm[1] = 6`). The `Tol` argument (default 1e-10) sets
+  `pm[1] = ceil(-log10(Tol)) + 1`.
+- **`mkl_sparse_d_gv` does not return M-normalised vectors** (v'Mv was
+  1.18 in the test). Every routine normalises its vectors itself, to
+  unit length or to v'Mv = 1.
+- **`mkl_sparse_d_svd` fills only one of XL and XR** (the other is left
+  untouched). The right vectors are asked for and U is computed as
+  A v / sigma.
+- **Sparse QR takes one right-hand side at a time** (status 6, not
+  supported, for two, in either layout) **and refuses rows < columns**
+  (also 6). `SparseQRSolve` factorises once and loops over the columns
+  of B; a wide matrix is an assert.
+- **A console program needs libm linked** (`{$LINKLIB m}` in the unit,
+  Linux): MKL's threading layer calls `log10` from the eigensolvers and
+  does not pull libm in itself, so without it the program stops at
+  start-up with "undefined symbol: log10".
+- Eigenvectors come back one after another, n numbers each (the rows of
+  a k x n row-major matrix), eigenvalues ascending. The unit returns
+  `Values` (k, 1) ascending and `Vectors` (n, k), one vector a column;
+  `SparseSVD` returns S descending.
+
+Measured on the p620 (64 threads) with the 5-point Laplacian, n = 90,000,
+Tol 1e-8: PARDISO 152 ms; CG 594 iterations in 250 ms unpreconditioned
+and 197 iterations in 298 ms with ILU0 (the Pascal body 413 ms and
+303 ms); GMRES 204 iterations in 1077 ms with ILU0 and 56 in 509 ms with
+ILUT (fill 10); sparse QR 286 ms; six smallest eigenvalues 5.2 s and six
+largest 6.1 s at Tol 1e-10; FEAST 26 eigenvalues in 4.1 s. The
+eigensolvers are slow on this matrix because its ends of the spectrum
+are tightly clustered.
+
+**Tests**: `TVMSparseSolverTests` in `newVMsparseSolverTests.pas` (21;
+10 without MKL's sparse solvers), added to `newVMtest.lpr` under the
+same gate as `TVMSparseTests`. Iterative solvers are checked against
+PARDISO, sparse QR against the dense normal equations, eigenvalues and
+singular values against `newVMlapack`'s dense `EigSym`, `EigSymGen` and
+`SVD`, and vectors by substitution. Run with MKL, with
+`-dPUREPASCAL`, and with the Windows-style loader forced on Linux (15
+symbols resolved). **Not run**: Windows itself, and the Accelerate build
+- the `SolveMulti` body in `newVMsparseAccel.inc` was compiled and
+tested on Linux in place of the MKL one, but that include as a whole has
+not been built on a Mac since the change.
+
+Not here: complex and single-precision sparse matrices, PARDISO's
+out-of-core and Schur-complement modes, the cluster solver, and CG for
+several right-hand sides (`dcgmrhs`).
 
 ### Moved to `anaesthesia-sims`
 

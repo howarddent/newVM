@@ -106,6 +106,12 @@ type
     property Rows: Integer read FRows;
     property Cols: Integer read FCols;
     property NonZeros: Integer read GetNonZeros;
+    { The CSR arrays, read-only, for solvers in other units
+      (newVMsparseSolvers): RowPtrData has Rows+1 entries, the other two
+      NonZeros. Nil for a matrix with no stored entries. }
+    function RowPtrData: PInteger;
+    function ColIndData: PInteger;
+    function ValuesData: PDouble;
   end;
 
 { Bulk COO (triplet) -> CSR constructor - the only way to build a
@@ -198,6 +204,20 @@ type
       where the pattern is fixed and the reordering would otherwise be
       repeated every time. }
     procedure Refactor(const A: TVMSparseMtx);
+    { Several right-hand sides at once: B is (N, k), one in each column,
+      and so is the result. With MKL one call to PARDISO; with Accelerate
+      a loop over Solve. }
+    function SolveMulti(const B: TVMobj): TVMobj;
+  {$IFDEF HAVE_MKL}
+    { Solves A' x = b with the factorisation of A (PARDISO's iparm(12)).
+      MKL only. }
+    function SolveTranspose(const B: TVMobj): TVMobj;
+    { The numbers of positive and negative eigenvalues of A, which the
+      symmetric indefinite factorisation (MType -2) counts as it goes
+      (PARDISO's iparm(22), iparm(23)). MKL only. The number of
+      eigenvalues below sigma is Negative for A - sigma I. }
+    procedure Inertia(out Positive, Negative: Integer);
+  {$ENDIF}
     property N: Integer read FN;
   end;
 
@@ -281,6 +301,21 @@ end;
 function TVMSparseMtx.GetNonZeros: Integer;
 begin
   result := Length(FValues);
+end;
+
+function TVMSparseMtx.RowPtrData: PInteger;
+begin
+  if Length(FRowPtr) = 0 then result := nil else result := @FRowPtr[0];
+end;
+
+function TVMSparseMtx.ColIndData: PInteger;
+begin
+  if Length(FColInd) = 0 then result := nil else result := @FColInd[0];
+end;
+
+function TVMSparseMtx.ValuesData: PDouble;
+begin
+  if Length(FValues) = 0 then result := nil else result := @FValues[0];
 end;
 
 function TripletsToSparse(Rows, Cols: Integer; const RowIdx, ColIdx: TIntegerArray; const Val: TDoubleArray): TVMSparseMtx;
@@ -894,6 +929,56 @@ begin
   Call(33, Bcopy.DataPtr, result.DataPtr, 1, err);
   if err <> 0 then
     raise Exception.Create(s + 'PARDISO reported error code ' + IntToStr(err));
+end;
+
+function TPardisoFactor.SolveMulti(const B: TVMobj): TVMobj;
+const
+  s = 'TPardisoFactor.SolveMulti : ';
+var
+  bb, xx: array of Double;
+  r, c, k, err: Integer;
+begin
+  assert(B.Rows = FN, s+'B must have N rows');
+  k := B.Cols;
+  //PARDISO wants the right-hand sides one after another (column-major)
+  SetLength(bb, FN*k); SetLength(xx, FN*k);
+  for r := 0 to FN-1 do
+    for c := 0 to k-1 do bb[c*FN + r] := B.DataPtr[r*k + c];
+  Call(33, @bb[0], @xx[0], k, err);
+  if err <> 0 then
+    raise Exception.Create(s + 'PARDISO reported error code ' + IntToStr(err));
+  result := TVMobj.Create(FN, k);
+  for r := 0 to FN-1 do
+    for c := 0 to k-1 do result.DataPtr[r*k + c] := xx[c*FN + r];
+end;
+
+function TPardisoFactor.SolveTranspose(const B: TVMobj): TVMobj;
+const
+  s = 'TPardisoFactor.SolveTranspose : ';
+var
+  Bcopy: TVMobj;
+  err: Integer;
+begin
+  assert(B.Rows*B.Cols = FN, s+'B must be a vector of length N');
+  Bcopy := CopyObj(B);
+  result := TVMobj.Create(FN, 1);
+  iparm[11] := 2; //Fortran iparm(12): solve with the transposed matrix
+  try
+    Call(33, Bcopy.DataPtr, result.DataPtr, 1, err);
+  finally
+    iparm[11] := 0;
+  end;
+  if err <> 0 then
+    raise Exception.Create(s + 'PARDISO reported error code ' + IntToStr(err));
+end;
+
+procedure TPardisoFactor.Inertia(out Positive, Negative: Integer);
+const
+  s = 'TPardisoFactor.Inertia : ';
+begin
+  assert(FMType = -2, s+'only the symmetric indefinite factorisation (MType -2) counts eigenvalues');
+  Positive := iparm[21]; //Fortran iparm(22)
+  Negative := iparm[22]; //Fortran iparm(23)
 end;
 
 procedure TPardisoFactor.Refactor(const A: TVMSparseMtx);

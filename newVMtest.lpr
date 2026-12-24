@@ -19,9 +19,10 @@ program newVMtest;
      The actual test cases live in newVMTests.pas (one TTestCase per
      TVMobj/TVMobjS/TVMobjZ/TVMobjC type, registered there via RegisterTest),
      newVMvmlTests.pas (newVMvml.pas), newVMlapackTests.pas
-     (newVMlapack.pas), newVMvslTests.pas (newVMvsl.pas) and
-     newVMpoissonTests.pas (newVMpoisson.pas), each of which
-     registers its own test case.
+     (newVMlapack.pas), newVMvslTests.pas (newVMvsl.pas),
+     newVMpoissonTests.pas (newVMpoisson.pas) and, where newVMsparse
+     exists, newVMsparseSolverTests.pas (newVMsparseSolvers.pas), each of
+     which registers its own test case.
      This program just runs everything in GetTestRegistry through a plain-text
      results writer and sets the process exit code to non-zero on any
      failure or error, so it can be used as a real pass/fail gate rather than
@@ -39,7 +40,9 @@ uses
   {$ENDIF}
   Classes, SysUtils, fpcunit, testregistry, fpcunitreport, plaintestreport,
   newVMTests, newVMvmlTests, newVMlapackTests, newVMvslTests,
-  newVMpoissonTests, cblas;
+  newVMpoissonTests,
+  {$IF DEFINED(HAVE_MKL) OR DEFINED(HAVE_ACCELERATE_SPARSE)}newVMsparseSolverTests,{$ENDIF}
+  cblas;
 
 var
   ResultsWriter: TCustomResultsWriter;

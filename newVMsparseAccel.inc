@@ -226,6 +226,28 @@ begin
   AccelSolveWith(FNum, Bcopy.DataPtr, result.DataPtr, FN);
 end;
 
+{ Several right-hand sides, (N, k) with one in each column: a loop over
+  Solve, which is all the difference there is once the factorisation is
+  held. (The MKL body hands PARDISO all k at once.) }
+function TPardisoFactor.SolveMulti(const B: TVMobj): TVMobj;
+const
+  s = 'TPardisoFactor.SolveMulti : ';
+var
+  c, r, k: Integer;
+  col, x: TVMobj;
+begin
+  assert(B.Rows = FN, s+'B must have N rows');
+  k := B.Cols;
+  result := TVMobj.Create(FN, k);
+  col := TVMobj.Create(FN, 1);
+  for c := 0 to k-1 do
+  begin
+    for r := 0 to FN-1 do col.DataPtr[r] := B.DataPtr[r*k + c];
+    x := Solve(col);
+    for r := 0 to FN-1 do result.DataPtr[r*k + c] := x.DataPtr[r];
+  end;
+end;
+
 { Refactor: new values on the same pattern, the numerical factorisation
   alone (PARDISO's phase 22), reusing the symbolic one - the point of the
   class, and what makes it worth holding across a Newton iteration. The
