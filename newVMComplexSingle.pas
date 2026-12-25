@@ -288,6 +288,19 @@ function PowerSpectrum(const A: TVMobjC): TVMobjS; overload;  //complex signal -
 
 implementation
 
+{$IFDEF HAVE_LAPACKE}
+const
+  { The layout Invert and Det hand LAPACKE. Column-major on A's row-major
+    buffer means LAPACK sees A^T, and inv(A^T) = inv(A)^T, det(A^T) = det(A),
+    so the buffer read back row-major is still the answer: no transposing.
+    Used on a Mac, where AccelLAPACKE.pas passes column-major calls straight
+    to Accelerate but must copy row-major ones both ways (1000 x 1000
+    inverse: 10.3 ms against 13.1 ms; the old legacy dgetri_ path, which
+    used the same trick, 9.3 ms). Row-major elsewhere, unchanged: MKL and
+    ArmPL with this not measured. }
+  NoCopyLayout = {$IFDEF HAVE_ACCELERATE_LAPACK}CblasColMajor{$ELSE}CblasRowMajor{$ENDIF};
+{$ENDIF}
+
 function Cplx8(re,im: Single): TComplex8;
 begin
   result.re := re;
@@ -802,9 +815,9 @@ begin
   assert(A.Cols = A.Rows, s+'Matrix A must be square');
   result := CopyObjC(A);
   setlength(ipiv, A.rows);
-  info := lapacke_cgetrf(CBlasRowMajor, A.rows, A.cols, @result.Fdata[0], A.cols, @ipiv[0]);
+  info := lapacke_cgetrf(NoCopyLayout, A.rows, A.cols, @result.Fdata[0], A.cols, @ipiv[0]);
   assert(info = 0, s+'LAPACKE_cgetrf failed (singular matrix?), info='+IntToStr(info));
-  info := lapacke_cgetri(CBlasRowMajor, A.rows, @result.Fdata[0], A.cols, @ipiv[0]);
+  info := lapacke_cgetri(NoCopyLayout, A.rows, @result.Fdata[0], A.cols, @ipiv[0]);
   assert(info = 0, s+'LAPACKE_cgetri failed (singular matrix?), info='+IntToStr(info));
 end;
 {$ENDIF}
@@ -929,7 +942,7 @@ begin
   info := PurePascalLUC(@scratch.FData[0], A.rows, ipiv);
   {$ENDIF}
 {$ELSE}
-  info := lapacke_cgetrf(CBlasRowMajor, A.rows, A.cols, @scratch.Fdata[0], A.cols, @ipiv[0]);
+  info := lapacke_cgetrf(NoCopyLayout, A.rows, A.cols, @scratch.Fdata[0], A.cols, @ipiv[0]);
   assert(info >= 0, s+'LAPACKE_cgetrf reported an illegal argument, info='+IntToStr(info));
 {$ENDIF}
   sign := 1;

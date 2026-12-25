@@ -294,7 +294,7 @@ var
   HaveMKL, HaveIPPCore, HaveIPPVM, HaveIPPS, HaveIPP, HaveOpenBLAS, HaveFFTWD, HaveFFTWS, HaveFFTW,
   HaveAccelerate, HaveArmPL, HaveBLAS, HaveLAPACKE, HaveOpenCLLib, HaveclFFTLib, HaveOpenCL,
   HaveMetalLib, HaveMPSGraphLib, HaveMetal: Boolean;
-  HaveAccelSparse: Boolean;
+  HaveAccelSparse, HaveAccelLapack: Boolean;
   FoundName: string;
 
   procedure Report(const Label_: string; Found: Boolean; const Via: string);
@@ -345,8 +345,17 @@ begin
   {$ENDIF}
   Report('Arm Performance Libraries (ArmPL, cblas via libarmpl_lp64)', HaveArmPL, FoundName);
 
+  // Accelerate's new LAPACK (macOS 13.3+): LAPACK 3.9+ with the Fortran
+  // interface, exported as "<routine>$NEWLAPACK". AccelLAPACKE.pas supplies
+  // the row-major LAPACKE layer over it. Probe a routine of each type and
+  // a REAL function, not just the framework (which every Mac has).
+  HaveAccelLapack := ProbeSymbols(AccelerateCandidates,
+    ['dgesdd$NEWLAPACK', 'sgetrf$NEWLAPACK', 'zheevd$NEWLAPACK',
+     'cgees$NEWLAPACK', 'slange$NEWLAPACK'], FoundName);
+  Report('Accelerate new LAPACK ($NEWLAPACK, LAPACKE via AccelLAPACKE.pas)', HaveAccelLapack, FoundName);
+
   HaveBLAS := HaveOpenBLAS or HaveAccelerate or HaveArmPL;
-  HaveLAPACKE := HaveMKL or HaveArmPL;
+  HaveLAPACKE := HaveMKL or HaveArmPL or HaveAccelLapack;
 
   HaveFFTWD := ProbeLibrary(FFTWDoubleCandidates, FoundName);
   HaveFFTWS := ProbeLibrary(FFTWSingleCandidates, FoundName);
@@ -419,11 +428,13 @@ begin
   if HaveOpenCL     then WriteLn(OutFile, '{$DEFINE HAVE_OPENCL}     // OpenCL.dll+clFFT.dll both found - gates newVMCL.pas/TVMobjCL and its test registration');
   if HaveMetal      then WriteLn(OutFile, '{$DEFINE HAVE_METAL}      // Metal+MetalPerformanceShadersGraph found on Apple Silicon - gates newVMMetal.pas/TVMobjMTL and its test registration');
   if HaveAccelSparse then WriteLn(OutFile, '{$DEFINE HAVE_ACCELERATE_SPARSE} // Accelerate sparse solvers found - lets newVMsparse.pas build without MKL');
+  if HaveAccelLapack then WriteLn(OutFile, '{$DEFINE HAVE_ACCELERATE_LAPACK} // Accelerate new LAPACK ($NEWLAPACK) found - AccelLAPACKE.pas supplies LAPACKE_* over it');
   WriteLn(OutFile);
-  WriteLn(OutFile, '// Derived: true when a LAPACKE_* implementation is available from EITHER');
-  WriteLn(OutFile, '// MKL or Arm Performance Libraries (ArmPL exports a standard LAPACKE_* ABI');
-  WriteLn(OutFile, '// from its libarmpl_lp64.so alongside its cblas_* one - see oneapi.pas''s');
-  WriteLn(OutFile, '// LoadArmPLLAPACKEFunctions). Deliberately narrower than PUREPASCAL below:');
+  WriteLn(OutFile, '// Derived: true when a LAPACKE_* implementation is available from MKL,');
+  WriteLn(OutFile, '// Arm Performance Libraries (ArmPL exports a standard LAPACKE_* ABI from its');
+  WriteLn(OutFile, '// libarmpl_lp64 alongside its cblas_* one), or Accelerate''s new LAPACK');
+  WriteLn(OutFile, '// through AccelLAPACKE.pas - see oneapi.pas''s LoadUnixLAPACKEFunctions.');
+  WriteLn(OutFile, '// Deliberately narrower than PUREPASCAL below:');
   WriteLn(OutFile, '// gates only LinearSolve/Invert/Det/Id/EigDecompose (the routines that call');
   WriteLn(OutFile, '// LAPACKE_* and nothing else) across all four TVMobj* units, so ArmPL alone');
   WriteLn(OutFile, '// (no MKL) can take those specific routines off PUREPASCAL while VML/VSL/IPP-');
@@ -480,9 +491,10 @@ begin
     WriteLn('PUREPASCAL_BLAS will be active - no CBLAS-compatible backend found.');
   if HaveLAPACKE then
     WriteLn('HAVE_LAPACKE is active - LinearSolve/Invert/Det/Id/EigDecompose will use ',
-      IfThen(HaveMKL, 'MKL', 'Arm Performance Libraries'), '''s LAPACKE_*, not their PUREPASCAL fallback.')
+      IfThen(HaveMKL, 'MKL''s LAPACKE_*', IfThen(HaveAccelLapack, 'Accelerate''s new LAPACK (via AccelLAPACKE.pas)',
+        'Arm Performance Libraries''s LAPACKE_*')), ', not their PUREPASCAL fallback.')
   else
-    WriteLn('HAVE_LAPACKE is inactive - LinearSolve/Invert/Det/Id/EigDecompose will use their PUREPASCAL fallback (no MKL or ArmPL found).');
+    WriteLn('HAVE_LAPACKE is inactive - LinearSolve/Invert/Det/Id/EigDecompose will use their PUREPASCAL fallback (no MKL, ArmPL or Accelerate new LAPACK found).');
   if HaveOpenCL then
     WriteLn('HAVE_OPENCL is active - newVMCL.pas/TVMobjCL will build and its tests will run.')
   else

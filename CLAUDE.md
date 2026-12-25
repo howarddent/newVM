@@ -912,13 +912,14 @@ Detected directly:
 | `HAVE_FFTW` | both double and single FFTW found |
 | `HAVE_OPENCL` | OpenCL **and** clFFT both found — gates `newVMCL.pas` |
 | `HAVE_METAL` | Metal **and** MPSGraph found **and** AArch64 — gates `newVMMetal.pas` |
+| `HAVE_ACCELERATE_LAPACK` | Accelerate's new LAPACK (`$NEWLAPACK` symbols, macOS 13.3+) — `AccelLAPACKE.pas` supplies `LAPACKE_*` over it |
 
 Derived from those:
 
 - **`HAVE_BLAS`** — any of OpenBLAS / Accelerate / ArmPL.
-- **`HAVE_LAPACKE`** — a `LAPACKE_*` implementation from *either* MKL or
-  ArmPL (which exports a standard `LAPACKE_*` ABI alongside its `cblas_*`
-  one). Deliberately **narrower than `PUREPASCAL`**: it gates only
+- **`HAVE_LAPACKE`** — a `LAPACKE_*` implementation from MKL, ArmPL
+  (which exports a standard `LAPACKE_*` ABI alongside its `cblas_*`
+  one), or Accelerate's new LAPACK through `AccelLAPACKE.pas`. Deliberately **narrower than `PUREPASCAL`**: it gates only
   `LinearSolve`/`Invert`/`Det`/`Id`/`EigDecompose` — the routines that call
   `LAPACKE_*` and nothing else — so ArmPL alone can take those off the
   plain-Pascal path while the VML/VSL/IPP-dependent routines
@@ -971,8 +972,8 @@ describes:
     and leaves `HAVE_ARMPL` off for a flat-namespace build (printing a
     NOTE), so a future two-level ArmPL is picked up with no change here.
     Relinking `libarmpl_lp64.a` two-level would fix it but needs a Flang
-    runtime the package does not ship. LAPACK on a Mac is better reached
-    through Accelerate's own new LAPACK (`ACCELERATE_NEW_LAPACK`).
+    runtime the package does not ship. LAPACK on a Mac comes from
+    Accelerate's own new LAPACK instead - see "`AccelLAPACKE.pas`" below.
 - **Accelerate** is selected as `CBLASLib` on Darwin only when OpenBLAS
   *isn't* present (it defers to OpenBLAS, unlike ArmPL which wins). Two
   awkward details it forces, both handled at the `newVM.pas` call site
@@ -1664,8 +1665,8 @@ and do not assert on it; shape errors assert.
     non-singular, every Beta is 1.
   - `RCond` is exact, not an estimate.
   - QR's R can have a negative or complex diagonal.
-  This is what a Mac on Accelerate runs: Accelerate's Fortran LAPACK is
-  not bound here.
+  A Mac ran this until 2026-12-25; it now has `USE_LAPACKE` through
+  `AccelLAPACKE.pas` (Accelerate's new LAPACK), see below.
 - **Trap hit**: the fallback band solve first read whatever the caller
   had outside the band, because row exchanges bring those columns in. It
   now zeroes outside the band first; `TestBandSolve_*` covers it.
@@ -1680,13 +1681,69 @@ and do not assert on it; shape errors assert.
   `lazbuild`; 536/536 again built with `fpc -dPUREPASCAL
   -dNEWVM_NO_LAPACKE`; and both units' tests with the Windows-style
   runtime-loading branch forced on Linux (scratch copies, all 228 symbols
-  resolved by name). **Not run on Windows, macOS or the Pi.**
+  resolved by name). Not run on Windows or the Pi; macOS since
+  2026-12-25 (through `AccelLAPACKE.pas`, see below).
 - When forcing a define from the `fpc` command line, use a fresh `-FU`
   directory: FPC does not notice that a `.ppu` was built with different
   defines, and silently reuses it.
 - Not included: packed and RFP storage, expert drivers with refinement
   (`?gesvx`), mixed precision (`dsgesv`), LQ/RQ, Sylvester (`?trsyl`),
   generalised SVD, complex-symmetric solves.
+
+### `AccelLAPACKE.pas` (LAPACKE on a Mac, over Accelerate's new LAPACK)
+
+Added 2026-12-25. Accelerate has no LAPACKE, so before this a Mac ran
+`newVMlapack`'s plain-Pascal core and `LinearSolveZ`/`C` and
+`EigDecompose` on their fallbacks. Since macOS 13.3 Accelerate also ships
+LAPACK 3.9+ through the plain Fortran interface (column-major, every
+argument by pointer, no hidden string lengths, REAL functions returning
+float), exported as `<routine>$NEWLAPACK`. These are not the legacy
+`dgesdd_` symbols, which are LAPACK 3.2-era with the f2c ABI.
+
+- **What it is**: the 107 `LAPACKE_*` routines newVM calls (newVMlapack's
+  86 plus oneapi's 28, with 7 in both), written in Pascal with LAPACKE's
+  signatures. Each one does what reference LAPACKE's `_work` does: copies
+  row-major arguments to column-major (the same matrix in the other
+  storage order, so `uplo`/`trans` keep their meaning), queries and
+  allocates workspace, calls the Fortran routine, and copies the outputs
+  back. Column-major callers go straight through. `?lange` and `?laset`
+  need no copy (they treat the row-major array as column-major A^T,
+  swapping `'1'`/`'I'` and `'U'`/`'L'`).
+- **Hook-up**: `AccelLapackeProc('LAPACKE_x')` returns the shim.
+  `newVMlapack`'s `LapProc` and oneapi's `LoadUnixLAPACKEFunctions`
+  (renamed from `LoadArmPLLAPACKEFunctions`; `UnixLapackeProc` picks the
+  source) fetch them by name, as they do from ArmPL. No call site changed.
+  `newvmconfigure` probes five `$NEWLAPACK` symbols and sets
+  `HAVE_ACCELERATE_LAPACK`, which implies `HAVE_LAPACKE`.
+- **Loaded at run time** from the framework, like `cblas.pas`, so a binary
+  still starts on a Mac older than 13.3. FP exceptions are masked in its
+  `initialization` (LAPACK makes infinities on purpose).
+- **Generated**: one template per routine family expanded for s/d/c/z. The
+  generator is not in the repo; to add a routine, copy the nearest
+  family's body and add it to `LoadAll`, `Loaded` and `Shim`.
+- **Verified** on an M4 Max, macOS 26.6: full suite 638/638 with
+  `HAVE_LAPACKE` on (newVMlapack's 59 tests on the library path, real
+  `Schur` included, which asserts on the fallback); all 33 demos build.
+  `newVMbench` at N = 1000 against the previous Accelerate build:
+  `LinearSolveZ` 1507 to 16 ms, `LinearSolveC` 2848 to 9 ms, `InvertZ`
+  102 to 40 ms, `InvertC` 68 to 20 ms; `EigDecompose` (N = 100) 5.6 to
+  3.2 ms with the residual 1e-12 down to 6e-14.
+- **`Invert` and `Det` call LAPACKE column-major on a Mac**
+  (`NoCopyLayout` in each type unit): on A's row-major buffer that is A^T,
+  and inv(A^T) = inv(A)^T, det(A^T) = det(A), so no copies - the trick the
+  old legacy-`dgetri_` path used. Through the row-major shim real `Invert`
+  had slowed from 10.8 to 14.6 ms (double) and 5.0 to 8.0 ms (single); with
+  `NoCopyLayout` it is 10.9-11.9 and 5.4-5.7 ms, and `InvertZ`/`C` 36 and
+  17 ms (N = 1000, two runs). Measured alone, 1000 x 1000 best of 7:
+  legacy no-copy 9.3 ms, new LAPACK no-copy 10.3 ms, shim row-major
+  13.1 ms - the copies, not the library, cost the time. Other platforms
+  keep row-major (MKL and ArmPL with this not measured).
+- Real single `LinearSolve` is still slower than the old Accelerate path
+  (2.2 to 4.1 ms at N = 1000; double unchanged at 8 ms): it goes through
+  the row-major shim. The same trick would need `getrs` with `'T'` and
+  care for the cached `LU`/`fIpiv` that `LinearSolve` reuses.
+- `LinearSolveZ`/`C`'s "Accelerate `zgetrs_` crash bug" notes are about the
+  legacy symbols; `zgetrs$NEWLAPACK` through the shim passes the tests.
 
 ### `newVMvsl.pas` (random numbers, summary statistics, convolution and correlation)
 

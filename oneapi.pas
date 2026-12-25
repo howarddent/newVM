@@ -449,12 +449,14 @@ function MKL_Get_Max_Threads: Integer; cdecl; external;
     see CopyObj/SubMatrix's own comments for why they moved to cblas_?copy
     instead, so it's not repeated here) become runtime-resolved procedural
     vars instead, exactly mirroring the WINDOWS branch's own MKL-loader
-    pattern below - LoadArmPLLAPACKEFunctions (implementation section)
-    resolves them from Arm Performance Libraries' libarmpl_lp64.so, when
-    HAVE_ARMPL is defined (see newvmconfigure.lpr). If neither MKL nor
-    ArmPL is present these vars are simply never assigned and stay nil -
-    harmless, since every newVM*.pas call site is gated on the derived
-    HAVE_LAPACKE define (true only when HAVE_MKL or HAVE_ARMPL), so a nil
+    pattern below - LoadUnixLAPACKEFunctions (implementation section)
+    resolves them from Apple Accelerate's new LAPACK through
+    AccelLAPACKE.pas's row-major shims when HAVE_ACCELERATE_LAPACK is
+    defined, else from Arm Performance Libraries' libarmpl_lp64 when
+    HAVE_ARMPL is (see newvmconfigure.lpr). If none of MKL, Accelerate's
+    new LAPACK or ArmPL is present these vars are simply never assigned and
+    stay nil - harmless, since every newVM*.pas call site is gated on the
+    derived HAVE_LAPACKE define (true only when one of them is), so a nil
     var is never actually called in that configuration either. }
   type
     Tlapacke_dgetrf = function(matrix_layout: CBLAS_ORDER; m: Integer; n: Integer; a: PDouble; lda: Integer; ipiv: PInteger): Integer; cdecl;
@@ -517,8 +519,10 @@ function MKL_Get_Max_Threads: Integer; cdecl; external;
     lapacke_dpotrf : Tlapacke_dpotrf;
     lapacke_dsyev : Tlapacke_dsyev;
 
+  {$IF DEFINED(HAVE_ARMPL) OR DEFINED(HAVE_ACCELERATE_LAPACK)}
+  procedure LoadUnixLAPACKEFunctions;
+  {$ENDIF}
   {$IFDEF HAVE_ARMPL}
-  procedure LoadArmPLLAPACKEFunctions;
   //As MKLProc on Windows: in the interface for newVMlapack.pas, which binds
   //its own LAPACKE_* entry points.
   function ArmPLProc(const FuncName: AnsiString): Pointer;
@@ -1010,6 +1014,11 @@ procedure LoadIPPFunctions;
 
 implementation
 
+{$IF DEFINED(UNIX) AND NOT DEFINED(HAVE_MKL) AND DEFINED(HAVE_ACCELERATE_LAPACK)}
+uses
+  AccelLAPACKE;
+{$ENDIF}
+
 {$IFDEF UNIX}
 {$IFNDEF HAVE_MKL}
 {$IFDEF HAVE_ARMPL}
@@ -1056,41 +1065,59 @@ begin
     'named by $ARMPL_LIBRARIES), not just present on disk?');
 end;
 
-procedure LoadArmPLLAPACKEFunctions;
+{$ENDIF}
+
+{$IF DEFINED(HAVE_ARMPL) OR DEFINED(HAVE_ACCELERATE_LAPACK)}
+// Where the 28 lapacke_* vars come from without MKL: Accelerate's new
+// LAPACK through AccelLAPACKE.pas's row-major shims on a Mac (preferred
+// there - see newvmconfigure.lpr's IsTwoLevelDylib for why ArmPL is not
+// used on Darwin), else ArmPL.
+function UnixLapackeProc(const FuncName: AnsiString): Pointer;
+begin
+  {$IFDEF HAVE_ACCELERATE_LAPACK}
+  Result := AccelLapackeProc(FuncName);
+  assert(Result <> nil, 'OneAPI (Accelerate LAPACKE shim) : no "' + FuncName +
+    '" - AccelLAPACKE.pas lacks it, or Accelerate''s new LAPACK (macOS 13.3+) did not load');
+  {$ELSE}
+  Result := ArmPLProc(FuncName);
+  {$ENDIF}
+end;
+
+procedure LoadUnixLAPACKEFunctions;
 begin
   // ArmPL exports these under the same all-lowercase "LAPACKE_*" spelling
   // as MKL/reference LAPACKE (confirmed via nm -D against libarmpl_lp64.so),
   // unlike MKL's Windows dispatcher (see LoadMKLFunctions's own comment on
   // that) - so, unlike there, the casing passed to ArmPLProc doesn't need
   // to differ from the Pascal identifier itself.
-  pointer(lapacke_dgetrf) := ArmPLProc('LAPACKE_dgetrf');
-  pointer(lapacke_dgesv)  := ArmPLProc('LAPACKE_dgesv');
-  pointer(lapacke_sgesv)  := ArmPLProc('LAPACKE_sgesv');
-  pointer(lapacke_zgesv)  := ArmPLProc('LAPACKE_zgesv');
-  pointer(lapacke_cgesv)  := ArmPLProc('LAPACKE_cgesv');
-  pointer(lapacke_dlaset) := ArmPLProc('LAPACKE_dlaset');
-  pointer(lapacke_slaset) := ArmPLProc('LAPACKE_slaset');
-  pointer(lapacke_zlaset) := ArmPLProc('LAPACKE_zlaset');
-  pointer(lapacke_claset) := ArmPLProc('LAPACKE_claset');
-  pointer(lapacke_sgetrf) := ArmPLProc('LAPACKE_sgetrf');
-  pointer(lapacke_zgetrf) := ArmPLProc('LAPACKE_zgetrf');
-  pointer(lapacke_cgetrf) := ArmPLProc('LAPACKE_cgetrf');
-  pointer(lapacke_dgetri) := ArmPLProc('LAPACKE_dgetri');
-  pointer(lapacke_sgetri) := ArmPLProc('LAPACKE_sgetri');
-  pointer(lapacke_zgetri) := ArmPLProc('LAPACKE_zgetri');
-  pointer(lapacke_cgetri) := ArmPLProc('LAPACKE_cgetri');
-  pointer(lapacke_dgetrs) := ArmPLProc('LAPACKE_dgetrs');
-  pointer(lapacke_sgetrs) := ArmPLProc('LAPACKE_sgetrs');
-  pointer(lapacke_zgetrs) := ArmPLProc('LAPACKE_zgetrs');
-  pointer(lapacke_cgetrs) := ArmPLProc('LAPACKE_cgetrs');
-  pointer(lapacke_dgeev)  := ArmPLProc('LAPACKE_dgeev');
-  pointer(lapacke_sgeev)  := ArmPLProc('LAPACKE_sgeev');
-  pointer(lapacke_dgels)  := ArmPLProc('LAPACKE_dgels');
-  pointer(lapacke_dgeqrf) := ArmPLProc('LAPACKE_dgeqrf');
-  pointer(lapacke_dormqr) := ArmPLProc('LAPACKE_dormqr');
-  pointer(lapacke_dtrtri) := ArmPLProc('LAPACKE_dtrtri');
-  pointer(lapacke_dpotrf) := ArmPLProc('LAPACKE_dpotrf');
-  pointer(lapacke_dsyev) := ArmPLProc('LAPACKE_dsyev');
+  pointer(lapacke_dgetrf) := UnixLapackeProc('LAPACKE_dgetrf');
+  pointer(lapacke_dgesv)  := UnixLapackeProc('LAPACKE_dgesv');
+  pointer(lapacke_sgesv)  := UnixLapackeProc('LAPACKE_sgesv');
+  pointer(lapacke_zgesv)  := UnixLapackeProc('LAPACKE_zgesv');
+  pointer(lapacke_cgesv)  := UnixLapackeProc('LAPACKE_cgesv');
+  pointer(lapacke_dlaset) := UnixLapackeProc('LAPACKE_dlaset');
+  pointer(lapacke_slaset) := UnixLapackeProc('LAPACKE_slaset');
+  pointer(lapacke_zlaset) := UnixLapackeProc('LAPACKE_zlaset');
+  pointer(lapacke_claset) := UnixLapackeProc('LAPACKE_claset');
+  pointer(lapacke_sgetrf) := UnixLapackeProc('LAPACKE_sgetrf');
+  pointer(lapacke_zgetrf) := UnixLapackeProc('LAPACKE_zgetrf');
+  pointer(lapacke_cgetrf) := UnixLapackeProc('LAPACKE_cgetrf');
+  pointer(lapacke_dgetri) := UnixLapackeProc('LAPACKE_dgetri');
+  pointer(lapacke_sgetri) := UnixLapackeProc('LAPACKE_sgetri');
+  pointer(lapacke_zgetri) := UnixLapackeProc('LAPACKE_zgetri');
+  pointer(lapacke_cgetri) := UnixLapackeProc('LAPACKE_cgetri');
+  pointer(lapacke_dgetrs) := UnixLapackeProc('LAPACKE_dgetrs');
+  pointer(lapacke_sgetrs) := UnixLapackeProc('LAPACKE_sgetrs');
+  pointer(lapacke_zgetrs) := UnixLapackeProc('LAPACKE_zgetrs');
+  pointer(lapacke_cgetrs) := UnixLapackeProc('LAPACKE_cgetrs');
+  pointer(lapacke_dgeev)  := UnixLapackeProc('LAPACKE_dgeev');
+  pointer(lapacke_sgeev)  := UnixLapackeProc('LAPACKE_sgeev');
+  pointer(lapacke_dgels)  := UnixLapackeProc('LAPACKE_dgels');
+  pointer(lapacke_dgeqrf) := UnixLapackeProc('LAPACKE_dgeqrf');
+  pointer(lapacke_dormqr) := UnixLapackeProc('LAPACKE_dormqr');
+  pointer(lapacke_dtrtri) := UnixLapackeProc('LAPACKE_dtrtri');
+  pointer(lapacke_dpotrf) := UnixLapackeProc('LAPACKE_dpotrf');
+  pointer(lapacke_dsyev) := UnixLapackeProc('LAPACKE_dsyev');
 end;
 {$ENDIF}
 {$ENDIF}
@@ -1114,14 +1141,14 @@ end;
 
 {$IFDEF UNIX}
 {$IFNDEF HAVE_MKL}
-{$IFDEF HAVE_ARMPL}
+{$IF DEFINED(HAVE_ARMPL) OR DEFINED(HAVE_ACCELERATE_LAPACK)}
 // Unlike the rest of this unit's Unix side (MKL/IPP, resolved at link time
 // via the {$Linklib}s at the top of this file - no explicit init call
-// needed), ArmPL's LAPACKE_* is resolved at runtime, so it needs exactly
-// the same kind of initialization-section call the Windows MKL/IPP loaders
-// below get - see LoadArmPLLAPACKEFunctions's own comment above.
+// needed), ArmPL's or Accelerate's LAPACKE_* is resolved at runtime, so it
+// needs exactly the same kind of initialization-section call the Windows
+// MKL/IPP loaders below get - see LoadUnixLAPACKEFunctions above.
 initialization
-  LoadArmPLLAPACKEFunctions;
+  LoadUnixLAPACKEFunctions;
 {$ENDIF}
 {$ENDIF}
 {$ENDIF}
