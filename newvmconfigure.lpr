@@ -114,7 +114,12 @@ const
   // shared cache - LoadLibrary/dlopen still resolves this path correctly,
   // only filesystem-level tools like `file`/`nm` see a broken symlink).
   AccelerateCandidates: array of string = ('/System/Library/Frameworks/Accelerate.framework/Accelerate');
-  // ArmPL doesn't ship a Darwin build - left empty.
+  // ArmPL does ship a Darwin/arm64 build (verified 26.07: a free download
+  // from Arm, installing libarmpl_lp64.dylib under /opt/arm/armpl_<ver>_
+  // flang-<n>/lib, exporting 202 cblas_* and 2597 LAPACKE_* symbols). Its
+  // install directory is versioned and not on dyld's search path, so it
+  // is located at run time by ArmPLLibraryPath (ArmPLLocate.inc, shared
+  // with cblas.pas) rather than listed here - see the probe below.
   ArmPLCandidates: array of string = ();
   // Not verified on a Darwin machine - left empty rather than guessing,
   // same rationale as ArmPLCandidates on Windows above.
@@ -192,6 +197,48 @@ const
   first one that succeeds. Mirrors TryInitializeCBLAS's own
   LoadLibrary/success-check shape in cblas.pas, just without keeping the
   handle around afterwards. }
+{$I ArmPLLocate.inc}
+
+{$IFDEF DARWIN}
+{ True when the Mach-O dylib at Path was linked with a two-level namespace
+  (MH_TWOLEVEL, 0x80, in mach_header_64.flags at byte offset 24).
+
+  Why it matters for ArmPL: ArmPL 26.07's libarmpl_lp64.dylib is NOT
+  two-level, so dyld binds the library's calls to its own exported Fortran
+  symbols (snrm2_, slange_, dgesdd_, ...) to whichever loaded image exports
+  them first. Every newVM program on a Mac links Accelerate at build time
+  (AccelerateSparse.pas, the Metal units), so Accelerate is that image:
+  inside newVM, ArmPL's cblas_*/LAPACKE_* wrappers run Accelerate's code,
+  and Accelerate's legacy Fortran ABI returns REAL functions as double, so
+  every single-precision function result comes back wrong (NormS, NormC
+  and the _S/_C lange norms were 0 - 4 of 638 tests, found 2026-12-25).
+  Reproduced in a ten-line program: correct alone, 0 once
+  $linkframework Accelerate is added. A plain C/FPC program that does not
+  link Accelerate gets correct answers, so this is a newVM-on-Mac clash,
+  not an ArmPL bug as such. Relinking ArmPL's static archive two-level
+  would fix it but needs a Flang runtime the package does not ship. }
+function IsTwoLevelDylib(const Path: string): Boolean;
+const
+  MH_MAGIC_64 = $FEEDFACF;
+  MH_TWOLEVEL = $80;
+var
+  F: File;
+  Hdr: array[0..6] of LongWord;
+  Got: LongInt;
+begin
+  Result := False;
+  if not FileExists(Path) then Exit;
+  AssignFile(F, Path);
+  FileMode := 0;
+  {$I-} Reset(F, 1); {$I+}
+  if IOResult <> 0 then Exit;
+  BlockRead(F, Hdr, SizeOf(Hdr), Got);
+  CloseFile(F);
+  if Got <> SizeOf(Hdr) then Exit;
+  Result := (Hdr[0] = MH_MAGIC_64) and ((Hdr[6] and MH_TWOLEVEL) <> 0);
+end;
+{$ENDIF}
+
 function ProbeLibrary(const Candidates: array of string; out FoundAs: string): Boolean;
 var
   i: Integer;
@@ -247,7 +294,7 @@ var
   HaveMKL, HaveIPPCore, HaveIPPVM, HaveIPPS, HaveIPP, HaveOpenBLAS, HaveFFTWD, HaveFFTWS, HaveFFTW,
   HaveAccelerate, HaveArmPL, HaveBLAS, HaveLAPACKE, HaveOpenCLLib, HaveclFFTLib, HaveOpenCL,
   HaveMetalLib, HaveMPSGraphLib, HaveMetal: Boolean;
-  HaveAccelSparse: Boolean;
+  HaveAccelSparse, HaveAccelLapack: Boolean;
   FoundName: string;
 
   procedure Report(const Label_: string; Found: Boolean; const Via: string);
@@ -279,11 +326,36 @@ begin
   HaveAccelerate := ProbeLibrary(AccelerateCandidates, FoundName);
   Report('Apple Accelerate (CBLAS via vecLib)', HaveAccelerate, FoundName);
 
+  {$IFDEF DARWIN}
+  // Located, not listed (see ArmPLCandidates above). Probe symbols too: on
+  // a Mac, HAVE_ARMPL also switches cblas.pas off Accelerate, so only claim
+  // it for a library that really carries both interfaces newVM calls.
+  HaveArmPL := ProbeSymbols([ArmPLLibraryPath],
+    ['cblas_dgemm', 'LAPACKE_dgetrf', 'LAPACKE_dgesdd', 'LAPACKE_zgeev'], FoundName);
+  // ... and refuse a flat-namespace build: see IsTwoLevelDylib.
+  if HaveArmPL and not IsTwoLevelDylib(FoundName) then begin
+    WriteLn('  NOTE: ArmPL found at ', FoundName, ' but NOT USED - flat-namespace ',
+      'dylib; inside newVM its internals would run Accelerate''s Fortran code and ',
+      'single-precision function results come back wrong (see IsTwoLevelDylib).');
+    HaveArmPL := False;
+    FoundName := '';
+  end;
+  {$ELSE}
   HaveArmPL := ProbeLibrary(ArmPLCandidates, FoundName);
+  {$ENDIF}
   Report('Arm Performance Libraries (ArmPL, cblas via libarmpl_lp64)', HaveArmPL, FoundName);
 
+  // Accelerate's new LAPACK (macOS 13.3+): LAPACK 3.9+ with the Fortran
+  // interface, exported as "<routine>$NEWLAPACK". AccelLAPACKE.pas supplies
+  // the row-major LAPACKE layer over it. Probe a routine of each type and
+  // a REAL function, not just the framework (which every Mac has).
+  HaveAccelLapack := ProbeSymbols(AccelerateCandidates,
+    ['dgesdd$NEWLAPACK', 'sgetrf$NEWLAPACK', 'zheevd$NEWLAPACK',
+     'cgees$NEWLAPACK', 'slange$NEWLAPACK'], FoundName);
+  Report('Accelerate new LAPACK ($NEWLAPACK, LAPACKE via AccelLAPACKE.pas)', HaveAccelLapack, FoundName);
+
   HaveBLAS := HaveOpenBLAS or HaveAccelerate or HaveArmPL;
-  HaveLAPACKE := HaveMKL or HaveArmPL;
+  HaveLAPACKE := HaveMKL or HaveArmPL or HaveAccelLapack;
 
   HaveFFTWD := ProbeLibrary(FFTWDoubleCandidates, FoundName);
   HaveFFTWS := ProbeLibrary(FFTWSingleCandidates, FoundName);
@@ -356,11 +428,13 @@ begin
   if HaveOpenCL     then WriteLn(OutFile, '{$DEFINE HAVE_OPENCL}     // OpenCL.dll+clFFT.dll both found - gates newVMCL.pas/TVMobjCL and its test registration');
   if HaveMetal      then WriteLn(OutFile, '{$DEFINE HAVE_METAL}      // Metal+MetalPerformanceShadersGraph found on Apple Silicon - gates newVMMetal.pas/TVMobjMTL and its test registration');
   if HaveAccelSparse then WriteLn(OutFile, '{$DEFINE HAVE_ACCELERATE_SPARSE} // Accelerate sparse solvers found - lets newVMsparse.pas build without MKL');
+  if HaveAccelLapack then WriteLn(OutFile, '{$DEFINE HAVE_ACCELERATE_LAPACK} // Accelerate new LAPACK ($NEWLAPACK) found - AccelLAPACKE.pas supplies LAPACKE_* over it');
   WriteLn(OutFile);
-  WriteLn(OutFile, '// Derived: true when a LAPACKE_* implementation is available from EITHER');
-  WriteLn(OutFile, '// MKL or Arm Performance Libraries (ArmPL exports a standard LAPACKE_* ABI');
-  WriteLn(OutFile, '// from its libarmpl_lp64.so alongside its cblas_* one - see oneapi.pas''s');
-  WriteLn(OutFile, '// LoadArmPLLAPACKEFunctions). Deliberately narrower than PUREPASCAL below:');
+  WriteLn(OutFile, '// Derived: true when a LAPACKE_* implementation is available from MKL,');
+  WriteLn(OutFile, '// Arm Performance Libraries (ArmPL exports a standard LAPACKE_* ABI from its');
+  WriteLn(OutFile, '// libarmpl_lp64 alongside its cblas_* one), or Accelerate''s new LAPACK');
+  WriteLn(OutFile, '// through AccelLAPACKE.pas - see oneapi.pas''s LoadUnixLAPACKEFunctions.');
+  WriteLn(OutFile, '// Deliberately narrower than PUREPASCAL below:');
   WriteLn(OutFile, '// gates only LinearSolve/Invert/Det/Id/EigDecompose (the routines that call');
   WriteLn(OutFile, '// LAPACKE_* and nothing else) across all four TVMobj* units, so ArmPL alone');
   WriteLn(OutFile, '// (no MKL) can take those specific routines off PUREPASCAL while VML/VSL/IPP-');
@@ -417,9 +491,10 @@ begin
     WriteLn('PUREPASCAL_BLAS will be active - no CBLAS-compatible backend found.');
   if HaveLAPACKE then
     WriteLn('HAVE_LAPACKE is active - LinearSolve/Invert/Det/Id/EigDecompose will use ',
-      IfThen(HaveMKL, 'MKL', 'Arm Performance Libraries'), '''s LAPACKE_*, not their PUREPASCAL fallback.')
+      IfThen(HaveMKL, 'MKL''s LAPACKE_*', IfThen(HaveAccelLapack, 'Accelerate''s new LAPACK (via AccelLAPACKE.pas)',
+        'Arm Performance Libraries''s LAPACKE_*')), ', not their PUREPASCAL fallback.')
   else
-    WriteLn('HAVE_LAPACKE is inactive - LinearSolve/Invert/Det/Id/EigDecompose will use their PUREPASCAL fallback (no MKL or ArmPL found).');
+    WriteLn('HAVE_LAPACKE is inactive - LinearSolve/Invert/Det/Id/EigDecompose will use their PUREPASCAL fallback (no MKL, ArmPL or Accelerate new LAPACK found).');
   if HaveOpenCL then
     WriteLn('HAVE_OPENCL is active - newVMCL.pas/TVMobjCL will build and its tests will run.')
   else

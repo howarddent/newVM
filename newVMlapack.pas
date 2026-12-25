@@ -45,8 +45,10 @@ unit newVMlapack;
        USE_LAPACKE (HAVE_LAPACKE set by newvmconfigure, and
        NEWVM_NO_LAPACKE not defined): each routine is one or two LAPACKE
        calls. On Unix with MKL the entry points are link-time externals;
-       on Windows, and on Unix with ArmPL, they are procedural variables
-       filled in when this unit starts (OneAPI's MKLProc / ArmPLProc).
+       on Windows, on Unix with ArmPL, and on a Mac with Accelerate's new
+       LAPACK, they are procedural variables filled in when this unit
+       starts (OneAPI's MKLProc / ArmPLProc, or AccelLAPACKE.pas's
+       row-major shims over Accelerate's Fortran-interface routines).
        They are declared here, under lpk_* names, not in OneAPI.pas, so a
        program that does not use this unit does not depend on them.
 
@@ -82,7 +84,8 @@ unit newVMlapack;
 interface
 
 uses
-  Classes, SysUtils, Math, OneAPI, newVMI, newVM, newVMSingle, newVMComplex, newVMComplexSingle;
+  Classes, SysUtils, Math, OneAPI, newVMI, newVM, newVMSingle, newVMComplex, newVMComplexSingle
+  {$IFDEF HAVE_ACCELERATE_LAPACK}, AccelLAPACKE{$ENDIF};
 
 { Singular value decomposition, A = U * diag(S) * VT. S is a column of the
   min(m,n) singular values, largest first, in the matching real type. By
@@ -475,8 +478,12 @@ var
 
 function LapProc(const FuncName: AnsiString): Pointer;
 begin
-  {$IFDEF WINDOWS}
+  {$IF DEFINED(WINDOWS)}
   Result := MKLProc(FuncName);
+  {$ELSEIF DEFINED(HAVE_ACCELERATE_LAPACK)}
+  //a Mac: Accelerate's new LAPACK behind AccelLAPACKE.pas's row-major shims
+  Result := AccelLapackeProc(FuncName);
+  assert(Result <> nil, 'newVMlapack : no shim or Accelerate routine for "' + FuncName + '"');
   {$ELSE}
   Result := ArmPLProc(FuncName);
   {$ENDIF}

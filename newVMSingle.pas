@@ -221,6 +221,19 @@ function IFFTShift(const A: TVMobjS): TVMobjS; overload;
 
 implementation
 
+{$IFDEF HAVE_LAPACKE}
+const
+  { The layout Invert and Det hand LAPACKE. Column-major on A's row-major
+    buffer means LAPACK sees A^T, and inv(A^T) = inv(A)^T, det(A^T) = det(A),
+    so the buffer read back row-major is still the answer: no transposing.
+    Used on a Mac, where AccelLAPACKE.pas passes column-major calls straight
+    to Accelerate but must copy row-major ones both ways (1000 x 1000
+    inverse: 10.3 ms against 13.1 ms; the old legacy dgetri_ path, which
+    used the same trick, 9.3 ms). Row-major elsewhere, unchanged: MKL and
+    ArmPL with this not measured. }
+  NoCopyLayout = {$IFDEF HAVE_ACCELERATE_LAPACK}CblasColMajor{$ELSE}CblasRowMajor{$ENDIF};
+{$ENDIF}
+
 function calcoffsetS(r, c, cols: TDimS): integer;
 begin
   result := r*cols+c;
@@ -582,9 +595,45 @@ begin
 end;
   {$ENDIF}
 {$ELSE}
+{$IFDEF HAVE_ACCELERATE_LAPACK}
+var
+  n, nrhs, r, c : integer;
+  bcol : array of Single;
+{$ENDIF}
 begin
   assert(A.Cols = A.Rows,s+'Matrix A must be square');
   assert(A.Rows = B.Rows, s+'Matrix A and B have incompatible dimensions');
+{$IFDEF HAVE_ACCELERATE_LAPACK}
+  { No copies of A on a Mac (see NoCopyLayout): getrf factorises A's
+    row-major buffer column-major, i.e. A^T, and A x = b is solved as
+    (A^T)^T x = b, getrs with 'T'. A's buffer and fIpiv then hold the LU of
+    A^T; nothing but LinearSolve reads them, the convention the legacy
+    Accelerate body above used. An n x 1 B is the same buffer in either
+    layout; a wider one is put column-major for the call and back. As
+    LAPACKE_?gesv: if the factorisation fails, B is untouched. }
+  n := A.rows;
+  nrhs := B.cols;
+  result := 0;
+  if not A.LU then begin
+    setlength(A.fIpiv, n);
+    result := lapacke_sgetrf(CblasColMajor, n, n, @A.Fdata[0], n, @A.fIpiv[0]);
+    if result = 0 then A.fLUFactored := True;
+  end;
+  if result <> 0 then Exit;
+  if nrhs = 1 then
+    result := lapacke_sgetrs(CblasColMajor, 'T', n, 1, @A.Fdata[0], n, @A.fIpiv[0], @B.FData[0], n)
+  else begin
+    setlength(bcol, n*nrhs);
+    for r := 0 to n-1 do
+      for c := 0 to nrhs-1 do
+        bcol[c*n + r] := B.FData[r*nrhs + c];
+    result := lapacke_sgetrs(CblasColMajor, 'T', n, nrhs, @A.Fdata[0], n, @A.fIpiv[0], @bcol[0], n);
+    if result = 0 then
+      for r := 0 to n-1 do
+        for c := 0 to nrhs-1 do
+          B.FData[r*nrhs + c] := bcol[c*n + r];
+  end;
+{$ELSE}
   if A.LU then
     result := lapacke_sgetrs(CBlasRowMajor,'N',A.rows,B.cols,@A.Fdata[0],A.cols,@A.fIpiv[0],@B.FData[0],B.cols)
   else begin
@@ -592,6 +641,7 @@ begin
     result := lapacke_sgesv(CBlasRowMajor,A.rows,B.cols,@A.Fdata[0],A.cols,@A.fIpiv[0],@B.FData[0],B.cols);
     if result = 0 then A.fLUFactored := True;
   end;
+{$ENDIF}
 end;
 {$ENDIF}
 
@@ -663,9 +713,9 @@ begin
   assert(A.Cols = A.Rows, s+'Matrix A must be square');
   result := CopyObjS(A);
   setlength(ipiv, A.rows);
-  info := lapacke_sgetrf(CBlasRowMajor, A.rows, A.cols, result.DataPtr, A.cols, @ipiv[0]);
+  info := lapacke_sgetrf(NoCopyLayout, A.rows, A.cols, result.DataPtr, A.cols, @ipiv[0]);
   assert(info = 0, s+'LAPACKE_sgetrf failed (singular matrix?), info='+IntToStr(info));
-  info := lapacke_sgetri(CBlasRowMajor, A.rows, result.DataPtr, A.cols, @ipiv[0]);
+  info := lapacke_sgetri(NoCopyLayout, A.rows, result.DataPtr, A.cols, @ipiv[0]);
   assert(info = 0, s+'LAPACKE_sgetri failed (singular matrix?), info='+IntToStr(info));
 end;
 {$ENDIF}
@@ -801,7 +851,7 @@ begin
   info := PurePascalLUS(scratch.DataPtr, A.rows, ipiv);
   {$ENDIF}
 {$ELSE}
-  info := lapacke_sgetrf(CBlasRowMajor, A.rows, A.cols, scratch.DataPtr, A.cols, @ipiv[0]);
+  info := lapacke_sgetrf(NoCopyLayout, A.rows, A.cols, scratch.DataPtr, A.cols, @ipiv[0]);
   assert(info >= 0, s+'LAPACKE_sgetrf reported an illegal argument, info='+IntToStr(info));
 {$ENDIF}
   sign := 1;

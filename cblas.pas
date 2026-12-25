@@ -36,10 +36,17 @@ const
   // present (unlike the Accelerate case below, which defers to OpenBLAS) -
   // ArmPL is built to target the actual host AArch64 core, not a generic/
   // runtime-dispatched kernel set, so it's the better default when found.
-  // Requires /opt/arm/armpl_*/lib (or wherever it was installed) to be on
-  // the dynamic linker's search path - ArmPL's own installer does not add
-  // this itself (see the ld.so.conf.d entry added alongside the install).
+  // Linux: requires /opt/arm/armpl_*/lib (or wherever it was installed) to
+  // be on the dynamic linker's search path - ArmPL's own installer does not
+  // add this itself (see the ld.so.conf.d entry added alongside the
+  // install). Darwin: dyld has no such registry, so TryInitializeCBLAS
+  // swaps this bare name for ArmPLLibraryPath (ArmPLLocate.inc), which
+  // finds the installed dylib by absolute path.
+  {$IFDEF DARWIN}
+  CBLASLib = 'libarmpl_lp64.dylib';
+  {$ELSE}
   CBLASLib = 'libarmpl_lp64.so';
+  {$ENDIF}
   {$ELSE}
   {$IF DEFINED(DARWIN) AND DEFINED(HAVE_ACCELERATE) AND NOT DEFINED(HAVE_OPENBLAS)}
   // Apple's Accelerate framework exposes a standard, symbol-compatible
@@ -597,6 +604,10 @@ var
 function  InitializeCBLASANSI(Dependencies: array of string; const LibraryName: UnicodeString = ''): Integer; //needed as TLibraryLoadFunction
 function  TryInitializeCBLAS(Dependencies:  array of string; const LibraryName: Unicodestring = ''): Integer;
 function  InitializeCBLAS: Integer;
+// Where Arm Performance Libraries' LP64 library is on this machine - see
+// ArmPLLocate.inc. Declared whether or not HAVE_ARMPL is set, so
+// oneapi.pas's ArmPL LAPACKE loader and cblas share one answer.
+function  ArmPLLibraryPath: string;
 function  InitializeCBLAS(Dependencies:     array of string; const LibraryName: UnicodeString = ''): Integer;
 
 function  ReleaseCBLAS: Integer;
@@ -754,6 +765,8 @@ implementation
 {$IFDEF UNIX}
 uses dl;
 {$ENDIF}
+
+{$I ArmPLLocate.inc}
 
 
 var
@@ -1188,6 +1201,12 @@ begin
   N:=LibraryName;
   if (N='') then
     N:=CBLASDefaultLibrary;
+  {$IF DEFINED(HAVE_ARMPL) AND DEFINED(DARWIN)}
+  // The bare dylib name only resolves with DYLD_LIBRARY_PATH set; use the
+  // installed location instead (see ArmPLLocate.inc).
+  if (N=CBLASLib) then
+    N:=UnicodeString(ArmPLLibraryPath);
+  {$ENDIF}
   result:=InterlockedIncrement(RefCount);
 
   { Preload depedencies }
