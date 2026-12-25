@@ -744,6 +744,7 @@ type
     procedure TestPardisoFactorReusedMatchesPardisoSolve;
     procedure TestPardisoFactorSymmetricIndefinite;
     procedure TestPardisoFactorRefactorNewValues;
+    procedure TestSetSparseValues;
   end;
   {$ENDIF}
 
@@ -6609,6 +6610,72 @@ begin
       LU.Free;
     end;
     for i := 0 to 2 do AssertEquals(Xd[i,0], X[i,0], DblTol);
+  end;
+end;
+
+procedure TVMSparseTests.TestSetSparseValues;
+{ SetSparseValues refills a matrix's stored entries in its storage order
+  (row by row, columns ascending), keeping the pattern; a copy taken
+  before keeps the old values; and TPardisoFactor.Refactor on the refilled
+  matrix solves the new system. The triplets go in out of column order,
+  so the storage order is TripletsToSparse's sorted one, not theirs. }
+const
+  //A1 = [2 0 1; 0 3 1; 1 1 4], A2 = [5 0 -1; 0 2 3; 2 -1 6], stored as
+  //(0,0) (0,2) (1,1) (1,2) (2,0) (2,1) (2,2)
+  A1: array[0..2, 0..2] of Double = ((2, 0, 1), (0, 3, 1), (1, 1, 4));
+  A2: array[0..2, 0..2] of Double = ((5, 0, -1), (0, 2, 3), (2, -1, 6));
+var
+  RowIdx, ColIdx: TIntegerArray;
+  Val, NewVal: TDoubleArray;
+  A, Keep: TVMSparseMtx;
+  E, Col, B, X: TVMobj;
+  LU: TPardisoFactor;
+  i, j: Integer;
+  r: Double;
+begin
+  SetLength(RowIdx, 7); SetLength(ColIdx, 7); SetLength(Val, 7);
+  RowIdx[0]:=2; ColIdx[0]:=2; Val[0]:=4;
+  RowIdx[1]:=0; ColIdx[1]:=2; Val[1]:=1;
+  RowIdx[2]:=1; ColIdx[2]:=2; Val[2]:=1;
+  RowIdx[3]:=0; ColIdx[3]:=0; Val[3]:=2;
+  RowIdx[4]:=2; ColIdx[4]:=1; Val[4]:=1;
+  RowIdx[5]:=1; ColIdx[5]:=1; Val[5]:=3;
+  RowIdx[6]:=2; ColIdx[6]:=0; Val[6]:=1;
+  A := TripletsToSparse(3, 3, RowIdx, ColIdx, Val);
+  AssertEquals('NonZeros', 7, A.NonZeros);
+  Keep := A;
+  LU := TPardisoFactor.Create(A, 11);
+  try
+    SetLength(NewVal, 7);
+    NewVal[0]:=5; NewVal[1]:=-1; NewVal[2]:=2; NewVal[3]:=3;
+    NewVal[4]:=2; NewVal[5]:=-1; NewVal[6]:=6;
+    SetSparseValues(A, NewVal);
+    AssertEquals('NonZeros kept', 7, A.NonZeros);
+    //every column of A and of Keep, as A e_j
+    for j := 0 to 2 do
+    begin
+      E := TVMobj.Create(3, 1);
+      E[j, 0] := 1;
+      Col := SparseMatMult(A, E);
+      for i := 0 to 2 do
+        AssertEquals(Format('A2[%d,%d]', [i, j]), A2[i, j], Col[i, 0], DblTol);
+      Col := SparseMatMult(Keep, E);
+      for i := 0 to 2 do
+        AssertEquals(Format('copy keeps A1[%d,%d]', [i, j]), A1[i, j], Col[i, 0], DblTol);
+    end;
+    //Refactor on the refilled matrix solves A2 x = b
+    LU.Refactor(A);
+    B := TVMobj.Create(3, 1);
+    B[0, 0] := 1; B[1, 0] := 2; B[2, 0] := 3;
+    X := LU.Solve(B);
+    for i := 0 to 2 do
+    begin
+      r := -B[i, 0];
+      for j := 0 to 2 do r := r + A2[i, j]*X[j, 0];
+      AssertEquals(Format('residual row %d', [i]), 0.0, r, 1e-12);
+    end;
+  finally
+    LU.Free;
   end;
 end;
 

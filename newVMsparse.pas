@@ -133,6 +133,15 @@ function SparseDiag(const A: TVMSparseMtx): TVMobj;
   port's penalty-method Dirichlet BC imposition. }
 procedure SetDiagonal(var A: TVMSparseMtx; const Diag: TVMobj);
 
+{ New values for A's stored entries, its pattern unchanged: Val holds
+  NonZeros numbers in A's own storage order - row by row, columns
+  ascending within a row, the order TripletsToSparse sorts them into. For
+  Newton iterations on a fixed pattern: build A once with TripletsToSparse,
+  then refill it here and TPardisoFactor.Refactor it, instead of
+  rebuilding the CSR arrays every iteration. A copy of A taken before
+  keeps its old values (the values array is made unique first). }
+procedure SetSparseValues(var A: TVMSparseMtx; const Val: TDoubleArray);
+
 { A+B, both same shape - replaces MtxVec's 3-arg sparse .Add(A,B,nzHint);
   no hint needed, CSR merge sizes itself. Used by transient/nonlinear FEM4
   solves to combine mass+stiffness into one effective system matrix every
@@ -431,6 +440,18 @@ begin
     for k := A.FRowPtr[r] to A.FRowPtr[r+1]-1 do
       if A.FColInd[k] = r then
         A.FValues[k] := Diag.DataPtr[r];
+end;
+
+procedure SetSparseValues(var A: TVMSparseMtx; const Val: TDoubleArray);
+const
+  s = 'Procedure SetSparseValues : ';
+begin
+  assert(Length(Val) = A.NonZeros, s+'Val must hold one value for each of A''s NonZeros stored entries');
+  if Length(Val) = 0 then Exit;
+  //SetLength to the same length makes FValues unique, so a record copied
+  //from A before this call (sharing the array) keeps its values
+  SetLength(A.FValues, Length(A.FValues));
+  Move(Val[0], A.FValues[0], Length(Val)*SizeOf(Double));
 end;
 
 function SparseAdd(const A, B: TVMSparseMtx): TVMSparseMtx;
