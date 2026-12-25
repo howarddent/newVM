@@ -2095,6 +2095,19 @@ stencils are narrow enough that a general-purpose sort would buy nothing.
   CSC. Used by the FEM4 port's penalty-method Dirichlet BC imposition.
   Only overwrites diagonal entries that are already structurally present
   — it cannot introduce one (see the missing-diagonal note below).
+- `SetSparseValues(var A, Val)` (added 2026-12-25) replaces all of `A`'s
+  stored values, pattern unchanged; `Val` has `NonZeros` entries in A's
+  storage order (row by row, columns ascending - `TripletsToSparse`'s
+  order). For Newton iterations on a fixed pattern: build A once, then
+  refill it and `TPardisoFactor.Refactor` it rather than calling
+  `TripletsToSparse` every iteration. `TripletsToSparse` insertion-sorts
+  each row, so on triplets in arbitrary column order it costs
+  O(row length^2) a row: anaesthesia-sims' LeftVentricle (order-2 hexes,
+  rows of a few hundred) spent 11 of 19.8 s a beat there; sorting its
+  pattern once brought that to 2.7 s, and refilling with this to 0.2 s
+  (8.6 s a beat). It makes the values array unique first, so a copy of A
+  taken before keeps its values (`TestSetSparseValues` checks this; it
+  fails without that line).
 - `SparseAdd(A, B)` is a standard two-cursor CSR row merge. Replaces
   MtxVec's 3-argument sparse `.Add(A, B, nzHint)`; no non-zero hint is
   needed since the merge sizes itself (allocate `A.NonZeros+B.NonZeros`
