@@ -238,7 +238,7 @@ interface
 uses
   Classes, SysUtils, Math, Graphics, Controls, LResources,
   IntfGraphics, FPImage, FPWritePNG,
-  GL, OpenGLContext,
+  GL, OpenGLContext, uVMGLControl,
   {$IFDEF LINUX}
   GLX,
   {$ENDIF}
@@ -439,7 +439,7 @@ type
 
   { TVMPlot2D }
 
-  TVMPlot2D = class(TOpenGLControl)
+  TVMPlot2D = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FXData: array[0..VMPlotMaxSeries - 1] of TVMPlotSeriesData;
     FYData: array[0..VMPlotMaxSeries - 1] of TVMPlotSeriesData;

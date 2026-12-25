@@ -49,7 +49,7 @@ unit umriview;
 interface
 
 uses
-  Classes, SysUtils, Math, Controls, Graphics, GL, GLU, OpenGLContext,
+  Classes, SysUtils, Math, Controls, Graphics, GL, GLU, OpenGLContext, uVMGLControl,
   IntfGraphics, FPImage, FPWritePNG, umrimodel;
 
 const
@@ -62,7 +62,7 @@ type
   TMRISegArray = array of TMRISeg;
 
   { TMRIView }
-  TMRIView = class(TOpenGLControl)
+  TMRIView = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FModel: TMRIMagnet;
     FLevels: array[0..MRILevelCount - 1] of Double;

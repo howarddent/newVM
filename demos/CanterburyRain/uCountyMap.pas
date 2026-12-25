@@ -53,7 +53,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, Graphics,
   FPImage, FPWritePNG,
-  GL, OpenGLContext,
+  GL, OpenGLContext, uVMGLControl,
   uCountyRain;
 
 type
@@ -62,7 +62,7 @@ type
 
   { TCountyMapView }
 
-  TCountyMapView = class(TOpenGLControl)
+  TCountyMapView = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FValues: TCountyValues;
     FHasValues: Boolean;

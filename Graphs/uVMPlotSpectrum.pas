@@ -135,7 +135,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, LCLType, Graphics, LResources,
   IntfGraphics, FPImage, ExtCtrls,
-  GL, GLU, OpenGLContext,
+  GL, GLU, OpenGLContext, uVMGLControl,
   newVM;
 
 type
@@ -161,7 +161,7 @@ type
 
   { TVMPlotSpectrum }
 
-  TVMPlotSpectrum = class(TOpenGLControl)
+  TVMPlotSpectrum = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FSlices: array of TVMPlotSpectrumSlice;   // index 0 = most recently added
     FFadeSeconds: Double;
