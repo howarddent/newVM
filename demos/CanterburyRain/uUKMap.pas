@@ -41,7 +41,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, Graphics,
   FPImage, FPWritePNG,
-  GL, OpenGLContext,
+  GL, OpenGLContext, uVMGLControl,
   uPlaces;
 
 type
@@ -49,7 +49,7 @@ type
 
   { TUKMapView }
 
-  TUKMapView = class(TOpenGLControl)
+  TUKMapView = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FSelected: Integer;
     FOnSelectPlace: TSelectPlaceEvent;

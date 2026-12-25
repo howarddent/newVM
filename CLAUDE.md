@@ -5703,6 +5703,25 @@ packages. Compiled binaries and each demo's own `lib/` output are
 
 ### `Graphs/`
 
+**Every OpenGL view descends from `TVMGLControl` (`Graphs/uVMGLControl.pas`),
+not `TOpenGLControl`** (2026-12-25): the five `TVMPlot*` controls and the
+demos' `TCountyMapView`, `TUKMapView`, `TKentMapView`, `TMRIView`,
+`TRFCoilView`. Do the same for any new one. It works round a leak in the
+LCL's Cocoa widgetset: a paint message without a DC goes `PaintHandler` ->
+`BeginPaint` -> `GetDC`, which for an OpenGL view creates a new
+`TCocoaContext` (plus default brush and region, ~230 bytes), and Cocoa's
+`EndPaint` (the base one, returning 1) never calls `ReleaseDC`. One leak
+per repaint, so rotating a plot by dragging left thousands of blocks in
+heaptrc's exit dump (reported on `3DChebBVP`). `TVMGLControl.WMPaint`
+takes the DC itself with `GetDC`, passes it down so `BeginPaint` is
+skipped, and frees it with `ReleaseDC`; GL rendering never uses that DC.
+Found by symbolising heaptrc's traces with `atos` (the slide from a
+function address the program printed); a scripted session on
+`3DChebBVP` went from 71 unfreed blocks to the 2 size-0 ones every newVM
+program shows. Cocoa only; other widgetsets call straight through.
+`healthKent.lpi` gained `../../Graphs` on its unit path for it, and the
+package lists the unit.
+
 Two standalone Lazarus GUI projects (same shape as `demos/` - own
 `.lpi`/`.lpr`/form unit/`.lfm`, built against the top-level units in place
 via `OtherUnitFiles=../..`) demonstrating OpenGL-rendered 2D/3D graphs of

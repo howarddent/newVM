@@ -8,7 +8,7 @@ unit newvmgraphs;
 interface
 
 uses
-  uVMPlot2D, uVMPlot3D, uVMPlotStack, uVMSpeech, LazarusPackageIntf;
+  uVMPlot2D, uVMPlot3D, uVMPlotStack, uVMSpeech, uVMGLControl, LazarusPackageIntf;
 
 implementation
 

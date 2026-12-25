@@ -36,13 +36,13 @@ unit urfcoilview;
 interface
 
 uses
-  Classes, SysUtils, Math, Controls, Graphics, GL, GLU, OpenGLContext,
+  Classes, SysUtils, Math, Controls, Graphics, GL, GLU, OpenGLContext, uVMGLControl,
   FPImage, FPWritePNG, urfcoilmodel;
 
 type
 
   { TRFCoilView }
-  TRFCoilView = class(TOpenGLControl)
+  TRFCoilView = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   protected
     FLegLen: Double;                 { 0: a length for show }
     FModel: TRFCoil;

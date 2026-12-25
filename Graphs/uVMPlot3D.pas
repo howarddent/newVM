@@ -56,7 +56,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, LCLType, Graphics, LResources,
   IntfGraphics, FPImage,
-  GL, GLU, OpenGLContext,
+  GL, GLU, OpenGLContext, uVMGLControl,
   {$IFDEF LINUX}
   GLX,
   {$ENDIF}
@@ -94,7 +94,7 @@ type
   // an option.
   TVMPlot3DAxisStyle = (pasCentred, pasBox);
 
-  TVMPlot3D = class(TOpenGLControl)
+  TVMPlot3D = class(TVMGLControl)  // not TOpenGLControl: see uVMGLControl.pas (Cocoa paint leak)
   private
     FRows, FCols: Integer;
     FVerts: array of array of TVMPlotSurfaceVertex;

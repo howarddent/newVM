@@ -100,7 +100,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, LCLType, Graphics, LResources,
   IntfGraphics, FPImage, ExtCtrls,
-  GL, GLU, OpenGLContext,
+  GL, GLU, OpenGLContext, uVMGLControl,
   newVM;
 
 type
@@ -122,7 +122,7 @@ type
 
   { TVMPlotWaterfall }
 
-  TVMPlotWaterfall = class(TOpenGLControl)
+  TVMPlotWaterfall = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FRows: array of TVMPlotWaterfallRow;   // index 0 = most recently added
     FScrollRate: Double;

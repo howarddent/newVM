@@ -87,7 +87,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, Graphics,
   IntfGraphics, FPImage, FPWritePNG,
-  GL, OpenGLContext,
+  GL, OpenGLContext, uVMGLControl,
   uKentData, uKentRelief;
 
 type
@@ -106,7 +106,7 @@ type
 
   { TKentMapView }
 
-  TKentMapView = class(TOpenGLControl)
+  TKentMapView = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FMode: TKentColourMode;
     FDomain: Integer;

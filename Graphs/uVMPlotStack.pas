@@ -174,7 +174,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, LCLType, Graphics, LResources,
   IntfGraphics, FPImage, ExtCtrls,
-  GL, GLU, OpenGLContext,
+  GL, GLU, OpenGLContext, uVMGLControl,
   newVM;
 
 type
@@ -214,7 +214,7 @@ type
 
   { TVMPlotStack }
 
-  TVMPlotStack = class(TOpenGLControl)
+  TVMPlotStack = class(TVMGLControl)  // not TOpenGLControl: see Graphs/uVMGLControl.pas (Cocoa paint leak)
   private
     FSlices: array of TVMPlotStackSlice;   // index 0 = most recently added
     FMaxSeries: Integer;
