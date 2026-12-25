@@ -953,6 +953,26 @@ describes:
   needs no special handling. When ArmPL is absent these vars are simply
   never assigned and stay nil, which is safe because `HAVE_LAPACKE` gates
   every call site.
+  - **On macOS ArmPL is located but refused** (2026-12-25). ArmPL does
+    ship for Apple Silicon (26.07: free, installs to
+    `/opt/arm/armpl_26.07_flang-22/lib`, exports every `cblas_*` and
+    `LAPACKE_*` newVM calls). `ArmPLLocate.inc` (shared by `cblas.pas` and
+    `newvmconfigure.lpr`) finds it via `$ARMPL_LIBRARIES`, then the newest
+    `/opt/arm/armpl_*`, then the bare name. But its dylib is
+    **flat-namespace** (no `MH_TWOLEVEL`), so its calls to its own Fortran
+    symbols (`snrm2_`, `slange_`, `dgesdd_`, ...) bind to the first loaded
+    image exporting them - Accelerate, which every newVM program on a Mac
+    links (`AccelerateSparse.pas`, Metal). Inside newVM "ArmPL" therefore
+    runs Accelerate's code, and Accelerate's legacy Fortran ABI returns
+    REAL functions as double: with it forced on, 634/638, `NormS`/`NormC`
+    and the `_S`/`_C` lange norms returning 0. A ten-line program is
+    correct alone and returns 0 once `{$linkframework Accelerate}` is
+    added. `newvmconfigure`'s `IsTwoLevelDylib` reads the Mach-O header
+    and leaves `HAVE_ARMPL` off for a flat-namespace build (printing a
+    NOTE), so a future two-level ArmPL is picked up with no change here.
+    Relinking `libarmpl_lp64.a` two-level would fix it but needs a Flang
+    runtime the package does not ship. LAPACK on a Mac is better reached
+    through Accelerate's own new LAPACK (`ACCELERATE_NEW_LAPACK`).
 - **Accelerate** is selected as `CBLASLib` on Darwin only when OpenBLAS
   *isn't* present (it defers to OpenBLAS, unlike ArmPL which wins). Two
   awkward details it forces, both handled at the `newVM.pas` call site

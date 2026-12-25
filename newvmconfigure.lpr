@@ -114,7 +114,12 @@ const
   // shared cache - LoadLibrary/dlopen still resolves this path correctly,
   // only filesystem-level tools like `file`/`nm` see a broken symlink).
   AccelerateCandidates: array of string = ('/System/Library/Frameworks/Accelerate.framework/Accelerate');
-  // ArmPL doesn't ship a Darwin build - left empty.
+  // ArmPL does ship a Darwin/arm64 build (verified 26.07: a free download
+  // from Arm, installing libarmpl_lp64.dylib under /opt/arm/armpl_<ver>_
+  // flang-<n>/lib, exporting 202 cblas_* and 2597 LAPACKE_* symbols). Its
+  // install directory is versioned and not on dyld's search path, so it
+  // is located at run time by ArmPLLibraryPath (ArmPLLocate.inc, shared
+  // with cblas.pas) rather than listed here - see the probe below.
   ArmPLCandidates: array of string = ();
   // Not verified on a Darwin machine - left empty rather than guessing,
   // same rationale as ArmPLCandidates on Windows above.
@@ -192,6 +197,48 @@ const
   first one that succeeds. Mirrors TryInitializeCBLAS's own
   LoadLibrary/success-check shape in cblas.pas, just without keeping the
   handle around afterwards. }
+{$I ArmPLLocate.inc}
+
+{$IFDEF DARWIN}
+{ True when the Mach-O dylib at Path was linked with a two-level namespace
+  (MH_TWOLEVEL, 0x80, in mach_header_64.flags at byte offset 24).
+
+  Why it matters for ArmPL: ArmPL 26.07's libarmpl_lp64.dylib is NOT
+  two-level, so dyld binds the library's calls to its own exported Fortran
+  symbols (snrm2_, slange_, dgesdd_, ...) to whichever loaded image exports
+  them first. Every newVM program on a Mac links Accelerate at build time
+  (AccelerateSparse.pas, the Metal units), so Accelerate is that image:
+  inside newVM, ArmPL's cblas_*/LAPACKE_* wrappers run Accelerate's code,
+  and Accelerate's legacy Fortran ABI returns REAL functions as double, so
+  every single-precision function result comes back wrong (NormS, NormC
+  and the _S/_C lange norms were 0 - 4 of 638 tests, found 2026-12-25).
+  Reproduced in a ten-line program: correct alone, 0 once
+  $linkframework Accelerate is added. A plain C/FPC program that does not
+  link Accelerate gets correct answers, so this is a newVM-on-Mac clash,
+  not an ArmPL bug as such. Relinking ArmPL's static archive two-level
+  would fix it but needs a Flang runtime the package does not ship. }
+function IsTwoLevelDylib(const Path: string): Boolean;
+const
+  MH_MAGIC_64 = $FEEDFACF;
+  MH_TWOLEVEL = $80;
+var
+  F: File;
+  Hdr: array[0..6] of LongWord;
+  Got: LongInt;
+begin
+  Result := False;
+  if not FileExists(Path) then Exit;
+  AssignFile(F, Path);
+  FileMode := 0;
+  {$I-} Reset(F, 1); {$I+}
+  if IOResult <> 0 then Exit;
+  BlockRead(F, Hdr, SizeOf(Hdr), Got);
+  CloseFile(F);
+  if Got <> SizeOf(Hdr) then Exit;
+  Result := (Hdr[0] = MH_MAGIC_64) and ((Hdr[6] and MH_TWOLEVEL) <> 0);
+end;
+{$ENDIF}
+
 function ProbeLibrary(const Candidates: array of string; out FoundAs: string): Boolean;
 var
   i: Integer;
@@ -279,7 +326,23 @@ begin
   HaveAccelerate := ProbeLibrary(AccelerateCandidates, FoundName);
   Report('Apple Accelerate (CBLAS via vecLib)', HaveAccelerate, FoundName);
 
+  {$IFDEF DARWIN}
+  // Located, not listed (see ArmPLCandidates above). Probe symbols too: on
+  // a Mac, HAVE_ARMPL also switches cblas.pas off Accelerate, so only claim
+  // it for a library that really carries both interfaces newVM calls.
+  HaveArmPL := ProbeSymbols([ArmPLLibraryPath],
+    ['cblas_dgemm', 'LAPACKE_dgetrf', 'LAPACKE_dgesdd', 'LAPACKE_zgeev'], FoundName);
+  // ... and refuse a flat-namespace build: see IsTwoLevelDylib.
+  if HaveArmPL and not IsTwoLevelDylib(FoundName) then begin
+    WriteLn('  NOTE: ArmPL found at ', FoundName, ' but NOT USED - flat-namespace ',
+      'dylib; inside newVM its internals would run Accelerate''s Fortran code and ',
+      'single-precision function results come back wrong (see IsTwoLevelDylib).');
+    HaveArmPL := False;
+    FoundName := '';
+  end;
+  {$ELSE}
   HaveArmPL := ProbeLibrary(ArmPLCandidates, FoundName);
+  {$ENDIF}
   Report('Arm Performance Libraries (ArmPL, cblas via libarmpl_lp64)', HaveArmPL, FoundName);
 
   HaveBLAS := HaveOpenBLAS or HaveAccelerate or HaveArmPL;

@@ -1020,9 +1020,12 @@ implementation
 // the VML/VSL/MKL-utility symbols those cover too - ArmPL doesn't provide
 // drop-in replacements for those under matching names, so Sin/Cos/
 // fillRandom/etc stay on their PUREPASCAL fallback regardless of ArmPL).
-const
-  ArmPLLapackeLib = 'libarmpl_lp64.so';
+// The library file comes from cblas.ArmPLLibraryPath (ArmPLLocate.inc): the
+// bare soname on Linux, the installed dylib's absolute path on Darwin, where
+// dyld has no ld.so.conf.d equivalent. The same file cblas loads, so
+// dlopen hands back the one image already mapped.
 var
+  ArmPLLapackeLib: string = '';
   ArmPLLibHandle: TLibHandle = NilHandle;
   ArmPLLibTried: Boolean = False;
 
@@ -1030,6 +1033,7 @@ function GetArmPLHandle: TLibHandle;
 begin
   if not ArmPLLibTried then begin
     ArmPLLibTried := True;
+    ArmPLLapackeLib := ArmPLLibraryPath;
     ArmPLLibHandle := LoadLibrary(ArmPLLapackeLib);
   end;
   Result := ArmPLLibHandle;
@@ -1048,7 +1052,8 @@ begin
   assert(Result <> nil, s + 'could not locate "' + FuncName + '" in ' +
     ArmPLLapackeLib + ' - is Arm Performance Libraries'' lib directory ' +
     '(e.g. /opt/arm/armpl_*/lib) registered with the dynamic linker ' +
-    '(ldconfig/ld.so.conf.d), not just present on disk?');
+    '(ldconfig/ld.so.conf.d on Linux; on macOS installed under /opt/arm or ' +
+    'named by $ARMPL_LIBRARIES), not just present on disk?');
 end;
 
 procedure LoadArmPLLAPACKEFunctions;
