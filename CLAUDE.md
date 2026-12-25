@@ -1738,10 +1738,19 @@ float), exported as `<routine>$NEWLAPACK`. These are not the legacy
   legacy no-copy 9.3 ms, new LAPACK no-copy 10.3 ms, shim row-major
   13.1 ms - the copies, not the library, cost the time. Other platforms
   keep row-major (MKL and ArmPL with this not measured).
-- Real single `LinearSolve` is still slower than the old Accelerate path
-  (2.2 to 4.1 ms at N = 1000; double unchanged at 8 ms): it goes through
-  the row-major shim. The same trick would need `getrs` with `'T'` and
-  care for the cached `LU`/`fIpiv` that `LinearSolve` reuses.
+- **`LinearSolve` (all four types) does the same on a Mac**: `getrf`
+  column-major on A's buffer (= A^T) and `getrs` with `'T'`, since
+  (A^T)^T x = b. A's buffer and `fIpiv` then cache the LU of A^T - nothing
+  but `LinearSolve` reads them, as with the legacy Accelerate body. An
+  n x 1 B is the same buffer in both layouts, so the usual solve copies
+  nothing; a wider B is put column-major for the call and back. N = 1000,
+  three runs, against the row-major shim and the old legacy path: double
+  3.7-4.1 ms (8.0, 8.1), single 1.9-2.0 ms (4.1, 2.2), complex double
+  13.7-14.2 ms (15.9, 1507), complex single 7.5-8.1 ms (8.5, 2848).
+  `TestLinearSolveMultiRHS` (one per type, 642 tests now) covers the wide
+  B and reuse of the factorisation with an unsymmetric A; the other
+  `LinearSolve` tests have one column only. Swapping the `'T'` for `'N'`
+  fails it, along with the one-column tests and five ODE tests.
 - `LinearSolveZ`/`C`'s "Accelerate `zgetrs_` crash bug" notes are about the
   legacy symbols; `zgetrs$NEWLAPACK` through the shim passes the tests.
 

@@ -141,6 +141,7 @@ type
     procedure TestMatMultDimMismatchAsserts;
     procedure TestLinearSolveRecoversRHS;
     procedure TestLinearSolveReusesFactorization;
+    procedure TestLinearSolveMultiRHS;
     procedure TestLinearSolveNonSquareAsserts;
     procedure TestInvertRecoversIdentity;
     procedure TestInvertNonSquareAsserts;
@@ -240,6 +241,7 @@ type
     procedure TestMatMultDimMismatchAsserts;
     procedure TestLinearSolveRecoversRHS;
     procedure TestLinearSolveReusesFactorization;
+    procedure TestLinearSolveMultiRHS;
     procedure TestLinearSolveNonSquareAsserts;
     procedure TestInvertRecoversIdentity;
     procedure TestInvertNonSquareAsserts;
@@ -340,6 +342,7 @@ type
     procedure TestMatMultDimMismatchAsserts;
     procedure TestLinearSolveRecoversRHS;
     procedure TestLinearSolveReusesFactorization;
+    procedure TestLinearSolveMultiRHS;
     procedure TestLinearSolveNonSquareAsserts;
     procedure TestInvertRecoversIdentity;
     procedure TestInvertNonSquareAsserts;
@@ -454,6 +457,7 @@ type
     procedure TestMatMultDimMismatchAsserts;
     procedure TestLinearSolveRecoversRHS;
     procedure TestLinearSolveReusesFactorization;
+    procedure TestLinearSolveMultiRHS;
     procedure TestLinearSolveNonSquareAsserts;
     procedure TestInvertRecoversIdentity;
     procedure TestInvertNonSquareAsserts;
@@ -1201,6 +1205,42 @@ begin
   X2 := MatMult(Akeep, B2);
   for i := 0 to N-1 do
     AssertEquals(Format('B2 row %d', [i]), Bkeep2[i, 0], X2[i, 0], DblSolveTol);
+end;
+
+procedure TVMobjTests.TestLinearSolveMultiRHS;
+{ Several right-hand sides at once, against an unsymmetric A, so that a
+  solve with A^T in place of A, or a B read in the wrong storage order,
+  cannot pass; then a second multi-column solve on the cached
+  factorisation. (The other LinearSolve tests use one column only.) }
+const
+  AR: array[0..8] of Double = (4, 1, 2,  0, 3, 1,  1, 2, 5);
+  B1R: array[0..8] of Double = (1, 0, 2,  -1, 4, 0,  3, 1, -2);
+  B2R: array[0..5] of Double = (2, -3,  0, 1,  5, 4);
+var
+  A, Akeep, B1, B2, B1keep, B2keep: TVMobj;
+  i, j: Integer;
+
+  procedure Check(const Lbl: string; const Bk, Xs: TVMobj);
+  var X: TVMobj; i, j: Integer;
+  begin
+    X := MatMult(Akeep, Xs);
+    for i := 0 to 2 do
+    for j := 0 to Bk.Cols - 1 do
+      AssertEquals(Format('%s [%d,%d]', [Lbl, i, j]), Bk[i, j], X[i, j], DblSolveTol);
+  end;
+
+begin
+  A := TVMobj.Create(3, 3, AR);
+  B1 := TVMobj.Create(3, 3, B1R);
+  B2 := TVMobj.Create(3, 2, B2R);
+  Akeep := CopyObj(A);
+  B1keep := CopyObj(B1);
+  B2keep := CopyObj(B2);
+  AssertEquals('first solve info', 0, LinearSolve(A, B1));
+  AssertTrue('A.LU set after first solve', A.LU);
+  Check('B1', B1keep, B1);
+  AssertEquals('reuse info', 0, LinearSolve(A, B2));
+  Check('B2', B2keep, B2);
 end;
 
 procedure TVMobjTests.TestLinearSolveNonSquareAsserts;
@@ -2117,6 +2157,42 @@ begin
   X2 := MatMultS(Akeep, B2);
   for i := 0 to N-1 do
     AssertEquals(Format('B2 row %d', [i]), Bkeep2[i, 0], X2[i, 0], SngSolveTol);
+end;
+
+procedure TVMobjSTests.TestLinearSolveMultiRHS;
+{ Several right-hand sides at once, against an unsymmetric A, so that a
+  solve with A^T in place of A, or a B read in the wrong storage order,
+  cannot pass; then a second multi-column solve on the cached
+  factorisation. (The other LinearSolve tests use one column only.) }
+const
+  AR: array[0..8] of Single = (4, 1, 2,  0, 3, 1,  1, 2, 5);
+  B1R: array[0..8] of Single = (1, 0, 2,  -1, 4, 0,  3, 1, -2);
+  B2R: array[0..5] of Single = (2, -3,  0, 1,  5, 4);
+var
+  A, Akeep, B1, B2, B1keep, B2keep: TVMobjS;
+  i, j: Integer;
+
+  procedure Check(const Lbl: string; const Bk, Xs: TVMobjS);
+  var X: TVMobjS; i, j: Integer;
+  begin
+    X := MatMultS(Akeep, Xs);
+    for i := 0 to 2 do
+    for j := 0 to Bk.Cols - 1 do
+      AssertEquals(Format('%s [%d,%d]', [Lbl, i, j]), Bk[i, j], X[i, j], SngSolveTol);
+  end;
+
+begin
+  A := TVMobjS.Create(3, 3, AR);
+  B1 := TVMobjS.Create(3, 3, B1R);
+  B2 := TVMobjS.Create(3, 2, B2R);
+  Akeep := CopyObjS(A);
+  B1keep := CopyObjS(B1);
+  B2keep := CopyObjS(B2);
+  AssertEquals('first solve info', 0, LinearSolveS(A, B1));
+  AssertTrue('A.LU set after first solve', A.LU);
+  Check('B1', B1keep, B1);
+  AssertEquals('reuse info', 0, LinearSolveS(A, B2));
+  Check('B2', B2keep, B2);
 end;
 
 procedure TVMobjSTests.TestLinearSolveNonSquareAsserts;
@@ -3036,6 +3112,53 @@ begin
     AssertEquals(Format('B2 row %d re', [i]), Bkeep2[i, 0].re, X2[i, 0].re, DblSolveTol);
     AssertEquals(Format('B2 row %d im', [i]), Bkeep2[i, 0].im, X2[i, 0].im, DblSolveTol);
   end;
+end;
+
+procedure TVMobjZTests.TestLinearSolveMultiRHS;
+{ Several right-hand sides at once, against an unsymmetric A, so that a
+  solve with A^T in place of A, or a B read in the wrong storage order,
+  cannot pass; then a second multi-column solve on the cached
+  factorisation. (The other LinearSolve tests use one column only.) }
+const
+  AR: array[0..8] of Double = (4, 1, 2,  0, 3, 1,  1, 2, 5);
+  AI: array[0..8] of Double = (1, 0, -1,  2, 0, 0,  0, 1, 1);
+  B1R: array[0..8] of Double = (1, 0, 2,  -1, 4, 0,  3, 1, -2);
+  B2R: array[0..5] of Double = (2, -3,  0, 1,  5, 4);
+var
+  A, Akeep, B1, B2, B1keep, B2keep: TVMobjZ;
+  i, j: Integer;
+
+  procedure Check(const Lbl: string; const Bk, Xs: TVMobjZ);
+  var X: TVMobjZ; i, j: Integer;
+  begin
+    X := MatMultZ(Akeep, Xs);
+    for i := 0 to 2 do
+    for j := 0 to Bk.Cols - 1 do begin
+      AssertEquals(Format('%s [%d,%d] re', [Lbl, i, j]), Bk[i, j].re, X[i, j].re, DblSolveTol);
+      AssertEquals(Format('%s [%d,%d] im', [Lbl, i, j]), Bk[i, j].im, X[i, j].im, DblSolveTol);
+    end;
+  end;
+
+begin
+  A := TVMobjZ.Create(3, 3);
+  B1 := TVMobjZ.Create(3, 3);
+  B2 := TVMobjZ.Create(3, 2);
+  for i := 0 to 2 do
+    for j := 0 to 2 do begin
+      A[i, j] := Cplx(AR[3*i + j], AI[3*i + j]);
+      B1[i, j] := Cplx(B1R[3*i + j], -B1R[3*(2 - i) + j]);
+    end;
+  for i := 0 to 2 do
+    for j := 0 to 1 do
+      B2[i, j] := Cplx(B2R[2*i + j], 0.5*B2R[2*i + 1 - j]);
+  Akeep := CopyObjZ(A);
+  B1keep := CopyObjZ(B1);
+  B2keep := CopyObjZ(B2);
+  AssertEquals('first solve info', 0, LinearSolveZ(A, B1));
+  AssertTrue('A.LU set after first solve', A.LU);
+  Check('B1', B1keep, B1);
+  AssertEquals('reuse info', 0, LinearSolveZ(A, B2));
+  Check('B2', B2keep, B2);
 end;
 
 procedure TVMobjZTests.TestLinearSolveNonSquareAsserts;
@@ -4300,6 +4423,53 @@ begin
     AssertEquals(Format('B2 row %d re', [i]), Bkeep2[i, 0].re, X2[i, 0].re, SngSolveTol);
     AssertEquals(Format('B2 row %d im', [i]), Bkeep2[i, 0].im, X2[i, 0].im, SngSolveTol);
   end;
+end;
+
+procedure TVMobjCTests.TestLinearSolveMultiRHS;
+{ Several right-hand sides at once, against an unsymmetric A, so that a
+  solve with A^T in place of A, or a B read in the wrong storage order,
+  cannot pass; then a second multi-column solve on the cached
+  factorisation. (The other LinearSolve tests use one column only.) }
+const
+  AR: array[0..8] of Single = (4, 1, 2,  0, 3, 1,  1, 2, 5);
+  AI: array[0..8] of Single = (1, 0, -1,  2, 0, 0,  0, 1, 1);
+  B1R: array[0..8] of Single = (1, 0, 2,  -1, 4, 0,  3, 1, -2);
+  B2R: array[0..5] of Single = (2, -3,  0, 1,  5, 4);
+var
+  A, Akeep, B1, B2, B1keep, B2keep: TVMobjC;
+  i, j: Integer;
+
+  procedure Check(const Lbl: string; const Bk, Xs: TVMobjC);
+  var X: TVMobjC; i, j: Integer;
+  begin
+    X := MatMultC(Akeep, Xs);
+    for i := 0 to 2 do
+    for j := 0 to Bk.Cols - 1 do begin
+      AssertEquals(Format('%s [%d,%d] re', [Lbl, i, j]), Bk[i, j].re, X[i, j].re, SngSolveTol);
+      AssertEquals(Format('%s [%d,%d] im', [Lbl, i, j]), Bk[i, j].im, X[i, j].im, SngSolveTol);
+    end;
+  end;
+
+begin
+  A := TVMobjC.Create(3, 3);
+  B1 := TVMobjC.Create(3, 3);
+  B2 := TVMobjC.Create(3, 2);
+  for i := 0 to 2 do
+    for j := 0 to 2 do begin
+      A[i, j] := Cplx8(AR[3*i + j], AI[3*i + j]);
+      B1[i, j] := Cplx8(B1R[3*i + j], -B1R[3*(2 - i) + j]);
+    end;
+  for i := 0 to 2 do
+    for j := 0 to 1 do
+      B2[i, j] := Cplx8(B2R[2*i + j], 0.5*B2R[2*i + 1 - j]);
+  Akeep := CopyObjC(A);
+  B1keep := CopyObjC(B1);
+  B2keep := CopyObjC(B2);
+  AssertEquals('first solve info', 0, LinearSolveC(A, B1));
+  AssertTrue('A.LU set after first solve', A.LU);
+  Check('B1', B1keep, B1);
+  AssertEquals('reuse info', 0, LinearSolveC(A, B2));
+  Check('B2', B2keep, B2);
 end;
 
 procedure TVMobjCTests.TestLinearSolveNonSquareAsserts;
