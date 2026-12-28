@@ -1994,7 +1994,8 @@ The 2D Chebyshev Poisson demo taken to three dimensions (2026-12-23):
   does not solve this problem directly: the second derivative is not
   diagonal in Chebyshev coefficients, so there is no transform - divide -
   transform back as with an FFT on a uniform grid. What `DCT1_3D` does
-  give is the operator for O(N^3 log N): `ChebLaplacianDCT` goes to
+  give is the operator for O(N^3 log N): `ChebLaplacianDCT` (in
+  `uCheb.pas` since 2026-12-26, shared with Wave3D) goes to
   coefficients (DCT / (N c_k)), applies the derivative recurrence twice
   along each axis, and comes back - the same collocation Laplacian as
   the `D2` matrices, no matrix stored. The solve is then GMRES (a small
@@ -2011,6 +2012,38 @@ The 2D Chebyshev Poisson demo taken to three dimensions (2026-12-23):
   15 + 89 ms. Its place is problems the eigenvector trick cannot do
   (variable coefficients, non-separable operators), where applying L
   stays cheap. The demo's memo reports it beside the other two.
+
+### `demos/Chebyshev/Wave3D_FPC` (3D wave equation through `DCT1_3D`)
+
+`Wave2D_FPC` taken to three dimensions (2026-12-26): `u_tt = u_xx+u_yy+u_zz`
+in [-1,1]^3, u = 0 on the faces, from rest.
+
+- **`uwave3dmodel.pas`**, `TWave3D`: leapfrog in time, the Laplacian by
+  `uCheb.ChebLaplacianDCT` - two `DCT1_3D` calls on the whole grid a
+  step, where the 2D demo does 4(N+1) 1D `DCT1`s. Interior points only
+  are updated, so the faces stay exactly zero. `dt = 3/N^2` (the limit
+  is 5.3/N^2: the largest eigenvalue of -Laplacian is about 0.047 N^4 an
+  axis). The first step uses `u(-dt) = u(0) + (dt^2/2) Lap u(0)`, the
+  second-order form of "starts from rest" (the 2D demo's `u(-dt) = u(0)`
+  is first-order).
+- **Starting shapes**: a Gaussian pulse off centre, one at the centre,
+  two pulses, and the standing wave `sin(pi x) sin(2 pi y) sin(3 pi z)`,
+  whose exact solution (times `cos(pi sqrt(14) t)`) gives `ModeError`.
+- **Form** (`uWave3DMain`): a plane x, y or z = constant through the
+  solution (combo + slider, movable while it runs), drawn by `TVMPlot3D`
+  from `BaryLag3D` at 65 x 65 points; N = 16/24/32/48; steps per frame;
+  Run/Stop/Reset. "Fixed height scale" pins Z to -1..1 (ticked
+  automatically for the standing wave, which a per-frame fit would
+  freeze). The form has been built and started but **not looked at** -
+  no screenshot tool works under this machine's Wayland session.
+- **`wave3dcheck.lpr`** (headless, in the demo's directory; build line in
+  its header) - all pass on the P620: standing-wave error at t = 1 is
+  6.7e-3, 1.3e-3, 4.2e-4, 8.3e-5 at N = 16, 24, 32, 48, falling 4.0-fold
+  when dt is halved, and at N = 48 equal to the leapfrog's predicted phase
+  error `w^3 dt^2 t/24`; a pulse stays bounded over 4000 steps at
+  3/N^2 and blows up at 6/N^2; the centred pulse keeps the cube's
+  symmetry to 6e-16. A step takes 0.14, 0.7, 1.4, 6.8 ms at N = 16, 24,
+  32, 48; a slice 0.1-0.2 ms.
 
 ### `newVMsparse.pas` (sparse double-real matrix and MKL sparse solvers)
 

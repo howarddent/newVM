@@ -51,7 +51,8 @@ unit ucheb3dmodel;
      A THIRD, MATRIX-FREE SOLVER: ChebSolve3DDCT. The Chebyshev points
      are cos(pi j/N), so a type-I DCT turns values at them into Chebyshev
      coefficients (and back), and in coefficient space a derivative is a
-     two-term recurrence. ChebLaplacianDCT therefore applies the same
+     two-term recurrence. ChebLaplacianDCT (in uCheb.pas, shared with the
+     Wave3D demo) therefore applies the same
      collocation Laplacian with one DCT1_3D, three sweeps of the
      recurrence and one DCT1_3D back: O(N^3 log N), no matrix at all.
      The DCT does not INVERT the operator, though - the second derivative
@@ -116,10 +117,6 @@ procedure ChebSolve3DDirect(P: TProblem; N: Integer; out U, Nodes: TVMobj; out A
   after MaxIter steps; Iterations and RelRes report what it reached. }
 procedure ChebSolve3DDCT(P: TProblem; N: Integer; out U, Nodes: TVMobj; out SetupUs, SolveUs: Int64;
   out Iterations: Integer; out RelRes: Double; Tol: Double = 1e-10; MaxIter: Integer = 60);
-{ The collocation Laplacian of U (the full (N+1)^3 grid) at every grid
-  point, by DCT1_3D and the derivative recurrence. }
-function ChebLaplacianDCT(const U: TVMobj; N: Integer): TVMobj;
-
 { largest |Laplacian(u) - f| over the interior points, the Laplacian
   taken with the collocation matrices - a check on the solve that needs
   no second solver }
@@ -289,64 +286,6 @@ begin
   LinearSolve(L, v);
   SolveUs := Profiler.Stop;
   U := Pad(Reshape(v, n1*n1, n1), N);
-end;
-
-{ b := b + the second derivative of the Chebyshev series a, both N+1
-  coefficients Stride apart. d1 is workspace. }
-procedure AddSecondDerivative(a, b: PDouble; Stride, N: Integer; var c, d1: array of Double);
-var
-  k: Integer;
-begin
-  for k := 0 to N do c[k] := a[k*Stride];
-  //c := c', twice: c'_N = 0, c'_(N-1) = 2N c_N, c'_k = c'_(k+2) + 2(k+1) c_(k+1), and half that for k = 0
-  d1[N] := 0;
-  d1[N - 1] := 2*N*c[N];
-  for k := N - 2 downto 0 do d1[k] := d1[k + 2] + 2*(k + 1)*c[k + 1];
-  d1[0] := 0.5*d1[0];
-  c[N] := 0;
-  c[N - 1] := 2*N*d1[N];
-  for k := N - 2 downto 0 do c[k] := c[k + 2] + 2*(k + 1)*d1[k + 1];
-  c[0] := 0.5*c[0];
-  for k := 0 to N do b[k*Stride] := b[k*Stride] + c[k];
-end;
-
-function ChebLaplacianDCT(const U: TVMobj; N: Integer): TVMobj;
-var
-  np, i, j, k: Integer;
-  A, B: TVMobj;
-  PA, PB: PDouble;
-  c, d1, fwd, back: array of Double;
-begin
-  np := N + 1;
-  Assert(U.Rows*U.Cols = np*np*np, 'ChebLaplacianDCT : U must be the (N+1)^3 grid');
-  //values -> Chebyshev coefficients: DCT1 / (N c_k), c_0 = c_N = 2, else 1
-  SetLength(fwd, np); SetLength(back, np);
-  for k := 0 to N do begin
-    if (k = 0) or (k = N) then begin fwd[k] := 0.5/N; back[k] := 1; end
-    else begin fwd[k] := 1.0/N; back[k] := 0.5; end;
-  end;
-  A := DCT1_3D(U, np, np, np);
-  PA := A.DataPtr;
-  for i := 0 to N do
-    for j := 0 to N do
-      for k := 0 to N do
-        PA[(i*np + j)*np + k] := PA[(i*np + j)*np + k]*fwd[i]*fwd[j]*fwd[k];
-  //the coefficients of u_xx + u_yy + u_zz
-  B := TVMobj.Create(U.Rows, U.Cols);
-  PB := B.DataPtr;
-  SetLength(c, np); SetLength(d1, np);
-  for i := 0 to N do
-    for j := 0 to N do begin
-      AddSecondDerivative(@PA[(i*np + j)*np], @PB[(i*np + j)*np], 1, N, c, d1);      // along z
-      AddSecondDerivative(@PA[i*np*np + j], @PB[i*np*np + j], np, N, c, d1);          // along y (j is here the z index)
-      AddSecondDerivative(@PA[i*np + j], @PB[i*np + j], np*np, N, c, d1);             // along x (i, j the y and z indices)
-    end;
-  //coefficients -> values: DCT1 of the coefficients, the inner ones halved
-  for i := 0 to N do
-    for j := 0 to N do
-      for k := 0 to N do
-        PB[(i*np + j)*np + k] := PB[(i*np + j)*np + k]*back[i]*back[j]*back[k];
-  Result := DCT1_3D(B, np, np, np);
 end;
 
 { The finite-difference Laplacian on the interior Chebyshev points, times

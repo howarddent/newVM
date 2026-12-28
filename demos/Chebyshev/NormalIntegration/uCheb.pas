@@ -156,6 +156,14 @@ function BaryLag3D(const F, XN, YN, ZN, XF, YF, ZF: TVMobj): TVMobj;
 // a matrix in the layout above - for sampling a function over the grid.
 procedure ChebGrid3D(const XN, YN, ZN: TVMobj; out XX, YY, ZZ: TVMobj);
 
+// The Laplacian u_xx + u_yy + u_zz of U at every point of the (N+1)^3
+// Chebyshev grid (the layout above, the points TCheb gives), with no
+// matrix: the points are cos(pi j/N), so DCT1_3D turns values into
+// Chebyshev coefficients, a derivative is a two-term recurrence on the
+// coefficients along its axis, and DCT1_3D turns the sum back into values.
+// O(N^3 log N). The same operator as TCheb.D2 applied along each axis.
+function ChebLaplacianDCT(const U: TVMobj; N: Integer): TVMobj;
+
 implementation
 
 function VecLen(const V: TVMobj): Integer; inline;
@@ -595,6 +603,66 @@ begin
       end;
     end;
   end;
+end;
+
+{ b := b + the second derivative of the Chebyshev series a, both N+1
+  coefficients Stride apart. d1 is workspace. }
+procedure AddSecondDerivative(a, b: PDouble; Stride, N: Integer; var c, d1: array of Double);
+var
+  k: Integer;
+begin
+  for k := 0 to N do c[k] := a[k*Stride];
+  //c := c', twice: c'_N = 0, c'_(N-1) = 2N c_N, c'_k = c'_(k+2) + 2(k+1) c_(k+1), and half that for k = 0
+  d1[N] := 0;
+  d1[N - 1] := 2*N*c[N];
+  for k := N - 2 downto 0 do d1[k] := d1[k + 2] + 2*(k + 1)*c[k + 1];
+  d1[0] := 0.5*d1[0];
+  c[N] := 0;
+  c[N - 1] := 2*N*d1[N];
+  for k := N - 2 downto 0 do c[k] := c[k + 2] + 2*(k + 1)*d1[k + 1];
+  c[0] := 0.5*c[0];
+  for k := 0 to N do b[k*Stride] := b[k*Stride] + c[k];
+end;
+
+function ChebLaplacianDCT(const U: TVMobj; N: Integer): TVMobj;
+var
+  np, i, j, k: Integer;
+  A, B: TVMobj;
+  PA, PB: PDouble;
+  c, d1, fwd, back: array of Double;
+  rN: Double;
+begin
+  np := N + 1;
+  rN := N;
+  Assert(U.Rows*U.Cols = np*np*np, 'ChebLaplacianDCT : U must be the (N+1)^3 grid');
+  //values -> Chebyshev coefficients: DCT1 / (N c_k), c_0 = c_N = 2, else 1
+  SetLength(fwd, np); SetLength(back, np);
+  for k := 0 to N do begin
+    if (k = 0) or (k = N) then begin fwd[k] := 0.5/rN; back[k] := 1; end
+    else begin fwd[k] := 1/rN; back[k] := 0.5; end;
+  end;
+  A := DCT1_3D(U, np, np, np);
+  PA := A.DataPtr;
+  for i := 0 to N do
+    for j := 0 to N do
+      for k := 0 to N do
+        PA[(i*np + j)*np + k] := PA[(i*np + j)*np + k]*fwd[i]*fwd[j]*fwd[k];
+  //the coefficients of u_xx + u_yy + u_zz
+  B := TVMobj.Create(U.Rows, U.Cols);
+  PB := B.DataPtr;
+  SetLength(c, np); SetLength(d1, np);
+  for i := 0 to N do
+    for j := 0 to N do begin
+      AddSecondDerivative(@PA[(i*np + j)*np], @PB[(i*np + j)*np], 1, N, c, d1);      // along z
+      AddSecondDerivative(@PA[i*np*np + j], @PB[i*np*np + j], np, N, c, d1);          // along y (j is here the z index)
+      AddSecondDerivative(@PA[i*np + j], @PB[i*np + j], np*np, N, c, d1);             // along x (i, j the y and z indices)
+    end;
+  //coefficients -> values: DCT1 of the coefficients, the inner ones halved
+  for i := 0 to N do
+    for j := 0 to N do
+      for k := 0 to N do
+        PB[(i*np + j)*np + k] := PB[(i*np + j)*np + k]*back[i]*back[j]*back[k];
+  Result := DCT1_3D(B, np, np, np);
 end;
 
 end.
