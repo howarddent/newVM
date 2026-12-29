@@ -520,16 +520,26 @@ end;
 // Tick values spaced at a "nice" step, covering [lo,hi]. Ported unchanged
 // from uVMPlot3D.pas/uVMPlot2D.pas.
 function ComputeTicks(lo, hi: Double; TargetCount: Integer): TVMPlotDoubleArray;
+const
+  MaxTicks = 1000;
 var
   step, first, v: Double;
   n: Integer;
 begin
+  // A range too narrow for a Double to step across made the loop below
+  // spin for ever (see uVMPlot2D.pas's ComputeTicks): one tick then, and
+  // never more than MaxTicks in any case.
+  if not (hi - lo > 1e-9 * Max(Abs(lo), Abs(hi))) then begin
+    SetLength(result, 1);
+    result[0] := lo;
+    Exit;
+  end;
   step := NiceNum((hi - lo) / Max(TargetCount - 1, 1));
   first := Ceil(lo / step) * step;
   n := 0;
   SetLength(result, 0);
   v := first;
-  while v <= hi + step * 1e-9 do begin
+  while (v <= hi + step * 1e-9) and (n < MaxTicks) do begin
     SetLength(result, n + 1);
     result[n] := v;
     Inc(n);

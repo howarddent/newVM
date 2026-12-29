@@ -997,16 +997,27 @@ end;
 // Tick values spaced at a "nice" step, covering [lo,hi]. Ported unchanged
 // from uplot2dmain.pas.
 function ComputeTicks(lo, hi: Double; TargetCount: Integer): TVMPlotDoubleArray;
+const
+  MaxTicks = 1000;
 var
   step, first, v: Double;
   n: Integer;
 begin
+  // A range too narrow for a Double to step across (a streamed line whose
+  // first points are all 825, say, autoscaled to 825 +- 1e-12) made the
+  // loop below spin for ever: first + n * step never passed hi. One tick
+  // then, and never more than MaxTicks in any case.
+  if not (hi - lo > 1e-9 * Max(Abs(lo), Abs(hi))) then begin
+    SetLength(result, 1);
+    result[0] := lo;
+    Exit;
+  end;
   step := NiceNum((hi - lo) / Max(TargetCount - 1, 1));
   first := Ceil(lo / step) * step;
   n := 0;
   SetLength(result, 0);
   v := first;
-  while v <= hi + step * 1e-9 do begin
+  while (v <= hi + step * 1e-9) and (n < MaxTicks) do begin
     SetLength(result, n + 1);
     // a tick at zero comes out as e.g. -5.551E-17 once rounding creeps
     // in, and is labelled so; snap it
