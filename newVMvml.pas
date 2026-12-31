@@ -2763,22 +2763,20 @@ begin
   {$ENDIF}
 end;
 
+{ The double form is always computed here, never by MKL's vdLinearFrac: that
+  is only good to about 1.5e-11 relative (measured 2026-12-31 on MKL 2026.0
+  to 2026.2, the same in HA, LA and EP modes and for every length), so
+  (2*1 + 1)/(3*1 - 1) came back as 1.49999999997817. }
 function LinearFrac(const A, B: TVMobj; ScaleA, ShiftA, ScaleB, ShiftB: Double): TVMobj;
 const
   s = 'Routine LinearFrac : ';
-{$IFNDEF USE_VML}
 var
   i : Integer;
-{$ENDIF}
 begin
   assert((A.Rows = B.Rows) and (A.Cols = B.Cols), s + 'Dimensions of A and B must be the same');
   Result := TVMobj.Create(A.Rows, A.Cols);
-  {$IFDEF USE_VML}
-  vdLinearFrac(A.Rows*A.Cols, A.DataPtr, B.DataPtr, ScaleA, ShiftA, ScaleB, ShiftB, Result.DataPtr);
-  {$ELSE}
   for i := 0 to A.Rows*A.Cols-1 do
     Result.DataPtr[i] := (ScaleA*A.DataPtr[i] + ShiftA)/(ScaleB*B.DataPtr[i] + ShiftB);
-  {$ENDIF}
 end;
 
 function LinearFrac(const A, B: TVMobjS; ScaleA, ShiftA, ScaleB, ShiftB: Single): TVMobjS;
