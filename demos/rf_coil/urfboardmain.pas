@@ -309,7 +309,7 @@ begin
   FMemo.ReadOnly := True;
   FMemo.ScrollBars := ssBoth;
   FMemo.WordWrap := False;
-  FMemo.Font.Name := 'Monospace';
+  FMemo.Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
   FMemo.Font.Size := 9;
 
   FPages := TPageControl.Create(Self);
@@ -993,7 +993,7 @@ begin
     Inc(TY, 22);
   end;
   Inc(TY, 12);
-  Cv.Font.Name := 'Monospace';
+  Cv.Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
   Cv.TextOut(I, TY, Format('reference %.0f ohm, the board as it is:', [Z0]));
   Inc(TY, 20);
   Cv.TextOut(I, TY, '  MHz    R       X     |S11|   angle');

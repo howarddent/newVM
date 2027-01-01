@@ -224,7 +224,7 @@ begin
   FMemo.ReadOnly := True;
   FMemo.ScrollBars := ssAutoBoth;
   FMemo.WordWrap := False;
-  FMemo.Font.Name := 'Monospace';
+  FMemo.Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
   FMemo.Font.Size := 9;
 
   FPages := TPageControl.Create(Self);

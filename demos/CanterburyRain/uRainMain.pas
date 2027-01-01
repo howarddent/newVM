@@ -179,6 +179,13 @@ procedure TForm1.FormCreate(Sender: TObject);
 var
   i: Integer;
 begin
+  {$IFDEF DARWIN}
+  //the .lfm's 'Monospace' is a fontconfig alias on Linux; macOS has no
+  //font of that name and falls back to a proportional one
+  memRain.Font.Name := 'Menlo';
+  memTemp.Font.Name := 'Menlo';
+  memCounty.Font.Name := 'Menlo';
+  {$ENDIF}
   FRainPlot := TVMPlot2D.Create(Self);
   FRainPlot.Parent := pnlRainPlot;
   FRainPlot.Align := alClient;

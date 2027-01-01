@@ -326,7 +326,9 @@ begin
     Memo.ReadOnly := True;
     Memo.ScrollBars := ssAutoBoth;
     Memo.WordWrap := False;
-    Memo.Font.Name := 'Monospace';
+    //'Monospace' is a fontconfig alias on Linux; macOS has no font of that
+    //name and falls back to a proportional one, so the tables lose their columns
+    Memo.Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
     Memo.Font.Size := 9;
   end;
 end;

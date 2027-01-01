@@ -287,7 +287,7 @@ begin
       ReadOnly := True;
       ScrollBars := ssBoth;
       WordWrap := False;
-      Font.Name := 'Monospace';
+      Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
       Font.Height := -12;
     end;
   end;

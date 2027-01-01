@@ -284,6 +284,11 @@ end;
 
 procedure TfmBenney2D.FormCreate(Sender: TObject);
 begin
+  {$IFDEF DARWIN}
+  //the .lfm's 'Monospace' is a fontconfig alias on Linux; macOS has no
+  //font of that name and falls back to a proportional one
+  memInfo.Font.Name := 'Menlo';
+  {$ENDIF}
   FSurface := TVMPlot3D.Create(Self);
   FSurface.Parent := pnlPlot;
   FSurface.Align := alClient;
