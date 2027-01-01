@@ -205,7 +205,7 @@ begin
   {$IFDEF WINDOWS}
   memSummary.Font.Name := 'Consolas';
   {$ELSE}
-  memSummary.Font.Name := 'Monospace';
+  memSummary.Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
   {$ENDIF}
   memSummary.Font.Size := 9;
 

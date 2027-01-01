@@ -521,7 +521,7 @@ begin
   FMemo.Align := alClient;
   FMemo.ReadOnly := True;
   FMemo.ScrollBars := ssAutoVertical;
-  FMemo.Font.Name := 'Monospace';
+  FMemo.Font.Name := {$IFDEF DARWIN}'Menlo'{$ELSE}'Monospace'{$ENDIF};
   FMemo.Font.Size := 9;
 
   FRight := TPanel.Create(Self);

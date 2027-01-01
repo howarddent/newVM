@@ -127,7 +127,7 @@ var
   LightLabel: TLabel;
   n: Integer;
 begin
-  Memo1.Font.Name := {$IFDEF WINDOWS}'Consolas'{$ELSE}'Monospace'{$ENDIF};
+  Memo1.Font.Name := {$IF DEFINED(WINDOWS)}'Consolas'{$ELSEIF DEFINED(DARWIN)}'Menlo'{$ELSE}'Monospace'{$ENDIF};
   Memo1.Font.Size := 9;
 
   FPlot := TVMPlot3D.Create(Self);
