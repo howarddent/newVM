@@ -105,6 +105,51 @@ below for the runtime-loading approach this required):
   guarded `cthreads` behind `{$IFDEF UNIX}` (not available/needed on
   Windows, where the RTL doesn't need it for thread support).
 
+### Packaging a demo for macOS (`release/package-macos.sh`)
+
+`release/package-macos.sh [--name "<Display Name>"] [--version x.y]
+<path/to/Project.lpi>` makes a signed, notarised, universal (arm64 +
+x86_64, macOS 11+) `.app` in a drag-to-Applications `.dmg` at
+`release/out/<Project>-<version>.dmg`. First used 2027-01-02 for
+mentalHealthUK (whose data is compiled in, so the app is the whole
+program). It stages a clean copy (git archive of HEAD, or
+`--working-tree`), builds with `release/newVMConfig.release.inc` (no backend
+libraries, every routine on its plain-Pascal body, so the app needs only
+macOS; the same file as anaesthesia-sims' release config), refuses a binary
+linking anything outside `/System/Library` and `/usr/lib`, lipos, bundles,
+signs (hardened runtime, secure timestamp), notarises and staples the app,
+then does the same for the `.dmg`, and checks both with `spctl`. The script's
+header has every step and option. Things learned making the first one:
+
+- **`NSPrincipalClass` must be `TCocoaApplication`** (or absent), not
+  `NSApplication`: the LCL's Cocoa interface needs its own subclass. With
+  `NSApplication` the bundle dies at launch with `-[NSApplication
+  lclSetLCLMainLoop:]: unrecognized selector`, which Finder/`open` report
+  only as error -10810. The bare executable works either way (no
+  Info.plist), which hides it until the bundle is tried.
+- **An unsigned bundle will not launch on Apple Silicon** either (also
+  -10810): the linker signs each slice, but the bundle needs its own
+  signature. The script always signs; `--no-notarize` for a quick local build.
+- **Certificates**: only a **Developer ID Application** certificate can be
+  notarised; an "Apple Development" one cannot. It must belong to the paid
+  team, not the Apple ID's free "Personal Team" (Xcode's Manage Certificates
+  fails, vaguely, on the wrong team), and its **private key** must be in the
+  login keychain of the signing Mac - a certificate imported without its key
+  appears in Keychain Access but not in `security find-identity -v`. Either
+  Xcode -> Settings -> Accounts -> Manage Certificates -> + -> Developer ID
+  Application, or a CSR uploaded at developer.apple.com (if generated with
+  openssl, `security import` needs the key as traditional `BEGIN RSA PRIVATE
+  KEY`, not PKCS#8).
+- **Notary credentials**: `xcrun notarytool store-credentials <profile>
+  --apple-id ... --team-id ...` with an app-specific password from
+  appleid.apple.com, **run in Terminal.app itself** - through a
+  non-interactive shell its password prompt reads nothing and Apple answers
+  401. The script's default profile name is `mhuk-notary`.
+- newVM still asks for optional libraries by bare name at run time (FFTW,
+  ArmPL); with the release config nothing depends on finding them, and under
+  the hardened runtime an unsigned one found on the target would simply not
+  load.
+
 ## Architecture
 
 ### The four parallel unit families
